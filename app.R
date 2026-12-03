@@ -634,7 +634,8 @@ ui <- page_navbar(
     layout_columns(
       col_widths = c(6),
       card(card_header("API keys (session only)"), card_body(
-        p(class = "text-muted", "Env vars and config/secrets.R are used first; keys typed here override for this session only and are never saved."),
+        # Must match resolve_api_key(): env var > key typed here > keys file.
+        p(class = "text-muted", "Each provider's key comes from the first of: an environment variable, a key typed here, then .secrets/keys.txt. Keys typed here last for this session only and are never saved."),
         uiOutput("key_inputs"),
         actionButton("save_keys", "Use these keys", class = "btn-sm"),
         actionButton("test_keys", "Test keys (disable failing)", class = "btn-sm"),
@@ -834,7 +835,13 @@ server <- function(input, output, session) {
                          n_agents_hint = n_hint, use_cache = input$use_cache,
                          problem_details = pd,
                          fallbacks = meta_fallbacks(input$meta_provider),
-                         panel = input$panel_design %||% "five_role")
+                         panel = input$panel_design %||% "five_role",
+                         # The user's own run settings. Without these the planner
+                         # re-recommends from scratch and the plan report shows a
+                         # recommendation the user already overrode.
+                         settings = list(mode = input$mode,
+                                         moderator = input$moderator,
+                                         objective = input$objective))
     })
     # Stamp the narrative target onto the plan so the plan PDF (the design
     # record) shows what kind of story the deliberation was planned around.
@@ -1392,7 +1399,7 @@ server <- function(input, output, session) {
     r <- withProgress(message = "Designing roles...", value = 0.5, {
       # Warmer than the other meta calls: role design wants variety, and the
       # schema is simple enough that temperature does not threaten the JSON.
-      llm_json(cfg, prov, msgs, meta_key(), max_tokens = 3500, temperature = 0.7,
+      llm_json(cfg, prov, msgs, meta_key(), max_tokens = META_MAX_TOKENS, temperature = 0.7,
                use_cache = FALSE, fallbacks = meta_fallbacks(prov))
     })
     log_usage("role generation", r$provider %||% prov, r$model, r$usage, r$cached)

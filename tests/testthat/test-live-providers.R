@@ -106,3 +106,23 @@ test_that("the retrieval-capable provider returns real sources", {
   expect_equal(ci$status, "sourced")
   expect_gt(ci$urls, 0)
 })
+
+test_that("every provider can complete a moderator call", {
+  skip_unless_live()
+  # This is the check that would have caught mistral-large-latest turning into a
+  # reasoning model. A provider that cannot moderate falls back to the base-R
+  # heuristic EVERY round, which empties the knowledge graph and the scorecard
+  # while the debate still appears to run normally.
+  texts <- list(A = "Rooftop solar subsidies accelerate adoption and cut peak load.",
+                B = "They are regressive: better-off households capture most of the benefit.")
+  broken <- character(0)
+  for (p in CFG$providers) {
+    if (grepl("localhost", p$endpoint)) next
+    k <- live_key(p$id); if (!nzchar(k)) next
+    m <- moderator_call(CFG, "solar subsidies", texts, 1, p$id, k, "Panel Discussion", "Neutral")
+    if (!isTRUE(m$ok))
+      broken <- c(broken, paste0(p$id, "/", p$default_model, ": ",
+                                 substr(as.character(m$error %||% ""), 1, 80)))
+  }
+  expect_equal(broken, character(0), info = paste(broken, collapse = " | "))
+})

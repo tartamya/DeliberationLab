@@ -1,5 +1,5 @@
 {
-  "_comment": "Provider registry. Each entry is data only -- no R code. The `api_type` field selects which generic caller in R/llm_api.R handles it: 'openai_chat' (OpenAI, Grok, Sarvam, LM Studio, Ollama, and ANY OpenAI-compatible endpoint), 'anthropic' (Claude), or 'gemini' (Google). To add an OpenAI-compatible provider you ONLY edit this file. Adding a genuinely new API shape needs a new caller + api_type in R/llm_api.R. OPTIONAL `max_tokens`: a per-provider OUTPUT-token CEILING -- the app clamps EVERY request (agent turns AND meta-calls) down to it. Remove the field to use only the sidebar slider. The values below are conservative, non-restrictive defaults (>= the sidebar's 8192 ceiling); set each to your model's real documented output limit. NOTE: if a provider is used for Planner/Moderator/Consensus, keep its ceiling >= 3500, since those structured-JSON calls request up to that much.",
+  "_comment": "Provider registry. Each entry is data only -- no R code. The `api_type` field selects which generic caller in R/llm_api.R handles it: 'openai_chat' (OpenAI, Grok, Sarvam, LM Studio, Ollama, and ANY OpenAI-compatible endpoint), 'anthropic' (Claude), or 'gemini' (Google). To add an OpenAI-compatible provider you ONLY edit this file. Adding a genuinely new API shape needs a new caller + api_type in R/llm_api.R. OPTIONAL `max_tokens`: a per-provider OUTPUT-token CEILING -- the app clamps EVERY request (agent turns AND meta-calls) down to it. Remove the field to use only the sidebar slider. The values below are conservative, non-restrictive defaults (>= the sidebar's 8192 ceiling); set each to your model's real documented output limit. NOTE: if a provider is used for Planner/Moderator/Consensus, keep its ceiling >= META_MAX_TOKENS (6000), since the structured-JSON calls request that much -- a reasoning model given less spends it all on hidden reasoning and returns nothing.",
   "providers": [
     {
       "id": "openai",
@@ -10,6 +10,8 @@
       "default_model": "gpt-5.5",
       "models": [
         "gpt-6.2-sol",
+        "gpt-6.2-sol-healthcare",
+        "gpt-6.2-astra-healthcare",
         "gpt-6.2-astra",
         "gpt-6.1-sol",
         "gpt-6.1-terra",
@@ -161,6 +163,7 @@
       "default_model": "mistral-large-latest",
       "models": [
         "mistral-large-4",
+        "glm-5-latest",
         "mistral-large-latest",
         "mistral-medium-3.5",
         "magistral-medium-latest",
@@ -169,7 +172,7 @@
       ],
       "max_tokens": 8192,
       "context_window": 128000,
-      "thinking": false,
+      "thinking": true,
       "needs_key": true,
       "key_name": "mistral",
       "key_env": "MISTRAL_API_KEY",

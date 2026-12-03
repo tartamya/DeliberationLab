@@ -148,6 +148,17 @@ ollama_unload_all <- function(base_url, timeout_sec = 5) {
   loaded
 }
 
+# ---- Output budget for the structured meta calls ----------------------------
+# Planner, moderator, consensus and role generation all ask for structured JSON.
+# These used to carry separate literals of 3000-4000, which was fine when the
+# providers' default models were not reasoners. They now are: on 2026-11-27
+# mistral-large-latest spent reasoning_tokens=3999 of a 4000 budget on the
+# moderator task and returned EMPTY, so every round fell back to the base-R
+# heuristic and the knowledge graph came out nearly empty. The same model
+# completed the task at 6000. One constant, so the four call sites cannot drift
+# apart again, and effective_output_tokens() still clamps it per provider.
+META_MAX_TOKENS <- 6000L
+
 # ---- Rough token counter ----------------------------------------------------
 # Provider-agnostic heuristic (~4 chars/token). Good enough for budgeting and
 # the UI; not a substitute for a real tokenizer.

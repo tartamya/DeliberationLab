@@ -257,7 +257,29 @@ build_turn_messages <- function(topic, history, kg_summary, agent, cfg,
 # deliberation. Vocabulary is passed so the model selects real, wired-up
 # values (dimensions, roles, modes, moderators) rather than inventing labels
 # the app can't act on -- though it may add new ones too.
-build_planner_messages <- function(topic, cfg, n_agents_hint = NULL, problem_details = NULL) {
+# The run settings the user has already chosen. These are decisions, not
+# suggestions: the planner must design around them and set the matching fields
+# to them, while still being free to say in `mode_rationale` that a different
+# shape would have suited the question better.
+.planner_chosen_block <- function(settings) {
+  g <- function(k) trimws(as.character(settings[[k]] %||% ""))
+  mode <- g("mode"); mod <- g("moderator"); obj <- g("objective")
+  if (!nzchar(mode) && !nzchar(mod) && !nzchar(obj)) return("")
+  paste0(
+    "SETTINGS THE USER HAS ALREADY CHOSEN -- these are decisions, not suggestions:\n",
+    if (nzchar(obj))  paste0("- Objective: ", obj,
+      ". Design the dimensions and debate questions to serve THIS objective.\n") else "",
+    if (nzchar(mode)) paste0("- Debate mode: ", mode,
+      ". Set `recommended_mode` to exactly this.\n") else "",
+    if (nzchar(mod))  paste0("- Moderator: ", mod,
+      ". Set `recommended_moderator` to exactly this.\n") else "",
+    "Design the panel, dimensions and questions to suit these settings. If you judge a ",
+    "different mode would fit the question better, keep the user's choice in ",
+    "`recommended_mode` and say why you would differ in `mode_rationale`.\n\n")
+}
+
+build_planner_messages <- function(topic, cfg, n_agents_hint = NULL, problem_details = NULL,
+                                   settings = list()) {
   vocab <- function(items, field = "name") paste(cfg_names(items, field), collapse = ", ")
   sys <- paste0(
     "You are the PLANNER for a multi-agent deliberation laboratory. Given a topic, you design ",
@@ -288,6 +310,11 @@ build_planner_messages <- function(topic, cfg, n_agents_hint = NULL, problem_det
     "- If specific questions are given, use them as `debate_questions`.\n",
     "Follow the user's instruction even if it differs from the lists above (add new items as needed). ",
     "Design freely ONLY where the details are silent.\n\n",
+    # The mode, moderator and objective the user has ALREADY selected in the UI.
+    # Without this the planner re-recommends from scratch, the plan report shows a
+    # recommendation the user has overridden, and the objective -- which is meant to
+    # orient the whole deliberation -- never reaches the planner at all.
+    .planner_chosen_block(settings),
     "Respond with ONLY a single JSON object (no prose, no markdown fences) with this schema:\n",
     '{"dimensions": [{"name": string, "importance": number, "why": string}], ',
     '"experts": [{"role": string, "reasoning": string, "evidence": string, "why": string}], ',

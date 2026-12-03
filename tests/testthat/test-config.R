@@ -110,3 +110,25 @@ test_that("cloud models are priced, or the gap is reported", {
             "_default rate: ", paste(unpriced, collapse = ", "))
   expect_type(unpriced, "character")
 })
+
+test_that("the structured meta calls get a budget a reasoning model can finish on", {
+  # Measured 2026-11-27: mistral-large-latest spent reasoning_tokens=3999 of a
+  # 4000 budget on the moderator task and returned EMPTY, so every round fell
+  # back to the heuristic. It completed at 6000. One constant now drives all
+  # four call sites so they cannot drift apart again.
+  expect_gte(META_MAX_TOKENS, 6000)
+  for (f in c("R/moderator.R", "R/synthesis_engine.R", "R/planner.R", "app.R")) {
+    src <- readLines(file.path(APP, f), warn = FALSE)
+    lit <- grep("max_tokens = [0-9]{4}", src, value = TRUE)
+    lit <- lit[!grepl("^[[:space:]]*#", lit)]
+    expect_equal(lit, character(0),
+                 info = paste(f, "still carries a hardcoded four-digit budget:",
+                              paste(trimws(lit), collapse = " | ")))
+  }
+  # Any provider usable for the meta calls must allow at least that much.
+  for (p in CFG$providers) {
+    cap <- suppressWarnings(as.numeric(p$max_tokens %||% NA))
+    if (is.na(cap) || grepl("localhost", p$endpoint)) next
+    expect_gte(cap, META_MAX_TOKENS, label = paste(p$id, "ceiling vs META_MAX_TOKENS"))
+  }
+})

@@ -357,6 +357,23 @@ text_to_pdf <- function(text, file, title = NULL, subtitle = NULL) {
 # design choices -- which lives in Shiny inputs rather than in the plan object.
 # Passed rather than stamped onto `plan`, because the plan is saved into every
 # session and embedded in consensus reports, and the background can be long.
+# Where a plan's mode/moderator came from. The plan report is the record of the
+# deliberation that will actually RUN, so presenting the planner's superseded
+# recommendation as though it were the setting was actively misleading.
+#   "five_role" -- fixed by the panel architecture, no choice possible
+#   "user"      -- the user selected it; the planner was told to design around it
+#   "planner"   -- the planner chose it freely
+.setting_origin <- function(plan, field) {
+  if (identical(plan$panel %||% "", "five_role")) return("five_role")
+  if (nzchar(as.character((plan$chosen %||% list())[[field]] %||% ""))) return("user")
+  "planner"
+}
+.origin_note <- function(origin) switch(origin,
+  five_role = "fixed by the five-role panel",
+  user      = "your selection",
+  planner   = "planner's choice",
+  "")
+
 plan_html <- function(plan, inputs = NULL) {
   if (is.null(plan)) return("")
   card <- function(title, ...) htmltools::tags$div(class = "info-card", htmltools::tags$h5(title), ...)
@@ -407,8 +424,18 @@ plan_html <- function(plan, inputs = NULL) {
     card("Dimensions", dims),
     card("Experts", experts),
     card("Debate questions", ul(plan$debate_questions)),
-    card("Recommended", htmltools::tags$p(htmltools::tags$b("Mode: "), plan$recommended_mode %||% "",
-                                          htmltools::tags$b("   Moderator: "), plan$recommended_moderator %||% ""),
+    card("Protocol", htmltools::tags$p(
+        htmltools::tags$b("Mode: "), plan$recommended_mode %||% "",
+        htmltools::tags$span(class = "text-muted", style = "font-size:0.88em;",
+                             paste0(" (", .origin_note(.setting_origin(plan, "mode")), ")")),
+        htmltools::tags$b("   Moderator: "), plan$recommended_moderator %||% "",
+        htmltools::tags$span(class = "text-muted", style = "font-size:0.88em;",
+                             paste0(" (", .origin_note(.setting_origin(plan, "moderator")), ")"))),
+      if (nzchar(plan$objective %||% ""))
+        htmltools::tags$p(htmltools::tags$b("Objective: "), plan$objective,
+          htmltools::tags$span(class = "text-muted", style = "font-size:0.88em;",
+                               " (your selection -- the panel and questions were designed for it)"))
+      else NULL,
          if (nzchar(plan$mode_rationale %||% ""))
            htmltools::tags$p(htmltools::tags$em(plan$mode_rationale)) else NULL),
     card("Expected agreements", ul(plan$expected_agreements)),
@@ -453,9 +480,13 @@ plan_to_text <- function(plan, topic = "", inputs = NULL) {
     "\n## Dimensions\n", dims,
     "\n\n## Experts\n", experts,
     "\n\n## Debate questions\n", b(plan$debate_questions),
-    "\n\n## Recommended\n  Mode: ", plan$recommended_mode %||% "",
+    "\n\n## Protocol\n  Mode: ", plan$recommended_mode %||% "",
+    " (", .origin_note(.setting_origin(plan, "mode")), ")",
     if (nzchar(plan$mode_rationale %||% "")) paste0("\n    (", plan$mode_rationale, ")") else "",
     "\n  Moderator: ", plan$recommended_moderator %||% "",
+    " (", .origin_note(.setting_origin(plan, "moderator")), ")",
+    if (nzchar(plan$objective %||% "")) paste0("\n  Objective: ", plan$objective,
+      " (your selection)") else "",
     "\n\n## Expected agreements\n", b(plan$expected_agreements),
     "\n\n## Expected controversies\n", b(plan$expected_controversies),
     "\n\n## Evidence required\n", b(plan$required_evidence), "\n")
@@ -631,7 +662,7 @@ synthesize_format <- function(cfg, format_name, topic, history, kg = NULL, analy
   # LLM formats: give the model the transcript + the format's instruction.
   prompt <- paste0(fmt$prompt, "\n\nTopic: ", topic, "\n\nFull transcript:\n\n", export_txt(history))
   res <- llm_chat(cfg, provider_id, list(list(role = "user", content = prompt)), api_key,
-                  max_tokens = 3000, temperature = 0.4, reasoning_effort = NULL, use_cache = use_cache)
+                  max_tokens = META_MAX_TOKENS, temperature = 0.4, reasoning_effort = NULL, use_cache = use_cache)
   meta <- list(usage = res$usage, model = res$model, cached = isTRUE(res$cached))
   if (!isTRUE(res$ok)) return(c(list(ok = FALSE, text = NULL, error = res$error), meta))
   c(list(ok = TRUE, text = res$text, error = NULL), meta)

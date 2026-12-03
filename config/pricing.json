@@ -1,40 +1,201 @@
 {
-  "_comment": "Token pricing in USD per 1,000,000 tokens. `input` = prompt tokens; `output` = completion tokens (for models that bill hidden reasoning tokens, those are already counted inside the provider's completion/output token total, so no separate line is needed). OPTIONAL `request` = a FLAT per-call fee in USD added on top of tokens (e.g. Perplexity's per-request web-search fee). ANY model not listed under `models` uses `_default`. Local models are 0. IMPORTANT: THESE ARE PLACEHOLDER RATES -- replace each with the model's real published price. Costs shown in the app are ESTIMATES and only as accurate as this file.",
-  "_default": { "input": 1.0, "output": 3.0 },
+  "_comment": "Token pricing in USD per 1,000,000 tokens. `input` = prompt tokens; `output` = completion tokens (hidden reasoning tokens are already inside the provider's output total, so no separate line is needed). OPTIONAL `request` = a FLAT per-call fee added on top of tokens (e.g. Perplexity's web-search fee). ANY model not listed under `models` uses `_default`, which makes its cost figure FICTION -- the Run Integrity report flags a run whose total includes such a call. Local models are 0. PROVENANCE: rates for the gpt-6.x, claude-5-5, grok-4.6/4.7, deepseek-v4 and mistral-large-4 families were gathered on 2026-11-27 from third-party pricing aggregators that agreed with each other, NOT from the providers' own pricing pages -- verify before quoting a client. Rates for the older models predate that and were authored. Models still absent are absent ON PURPOSE: sources either disagreed or said nothing, and a guessed number would silence a warning that is correct.",
+  "_default": {
+    "input": 1.0,
+    "output": 3.0
+  },
   "models": {
-    "gpt-5.5":                    { "input": 5.0,  "output": 15.0 },
-    "gpt-4.1":                    { "input": 2.0,  "output": 8.0 },
-    "gpt-4o":                     { "input": 2.5,  "output": 10.0 },
-    "gpt-4o-mini":                { "input": 0.15, "output": 0.60 },
-    "claude-opus-5":              { "input": 15.0, "output": 75.0 },
-    "claude-sonnet-5":            { "input": 3.0,  "output": 15.0 },
-    "claude-haiku-4-5-20251001":  { "input": 1.0,  "output": 5.0 },
-    "grok-4.5":                   { "input": 3.0,  "output": 15.0 },
-    "grok-3":                     { "input": 2.0,  "output": 10.0 },
-    "grok-2-latest":              { "input": 2.0,  "output": 10.0 },
-    "sarvam-105b":                { "input": 0.5,  "output": 1.5 },
-    "sarvam-30b":                 { "input": 0.3,  "output": 0.9 },
-    "gemini-2.0-flash":           { "input": 0.1,  "output": 0.4 },
-    "gemini-1.5-pro":             { "input": 1.25, "output": 5.0 },
-    "celeris-1":                  { "input": 1.0,  "output": 3.0 },
-    "deepseek-chat":              { "input": 0.27, "output": 1.10 },
-    "deepseek-reasoner":          { "input": 0.55, "output": 2.19 },
-    "mistral-large-latest":       { "input": 2.0,  "output": 6.0 },
-    "mistral-small-latest":       { "input": 0.2,  "output": 0.6 },
-    "open-mistral-nemo":          { "input": 0.15, "output": 0.15 },
-    "sonar":                      { "input": 1.0,  "output": 1.0,  "request": 0.005 },
-    "sonar-pro":                  { "input": 3.0,  "output": 15.0, "request": 0.006 },
-    "sonar-reasoning":            { "input": 1.0,  "output": 5.0,  "request": 0.005 },
-    "sonar-reasoning-pro":        { "input": 2.0,  "output": 8.0,  "request": 0.006 },
-    "Llama-3.2-3B-Instruct":      { "input": 0.0,  "output": 0.0 },
-    "DeepSeek-R1-Distill-Qwen-7B":  { "input": 0.0, "output": 0.0 },
-    "DeepSeek-R1-Distill-Llama-8B": { "input": 0.0, "output": 0.0 },
-    "qwen2.5-coder-7b-instruct":  { "input": 0.0,  "output": 0.0 },
-    "mpt-7b-chat":                { "input": 0.0,  "output": 0.0 },
-    "llama3.1":                   { "input": 0.0,  "output": 0.0 },
-    "llama3.1:8b":                { "input": 0.0,  "output": 0.0 },
-    "mistral:7b":                 { "input": 0.0,  "output": 0.0 },
-    "qwen2.5":                    { "input": 0.0,  "output": 0.0 },
-    "qwen2.5:7b":                 { "input": 0.0,  "output": 0.0 }
+    "gpt-5.5": {
+      "input": 5.0,
+      "output": 15.0
+    },
+    "gpt-4.1": {
+      "input": 2.0,
+      "output": 8.0
+    },
+    "gpt-4o": {
+      "input": 2.5,
+      "output": 10.0
+    },
+    "gpt-4o-mini": {
+      "input": 0.15,
+      "output": 0.6
+    },
+    "claude-opus-5": {
+      "input": 15.0,
+      "output": 75.0
+    },
+    "claude-sonnet-5": {
+      "input": 3.0,
+      "output": 15.0
+    },
+    "claude-haiku-4-5-20251001": {
+      "input": 1.0,
+      "output": 5.0
+    },
+    "grok-4.5": {
+      "input": 3.0,
+      "output": 15.0
+    },
+    "grok-3": {
+      "input": 2.0,
+      "output": 10.0
+    },
+    "grok-2-latest": {
+      "input": 2.0,
+      "output": 10.0
+    },
+    "sarvam-105b": {
+      "input": 0.5,
+      "output": 1.5
+    },
+    "sarvam-30b": {
+      "input": 0.3,
+      "output": 0.9
+    },
+    "gemini-2.0-flash": {
+      "input": 0.1,
+      "output": 0.4
+    },
+    "gemini-1.5-pro": {
+      "input": 1.25,
+      "output": 5.0
+    },
+    "celeris-1": {
+      "input": 1.0,
+      "output": 3.0
+    },
+    "deepseek-chat": {
+      "input": 0.27,
+      "output": 1.1
+    },
+    "deepseek-reasoner": {
+      "input": 0.55,
+      "output": 2.19
+    },
+    "mistral-large-latest": {
+      "input": 2.0,
+      "output": 6.0
+    },
+    "mistral-small-latest": {
+      "input": 0.2,
+      "output": 0.6
+    },
+    "open-mistral-nemo": {
+      "input": 0.15,
+      "output": 0.15
+    },
+    "sonar": {
+      "input": 1.0,
+      "output": 1.0,
+      "request": 0.005
+    },
+    "sonar-pro": {
+      "input": 3.0,
+      "output": 15.0,
+      "request": 0.006
+    },
+    "sonar-reasoning": {
+      "input": 1.0,
+      "output": 5.0,
+      "request": 0.005
+    },
+    "sonar-reasoning-pro": {
+      "input": 2.0,
+      "output": 8.0,
+      "request": 0.006
+    },
+    "Llama-3.2-3B-Instruct": {
+      "input": 0.0,
+      "output": 0.0
+    },
+    "DeepSeek-R1-Distill-Qwen-7B": {
+      "input": 0.0,
+      "output": 0.0
+    },
+    "DeepSeek-R1-Distill-Llama-8B": {
+      "input": 0.0,
+      "output": 0.0
+    },
+    "qwen2.5-coder-7b-instruct": {
+      "input": 0.0,
+      "output": 0.0
+    },
+    "mpt-7b-chat": {
+      "input": 0.0,
+      "output": 0.0
+    },
+    "llama3.1": {
+      "input": 0.0,
+      "output": 0.0
+    },
+    "llama3.1:8b": {
+      "input": 0.0,
+      "output": 0.0
+    },
+    "mistral:7b": {
+      "input": 0.0,
+      "output": 0.0
+    },
+    "qwen2.5": {
+      "input": 0.0,
+      "output": 0.0
+    },
+    "qwen2.5:7b": {
+      "input": 0.0,
+      "output": 0.0
+    },
+    "gpt-6.2-sol": {
+      "input": 2.0,
+      "output": 10.0
+    },
+    "gpt-6.2-astra": {
+      "input": 8.0,
+      "output": 40.0
+    },
+    "gpt-6.1-sol": {
+      "input": 2.0,
+      "output": 10.0
+    },
+    "gpt-6.1-terra": {
+      "input": 1.0,
+      "output": 5.0
+    },
+    "claude-opus-5-5": {
+      "input": 4.0,
+      "output": 20.0
+    },
+    "claude-sonnet-5-5": {
+      "input": 2.0,
+      "output": 10.0
+    },
+    "claude-haiku-5-5": {
+      "input": 0.1,
+      "output": 0.5
+    },
+    "claude-fable-5-2": {
+      "input": 8.0,
+      "output": 40.0
+    },
+    "grok-4.7": {
+      "input": 2.0,
+      "output": 6.0
+    },
+    "grok-4.6": {
+      "input": 2.0,
+      "output": 6.0
+    },
+    "deepseek-v4-pro": {
+      "input": 1.32,
+      "output": 3.96
+    },
+    "deepseek-flash": {
+      "input": 0.3,
+      "output": 1.2
+    },
+    "mistral-large-4": {
+      "input": 0.7,
+      "output": 2.1
+    }
   }
 }

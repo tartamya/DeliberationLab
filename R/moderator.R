@@ -34,18 +34,19 @@ moderator_call <- function(cfg, topic, round_texts, round_number, provider_id, a
   # grows with the number of agents, so truncation is the usual cause of an
   # unparseable reply.
   r <- llm_json(cfg, provider_id, list(list(role = "user", content = prompt)),
-                api_key, max_tokens = 4000, temperature = 0.2, use_cache = use_cache,
+                api_key, max_tokens = META_MAX_TOKENS, temperature = 0.2, use_cache = use_cache,
                 fallbacks = fallbacks)
   meta <- list(usage = r$usage, model = r$model, cached = r$cached, provider = r$provider,
                failovers = r$failovers)   # why any earlier provider was passed over
   if (!isTRUE(r$ok)) {
-    return(c(list(ok = FALSE, error = r$error, data = heuristic_round_summary(round_texts)), meta))
+    return(c(list(ok = FALSE, error = r$error,
+                  data = heuristic_round_summary(round_texts, reason = "call failed")), meta))
   }
   if (is.null(r$parsed)) {
     return(c(list(ok = FALSE,
                   error = paste0("Moderator returned non-JSON after a retry; used heuristic. Output began: ",
                                  json_snippet(r$text)),
-                  data = heuristic_round_summary(round_texts)), meta))
+                  data = heuristic_round_summary(round_texts, reason = "unparseable reply")), meta))
   }
   c(list(ok = TRUE, error = NULL, data = canonicalize_extraction(r$parsed)), meta)
 }
@@ -85,10 +86,24 @@ canonicalize_extraction <- function(data) {
   data
 }
 
+# Marks a round whose extraction failed and was replaced by
+# heuristic_round_summary(). The writer (below) and the reader (the Run
+# Integrity check, integrity.R) share this one constant, so rewording it cannot
+# silently break detection. Sessions saved before the explicit `heuristic`
+# flag existed carry only this string -- which is why the reader checks both.
+.HEURISTIC_UNCERTAINTY <- "Not machine-extracted this round (heuristic fallback)."
+
 # Pure base-R fallback so a round never fails outright. Synthesizes one Claim
 # node per non-empty turn (label = the turn's first sentence) so the graph is
 # never empty when the conversation isn't.
-heuristic_round_summary <- function(round_texts) {
+#
+# The price: those nodes are pseudo-claims -- often a markdown heading -- with
+# no edges, yet every downstream count takes them as real extraction. The
+# record therefore says so explicitly (`heuristic = TRUE`, plus why), so the
+# Run Integrity report can flag the round after the live run's toast is gone.
+# `reason` is a short category ("call failed" / "unparseable reply"); the full
+# error text goes to the run log, not into saved sessions.
+heuristic_round_summary <- function(round_texts, reason = "") {
   all_txt <- paste(unlist(round_texts), collapse = " ")
   conf_matches <- regmatches(all_txt, gregexpr("Confidence:\\s*([0-9]{1,3})%", all_txt, ignore.case = TRUE))[[1]]
   confs <- as.numeric(gsub("[^0-9]", "", conf_matches))
@@ -107,7 +122,8 @@ heuristic_round_summary <- function(round_texts) {
   nodes <- Filter(Negate(is.null), nodes)
   list(agreements = list(), disagreements = list(), evidence_used = list(),
        fallacies = list(), new_hypotheses = list(),
-       uncertainty = "Not machine-extracted this round (heuristic fallback).",
+       uncertainty = .HEURISTIC_UNCERTAINTY,
        group_confidence_pct = if (length(confs) > 0) mean(confs) else 50,
-       nodes = nodes, edges = list())
+       nodes = nodes, edges = list(),
+       heuristic = TRUE, heuristic_reason = as.character(reason %||% "")[1])
 }

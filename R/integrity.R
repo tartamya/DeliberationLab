@@ -12,7 +12,10 @@
 #   * a Source Auditor on a retrieval provider stopped returning sources after
 #     round 2 but kept emitting [1]..[21] citation markers;
 #   * a session saved with no consensus at all, because synthesis never ran;
-#   * 18 models had no pricing entry and were billed at a fictional default.
+#   * 18 models had no pricing entry and were billed at a fictional default;
+#   * moderator rounds fell back to a first-sentence heuristic (2 of 156 rounds
+#     across the saved sessions, 2 of 18 in one moderator comparison) and the
+#     only signal was a 6-second toast during the live run.
 #
 # The data for all of it already existed, scattered across the history, the run
 # log and the usage log. This module only COLLECTS it into one place the reader
@@ -210,6 +213,66 @@
                                   h$agent %||% "?"), character(1)), collapse = ", ")))
 }
 
+# Was each round's moderator record a real extraction? Two ways it is not:
+#
+#  * HEURISTIC FALLBACK -- the moderator call failed or its reply would not
+#    parse (twice: llm_json self-corrects once), so heuristic_round_summary()
+#    stood in: one Claim per turn whose label is the turn's first sentence --
+#    often a markdown heading -- and no edges at all. Every downstream count
+#    takes those as real claims, yet they can never be supported or
+#    challenged, and the round adds nothing to the argument structure.
+#  * EMPTY EXTRACTION -- the reply parsed but carried no nodes and no edges
+#    (one saved session has a round whose record has no fields at all). It
+#    took the ok path, so nothing at all was said about it.
+#
+# Either way the knowledge graph, claim ledger and scorecard do not reflect
+# what was argued in that round. Detection reads the explicit flag written by
+# heuristic_round_summary() and, for sessions saved before the flag existed,
+# the uncertainty marker the two share (.HEURISTIC_UNCERTAINTY, moderator.R).
+.is_heuristic_round <- function(m) {
+  if (!is.list(m)) return(FALSE)
+  isTRUE(m$heuristic) ||
+    identical(as.character(m$uncertainty %||% "")[1], .HEURISTIC_UNCERTAINTY)
+}
+
+.check_extraction <- function(history) {
+  if (length(history) == 0) return(NULL)
+  # moderator_rounds() (synthesis_engine.R) is the one definition of "the
+  # record for round r" -- the last turn of the round carries it -- shared
+  # with the reports and the Moderator tab. Guarded: a malformed history must
+  # degrade to "not readable", never crash the card.
+  mr <- tryCatch(moderator_rounds(history), error = function(e) NULL)
+  if (is.null(mr))
+    return(.finding("Moderator extraction", "info",
+                    "the per-round moderator records could not be read from this history"))
+  if (length(mr) == 0)
+    return(.finding("Moderator extraction", "info",
+                    "no per-round moderator records in this session"))
+  heur  <- Filter(function(z) .is_heuristic_round(z$m), mr)
+  empty <- Filter(function(z) !.is_heuristic_round(z$m) &&
+                    length(if (is.list(z$m)) z$m$nodes else NULL) == 0 &&
+                    length(if (is.list(z$m)) z$m$edges else NULL) == 0, mr)
+  if (length(heur) + length(empty) == 0)
+    return(.finding("Moderator extraction", "ok",
+                    sprintf("all %d rounds machine-extracted", length(mr))))
+  lab <- function(z) {
+    rs <- if (is.list(z$m)) as.character(z$m$heuristic_reason %||% "")[1] else ""
+    if (is.na(rs) || !nzchar(rs)) sprintf("r%s", z$round) else sprintf("r%s (%s)", z$round, rs)
+  }
+  parts <- c(
+    if (length(heur))
+      paste0(paste(vapply(heur, lab, character(1)), collapse = ", "),
+             " fell back to one first-sentence pseudo-claim per turn with no edges"),
+    if (length(empty))
+      paste0(paste(vapply(empty, function(z) sprintf("r%s", z$round), character(1)), collapse = ", "),
+             " returned an extraction with no nodes or edges"))
+  n_bad <- length(heur) + length(empty)
+  .finding("Moderator extraction", "warn",
+           sprintf("%d of %d rounds NOT machine-extracted -- %s. The knowledge graph, claim ledger and scorecard do not reflect what was argued in %s",
+                   n_bad, length(mr), paste(parts, collapse = "; "),
+                   if (n_bad == 1) "that round" else "those rounds"))
+}
+
 # ---- the report -------------------------------------------------------------
 
 #' Compare what a run was configured to do with what it actually did.
@@ -230,6 +293,7 @@ run_integrity <- function(history, agents = list(), cfg = NULL, kg = NULL,
     .check_protocol(settings, plan),
     .check_synthesis(consensus),
     .check_vocabulary(kg),
+    .check_extraction(history),
     .check_cost(usage_log, cfg),
     .check_errors(history))
   f <- Filter(Negate(is.null), f)

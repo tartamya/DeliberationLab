@@ -26,7 +26,29 @@
 # ALWAYS the four canonical roles in canonical order -- only the domain lenses
 # and per-role reasoning/evidence come from the model (missing entries fall
 # back to the library role's own defaults via empty overrides).
-.normalize_plan_five_role <- function(parsed, cfg) {
+# The user's choice wins over the planner's recommendation, because the plan
+# report is the record of the deliberation that will actually run. `chosen`
+# records which fields the user set, so the report can say so rather than
+# presenting their own selection back to them as advice.
+# EXCEPTION: the five-role panel fixes mode and moderator architecturally --
+# its four seated roles ARE the Adversarial Scrutiny protocol -- so a choice
+# cannot be honoured there and the report says that instead.
+.apply_chosen <- function(plan, settings, five = FALSE) {
+  g <- function(k) trimws(as.character(settings[[k]] %||% ""))
+  mode <- g("mode"); mod <- g("moderator"); obj <- g("objective")
+  plan$objective <- obj
+  plan$chosen <- list(
+    mode = if (!five && nzchar(mode)) mode else "",
+    moderator = if (!five && nzchar(mod)) mod else "",
+    objective = obj)
+  if (!five) {
+    if (nzchar(mode)) plan$recommended_mode <- mode
+    if (nzchar(mod))  plan$recommended_moderator <- mod
+  }
+  plan
+}
+
+.normalize_plan_five_role <- function(parsed, cfg, settings = list()) {
   as_chr_list <- function(x) if (is.null(x)) list() else as.list(unlist(x, use.names = FALSE))
   got <- parsed$experts %||% list()
   find_entry <- function(panel_name) {
@@ -49,7 +71,7 @@
          importance = suppressWarnings(as.numeric(d$importance %||% 0.6)),
          why = as.character(d$why %||% ""))
   })
-  list(
+  .apply_chosen(list(
     dimensions = dims,
     experts = experts,
     debate_questions = as_chr_list(parsed$debate_questions),
@@ -64,7 +86,7 @@
     rationale = as.character(parsed$rationale %||% ""),
     panel = "five_role",
     source = "llm"
-  )
+  ), settings, five = TRUE)
 }
 
 # LLM-free five-role fallback: the fixed panel with no domain lenses (each role
@@ -86,7 +108,7 @@ planner_heuristic_five_role <- function(topic, cfg) {
 
 # Normalize a planner LLM result into the canonical plan shape, coercing types
 # and clamping the agent count to a sane range.
-.normalize_plan <- function(parsed, cfg) {
+.normalize_plan <- function(parsed, cfg, settings = list()) {
   as_chr_list <- function(x) if (is.null(x)) list() else as.list(unlist(x, use.names = FALSE))
   dims <- lapply(parsed$dimensions %||% list(), function(d) {
     list(name = as.character(d$name %||% "Uncategorized"),
@@ -103,7 +125,7 @@ planner_heuristic_five_role <- function(topic, cfg) {
   n <- suppressWarnings(as.integer(round(as.numeric(parsed$recommended_num_agents %||% length(experts) %||% 3))))
   if (is.na(n) || n < 2) n <- max(2L, length(experts))
   n <- min(n, 20L)
-  list(
+  .apply_chosen(list(
     dimensions = dims,
     experts = experts,
     debate_questions = as_chr_list(parsed$debate_questions),
@@ -119,7 +141,7 @@ planner_heuristic_five_role <- function(topic, cfg) {
     rationale = as.character(parsed$rationale %||% ""),
     panel = "free",
     source = "llm"
-  )
+  ), settings, five = FALSE)
 }
 
 # Transparent, LLM-free fallback. Picks dimensions by keyword hits in the
@@ -166,19 +188,24 @@ planner_heuristic <- function(topic, cfg, n_agents_hint = NULL) {
 # failure. reasoning_effort is deliberately NULL: this is a structured-JSON
 # call and reasoning tokens would starve the JSON output budget.
 run_planner <- function(topic, cfg, provider_id, api_key, n_agents_hint = NULL, use_cache = TRUE,
-                        problem_details = NULL, fallbacks = list(), panel = "free") {
+                        problem_details = NULL, fallbacks = list(), panel = "free",
+                        settings = list()) {
   if (is.null(topic) || nchar(trimws(topic)) == 0) {
     return(list(ok = FALSE, error = "Empty topic.", plan = NULL))
   }
   five <- identical(panel, "five_role")
   msgs <- if (five) build_planner_messages_five_role(topic, cfg, problem_details = problem_details)
-          else build_planner_messages(topic, cfg, n_agents_hint, problem_details = problem_details)
-  fallback_plan <- function() if (five) planner_heuristic_five_role(topic, cfg)
-                              else planner_heuristic(topic, cfg, n_agents_hint)
+          else build_planner_messages(topic, cfg, n_agents_hint, problem_details = problem_details,
+                                      settings = settings)
+  fallback_plan <- function() {
+    pl <- if (five) planner_heuristic_five_role(topic, cfg)
+          else planner_heuristic(topic, cfg, n_agents_hint)
+    .apply_chosen(pl, settings, five)
+  }
   # 4000 tokens + a self-correcting retry (via llm_json): the plan JSON is large
   # and TRUNCATION is the most common cause of an unparseable reply. `fallbacks`
   # lets a failed/timed-out meta provider hand off to a working one.
-  r <- llm_json(cfg, provider_id, msgs, api_key, max_tokens = 4000, temperature = 0.4,
+  r <- llm_json(cfg, provider_id, msgs, api_key, max_tokens = META_MAX_TOKENS, temperature = 0.4,
                 use_cache = use_cache, fallbacks = fallbacks)
   meta <- list(usage = r$usage, model = r$model, cached = r$cached, provider = r$provider,
                failovers = r$failovers)   # why any earlier provider was passed over
@@ -192,7 +219,7 @@ run_planner <- function(topic, cfg, provider_id, api_key, n_agents_hint = NULL, 
                                  json_snippet(r$text)),
                   plan = fallback_plan()), meta))
   }
-  plan <- if (five) .normalize_plan_five_role(parsed = r$parsed, cfg)
-          else .normalize_plan(parsed = r$parsed, cfg)
+  plan <- if (five) .normalize_plan_five_role(parsed = r$parsed, cfg, settings = settings)
+          else .normalize_plan(parsed = r$parsed, cfg, settings = settings)
   c(list(ok = TRUE, error = NULL, plan = plan), meta)
 }
