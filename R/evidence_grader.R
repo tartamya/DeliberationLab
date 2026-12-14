@@ -237,7 +237,10 @@ source_context <- function(keys = source_keys(), mailto = "", fetch = .src_fetch
       ctx$state$last[[service]] <- Sys.time()
     }
     ctx$state$requests <- ctx$state$requests + 1L
-    res <- tryCatch(ctx$fetch(url, query, headers), error = function(e) list(status = 0L, body = NULL, error = conditionMessage(e)))
+    # Europe PMC answers more slowly than the bibliographic databases (two
+    # 10-second timeouts in the first real methodology audit).
+    res <- tryCatch(ctx$fetch(url, query, headers, timeout = if (identical(service, "europepmc")) 25 else 10),
+                    error = function(e) list(status = 0L, body = NULL, error = conditionMessage(e)))
     if (.src_ok(res)) break
     if (identical(res$error, "offline (test mode)")) break
     if (attempt < 3) ctx$sleep(c(2, 5)[attempt])

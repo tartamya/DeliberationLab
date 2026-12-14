@@ -433,3 +433,81 @@ debate loop, now capped at 40 s of lookups) and the debate itself.
 
 Suite: 1,668 passed, 0 failed, 7 skipped (including two tests that start a
 real background process).
+
+## 9. Methodology Auditor, step 1: the audit stage (2026-12-14)
+
+Design agreed: an audit stage inside the claim engine first; feeding findings
+into challenges, grading and the rules (step 2), a report section and an
+integrity check (step 3), and an optional built-in seat (step 4) later.
+
+Code: `R/methodology_auditor.R` (material, selection, the audit and adversarial
+calls, checks, summary), two prompts in `R/prompt_templates.R`, the job
+`cae_job_method_audit` in `R/bg_jobs.R`, and a section on Consensus → Claims
+(auditor picker that leaves out panel providers, number of sources, attached
+full texts matched to sources by title, findings grouped per source).
+Findings are stored in the claim store (`cae$method_findings`, MTH- ids;
+`cae$method_audits` per source) and saved with the debate.
+
+* **Material** (best first): a full text the user attaches; the open-access
+  full text from Europe PMC (free, no key; only papers it marks open access --
+  asking for any other full text hung for a minute and then failed; the text is
+  never stored, only short quotes in findings); the abstract (at least 600
+  characters -- a one-line summary is not audited). Every audit records which.
+* **Checks**: a DEMONSTRATED_DEFECT must quote the material verbatim, else it
+  becomes a POTENTIAL_WEAKNESS (the claimed quote is kept). The quote check is
+  exact, then 5-word runs, then words-in-order within a short stretch -- needed
+  because the insulin PDF is two-column and the text extractor interleaves the
+  columns (17 of 18 real quotes failed the exact check for that reason; invented
+  and shuffled sentences are still rejected). INSUFFICIENT_INFORMATION is never
+  a defect; NO_MAJOR_DEFECT is informational only. Unchanged material is not
+  re-audited.
+
+Model comparison on the insulin study (full text attached):
+
+| | deepseek-chat | deepseek-reasoner |
+|---|---|---|
+| Spec's nine insulin questions covered | 9 of 9 | 9 of 9 |
+| Overall | inadequate for the claim | inadequate for the claim |
+| Time / cost | 25 s / $0.010 | 232 s / $0.077 |
+| Reply budget | fits 8,192 | needed ~31,000 (beyond the app's cap) |
+
+The fast model is the default; thinking models stay selectable and marked.
+Both found that the paper's correlation tables pair insulin with glucose rather
+than food quantity, that meal size rose in a fixed day order (confounding),
+that 54 observations from 18 people were analysed as independent, and that
+three glycaemic groups were pooled.
+
+Real audit of the debate's five key sources (deepseek-chat): $0.019, 2.2 min.
+The study under debate (attached) -- inadequate for the claim, 23 findings;
+two abstract-only sources -- adequate with reservations; two sources with only a
+one-line summary -- cannot assess (not audited). Fixed after the first run:
+Europe PMC's 10-second timeouts (now 25 s), one-line summaries being audited,
+and too many information-gap findings for abstracts (capped at five).
+
+Known limits: most papers are not open access, so audits beyond attached texts
+are abstract-level; findings are model judgements; step 1 does not yet change
+any claim status (step 2 connects the findings).
+Suite: 1,751 passed, 0 failed, 7 skipped.
+
+### 9.1 Design-conflict review (three passes, 2026-12-14)
+
+Pass 1 (contracts between modules), pass 2 (state and lifecycle), pass 3
+(settings, independence, privacy, documentation). Fixed:
+
+| # | Conflict | Fix |
+|---|---|---|
+| 1 | A fresh adjudication renumbers sources, so attached texts pointed at the wrong source (EVD-000002 could become another paper) | attachments are re-matched by title; the user is told the old audit belonged to the previous adjudication |
+| 2 | Loading a session kept the previous debate's attached texts | cleared on load, as on a new debate |
+| 3 | Re-assigning a newly added attachment did not stick (the observer never re-ran for new pickers) | the observer depends on the number of attachments |
+| 4 | The "unchanged, skip" check looked only at the text, so a different auditor or changed claims gave no new audit | the key covers text, claims and auditor |
+| 5 | A re-audit left the old findings in the store, double-counted in the summary | the old findings are removed |
+| 6 | Audits of sources later merged, withdrawn or superseded stayed in counts and view | only audits of active sources count |
+| 7 | The job banner, Cancel notice and "already running" message all said "Claim adjudication" during a methodology audit (all share job kind "cae") | the running job's own label is used |
+| 8 | When every keyed provider sat on the panel, the "not on the panel" auditor silently was one | label says "preferably", and the page warns the audit is not independent |
+| 9 | With source checks switched off, the audit still went online (Europe PMC, Crossref, Semantic Scholar) | it now reads only attached texts and abstracts on record, and says so; the Settings text explains this |
+
+Checked and found consistent: every writer of the claim store is either the
+single "cae" job or blocked while one runs; the Crossref contact email goes to
+Crossref only (not Europe PMC); the full text never enters the saved store
+(only length and hash, and short quotes in findings); pricing is read the same
+way as elsewhere. Suite: 1,769 passed, 0 failed, 7 skipped.

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<article xml:lang="en" article-type="research-article">
+<front><article-meta><title-group><article-title>Graded meal size and C-peptide secretion in healthy adults: a synthetic test article</article-title></title-group>
+<abstract><p>This synthetic article exists only to test the application. Twelve healthy adults ate three meals of identical composition but different size.</p></abstract>
+<permissions><license><license-p>Written for the Deliberation Lab test suite; no third-party text.</license-p></license></permissions></article-meta></front>
+<body>
+<sec><title>Introduction</title><p>Insulin secretion is thought to rise with nutrient load.</p></sec>
+<sec><title>Materials and Methods</title><p>Twelve healthy adults were recruited by convenience sampling at a single centre. No power calculation was performed. Each participant ate meals of 500, 750 and 1000 kcal in random order on separate days. Plasma insulin was measured once, 60 minutes after the meal; C-peptide was not measured.</p>
+<sec><title>Statistical analysis</title><p>A Pearson correlation between meal energy and insulin concentration was computed. A p value below 0.05 was considered significant. No confidence intervals or equivalence margins were reported.</p></sec></sec>
+<sec><title>Results</title><p>The correlation between meal energy and insulin was r = 0.21 (p = 0.22).</p></sec>
+<sec><title>Discussion</title><p>We conclude that insulin secretion does not depend on meal size.</p></sec>
+<sec><title>Acknowledgements</title><p>Thanks to nobody.</p></sec>
+<sec><title>References</title><p>1. A reference that must not be audited.</p></sec>
+</body></article>

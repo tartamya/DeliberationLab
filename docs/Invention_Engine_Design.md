@@ -1,0 +1,229 @@
+# Invention Engine — design (phases 1–3)
+
+Status: design only, nothing built. Date: 2026-12-14.
+Scope agreed: a **generic** engine; the **kind of invention is chosen by the
+user**; phases 1–3 (generation with a literature prior-art check, invention
+claims with rule-based gates, a feasibility audit with a test plan). Patent
+search and the multi-generation improvement loop are left for later; the design
+leaves a socket for each.
+
+## 1. The idea in one paragraph
+
+The Deliberation Lab narrows a question down to what is true. The Invention
+Engine first **widens out** — many candidate ideas, produced by structured
+methods from deliberately different seats — and then **narrows down** with the
+machinery the Lab already has: prior-art lookup, claims, a judge whose verdicts
+rules can overrule, and an adversarial auditor. What comes out is a short list
+of ideas, each with its closest prior art, what is new about it, what could
+kill it, and the cheapest experiment that would settle it.
+
+```
+ brief ──► generate (independent) ──► cross-pollinate ──► dedupe
+   │                                                        │
+   │                 literature prior art (Crossref / S2 / OpenAlex)
+   │                                                        ▼
+   │                                              shortlist (phase 1)
+   │                                                        │
+   │                  invention claims + challenges + judge + rules (phase 2)
+   │                                                        │
+   │                  feasibility audit + adversarial pass + test plan (phase 3)
+   ▼                                                        ▼
+ invention type profile drives every step          invention report
+```
+
+## 2. Generic by design: invention-type profiles
+
+Everything type-specific lives in **`config/invention_types.json`**, in the
+same style as `domains.json` and `debate_modes.json`. The code knows nothing
+about devices or drugs; it reads a profile. Starter profiles:
+
+| Profile | Typical output |
+|---|---|
+| Physical product / device | concept + mechanism + bill of key parts |
+| Process / method (manufacturing, chemical, clinical) | steps, conditions, what changes vs. the usual process |
+| Material / formulation | composition, how it gets the property |
+| Software / algorithm / system | architecture, data, complexity |
+| Research hypothesis / experiment | hypothesis, mechanism, decisive experiment |
+| Service / business model | value, who pays, what must be true |
+| Social / policy intervention | mechanism of change, who acts, how to evaluate |
+| **Custom** | the user describes the kind; the AI drafts a profile; the user edits and saves it |
+
+A profile holds:
+
+* `brief_fields` — what the problem brief must state (e.g. for a device:
+  function, operating environment, constraints, success measure).
+* `generation_methods` with weights — which idea methods suit this kind
+  (below); e.g. trade-off resolution weighs heavily for devices and materials,
+  analogy and inversion for services and policy.
+* `seats` — which built-in seats take part (below), optionally renamed for the
+  type ("clinician" instead of "user advocate" for a clinical process).
+* `claim_types` — which invention claims each idea is broken into (§4).
+* `feasibility_dimensions` — the auditor's lenses (§5): for a device physics,
+  materials, manufacturability, safety, cost; for software complexity, data,
+  security, maintainability; for a hypothesis testability, mechanism
+  plausibility, measurement, confounding (this is today's Methodology Auditor).
+* `prior_art_sources` — literature now; patents later (§3, socket).
+* `report_template` — invention disclosure, research proposal, or concept note.
+
+Adding a new kind of invention = adding a profile, by hand or via "Custom".
+No code change.
+
+## 3. Phase 1 — brief, generation, literature prior art
+
+**Brief.** From a typed problem, uploaded documents, or both. The existing
+Topic Finder reading pipeline (`read_document_text`, `extract_issues`,
+`deep_read_issues`) gets an extra extraction kind, *opportunities*: unmet needs,
+trade-offs ("improving X worsens Y"), failed attempts, stated limits — each with
+a verbatim quote, checked as today. The AI fills the profile's brief fields;
+the user edits the brief before anything is generated. The brief is the
+contract for the rest of the run.
+
+**Generation — forced variety.** Debaters drift towards agreement; idea
+generation must not. So:
+
+* *Methods*, each a prompt template: **trade-off resolution** (TRIZ-style:
+  improve A without worsening B — separation in time, space, scale, condition),
+  **cross-domain analogy** (who else solves this underlying function?),
+  **morphological matrix** (list the solution's parts and options, combine
+  unusual cells), **constraint relaxation / inversion** (drop or reverse one
+  constraint, then recover it), **combination** (two existing solutions
+  joined), **subtraction** (remove a part everyone assumes is needed).
+* *Seats* (built in, defined in code — the user's `roles.json` is not touched):
+  Analogist, Combiner, Constraint-breaker, Engineer/Implementer, User advocate,
+  Cost & scale, Red team. Generation seats work **independently** in round 1
+  (no one sees anyone else's ideas); round 2 is **cross-pollination** — each
+  seat may combine or mutate others' ideas, credited to both.
+* *Different providers on purpose* — each seat can sit on a different provider,
+  as in debates; different models produce more different ideas.
+
+Each idea is a record `IDEA-0001`: title, one-line summary, mechanism (how it
+works), which brief trade-off/need it addresses, the claimed novel element,
+method, seat(s), parent ideas.
+
+**Deduplication.** Title/mechanism token overlap (the existing
+`.title_tokens`/`.title_sim` helpers) proposes merges; a judge call confirms;
+merged ideas keep their lineage.
+
+**Literature prior art.** For each idea the AI writes 2–3 search queries from
+its mechanism and novel element (not its title). They run through the existing
+source context — Crossref, OpenAlex, Semantic Scholar, with caching, budgets,
+circuit breaker and the "source checks off" switch all inherited. Needed:
+a *topic* search alongside today's *citation* matching (`cr_search` asks for 5
+rows by citation; prior art wants ~10 by relevance; Semantic Scholar's
+relevance search endpoint rather than `search/match`). A comparison call reads
+the top abstracts and returns the **closest prior art**, the **difference**,
+and a preliminary call: *ANTICIPATED* (a source discloses every element) /
+*CLOSE* / *NO CLOSE MATCH FOUND*. Rule as in the claim engine: the model may say
+"anticipated" only with a quote from the abstract that is checked to be there.
+
+**Shortlist.** Ranked by fit to the brief, distance from prior art, and the
+generation seats' cross-votes (a seat cannot vote for its own idea). The user
+can add or drop ideas before phase 2.
+
+*Phase 1 on its own is already useful:* a varied, de-duplicated idea list, each
+with its nearest published neighbour.
+
+## 4. Phase 2 — invention claims and gates
+
+Each shortlisted idea is broken into claims, stored with the existing claim
+registry helpers in a **separate store** (`inv`, not `cae`) so debate
+adjudication and its statuses are untouched:
+
+| Claim type | "What must be true" |
+|---|---|
+| PROBLEM | the need/trade-off is real and matters |
+| MECHANISM | it works the way stated |
+| NOVELTY | it differs from the closest prior art by element X |
+| NON_OBVIOUSNESS | X is not a routine step for someone skilled in the field |
+| FEASIBILITY | it can be built/run under the brief's constraints |
+| BENEFIT | it beats the current best on the brief's success measure |
+
+The profile chooses which apply (a policy intervention has no NON_OBVIOUSNESS
+claim). Seats then challenge the claims in short rounds — the Red team and a
+**Prior-art examiner** seat lead — and the proposer seat defends, reusing the
+claim engine's challenge / defence tasks.
+
+The judge proposes a status per claim; **rules decide the idea's status**:
+
+| Idea status | Rule (simplified) |
+|---|---|
+| ANTICIPATED | NOVELTY contradicted, with a checked quote from prior art |
+| OBVIOUS | NON_OBVIOUSNESS contradicted |
+| INFEASIBLE | a critical FEASIBILITY or MECHANISM claim contradicted with a named principle/constraint |
+| UNPROVEN | any critical claim unresolved |
+| PROMISING | NOVELTY and MECHANISM not contradicted, no critical claim contradicted, the rest at least plausible |
+
+As in the claim engine, a model's enthusiasm cannot make an idea PROMISING: the
+rules can downgrade the judge, never upgrade it.
+
+## 5. Phase 3 — feasibility audit and test plan
+
+The Methodology Auditor is generalised: today's seven dimensions become one
+profile ("Research hypothesis"); other profiles supply their own lenses. For
+each PROMISING or UNPROVEN idea:
+
+* **Audit pass** — per dimension: risk, why, how severe, how confident.
+* **Adversarial pass** — "assume it fails in practice: what is the most likely
+  reason?" (the existing adversarial pass, re-aimed).
+* **Evidence rule** — an idea has no text to quote, so the rule changes: a
+  finding may be called a *demonstrated obstacle* only if it names a principle,
+  a constraint from the brief, or a quoted prior-art result; otherwise it is a
+  *risk*. Gaps stay *information needed*, never defects.
+* **Test plan** — the decisive test generalised: the cheapest experiment,
+  prototype, simulation or pilot that would kill or confirm the idea, what to
+  measure, what result means what, rough cost and time.
+
+Obstacles feed back into the FEASIBILITY / MECHANISM claims (so phase 3 can
+move an idea to INFEASIBLE through the same rules).
+
+## 6. Output
+
+An invention report (PDF and on screen, existing report machinery) per run:
+the brief; every idea generated (with lineage) and why most were dropped;
+for each surviving idea — mechanism, closest prior art and the difference,
+claim statuses, obstacles and risks, test plan; for the *disclosure* template,
+draft patent-style claims marked clearly as a draft for an attorney. Plus the
+usual cost table and integrity checks (e.g. "an idea called novel whose prior
+art search failed").
+
+## 7. Impact on the current design
+
+| Area | Impact |
+|---|---|
+| Debates, claim adjudication, Methodology Auditor step 1 | Unchanged. Invention runs use their own store (`inv`) and statuses. |
+| Methodology Auditor | Generalised to take dimensions from a profile; today's behaviour becomes the "Research hypothesis" profile, with its tests kept. Steps 2–3 of the auditor plan still apply to debates. |
+| Source checks | Reused; gains a relevance (topic) search beside citation matching. Same cache, budget, switch. |
+| Topic Finder | Gains an *opportunities* extraction kind; existing *issues* untouched. |
+| Roles | Invention seats built into code; `config/roles.json` (your 9 roles) untouched. |
+| Background jobs | Reused (generation, prior art and audits all run in the background). |
+| Sessions | New field `inv`; older sessions load as before. |
+| UI | A new top-level **Invention** tab, not mixed into the debate flow. |
+
+## 8. Costs, limits, confidentiality
+
+* **Cost (rough, fast models such as deepseek-chat):** 6 seats × 4 ideas, 2
+  rounds ≈ 15 calls; prior-art comparison for ~20 ideas ≈ 20 calls (searches
+  are free); phases 2–3 for ~6 shortlisted ideas ≈ 30–40 calls. Roughly
+  $0.10–0.30 per run; thinking models several times more. An estimate is shown
+  before each stage, as today.
+* **"Novel" means "not found in what was searched"** — and until the patent
+  socket is filled, that is the scientific literature only. For devices,
+  processes and materials, much prior art is in patents; the report must say
+  so prominently. Patentability is for an attorney, not the app.
+* **Ideas are mostly recombinations.** That is why the prior-art and obvious
+  gates carry the weight, not the generation step.
+* **Confidentiality.** Idea text goes to the AI providers; search terms go to
+  Crossref, OpenAlex and Semantic Scholar. A per-run "confidential" switch would
+  keep searches offline and warn about providers whose terms allow training on
+  inputs; keep a dated record of an idea before searching.
+
+## 9. Build order
+
+1. **Phase 1** — profiles file + loader; brief (typed and from documents);
+   generation (methods, seats, independent then cross-pollination); dedupe;
+   literature prior-art search and comparison; shortlist; Invention tab; tests
+   with scripted models and fixture search replies; a real run on two types
+   (e.g. a device and a research hypothesis). Report results before phase 2.
+2. **Phase 2** — invention claims, challenges, judge, rule gates.
+3. **Phase 3** — generalised feasibility auditor, test plan, invention report.
+4. Later — patent prior-art source(s), the improvement loop over generations.

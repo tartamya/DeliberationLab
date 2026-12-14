@@ -281,6 +281,25 @@ on screen, PDF, clipboard and export bundle — gains a *Claim adjudication*
 section written by the app from the record (not by the model), grouped by
 status with sources, reasons, outstanding objections and falsification tests.
 
+**Methodology audit** (Consensus → Claims, below the claim detail). For the
+most consequential sources of an adjudicated debate (default 5), an
+independent auditor asks whether the research is adequate for the claims it is
+cited for: design, sampling and power, measurement, controls and confounding,
+statistics, interpretation and reproducibility, then an adversarial pass that
+assumes the conclusion may be wrong and names a decisive test. It reads a full
+text you attach (e.g. the study under debate; attachments are matched to their
+source by title and can be re-assigned), else the open-access full text from
+Europe PMC (only papers marked open access; never stored), else the abstract —
+and each audit says which. A "demonstrated defect" must quote the text, and the
+quote is checked (tolerant of two-column PDFs); a gap in the reporting is
+recorded as missing information, never as a defect. Sources with only a
+one-line summary are not audited. The auditor does not decide claim
+statuses. It should not be a provider that argued in the debate (the page warns
+if it is). With "Check cited sources" off in Settings it looks nothing up
+online and reads only attached texts and abstracts already on record. On the insulin debate: about $0.02 and two minutes for five sources
+on deepseek-chat; the study under debate, read in full, was assessed
+*inadequate for the claim*.
+
 **In the background.** Topic Finder (including Deep Read and the dependency
 map), *Adjudicate this debate*, *Run the judge* and the judge's final pass at
 the end of a live debate run in a separate R process: the app stays usable,
@@ -343,6 +362,7 @@ R/
   claim_registry.R      Claim adjudication 1/3: claim register, ids, duplicates, extraction per round
   evidence_grader.R     Claim adjudication 2/3: evidence records, verification status, coverage
   claim_adjudicator.R   Claim adjudication 3/3: status machine, gates, judge, rules, override, metrics
+  methodology_auditor.R Methodology Auditor: material (attached / open-access / abstract), audit, adversarial pass, checks
   bg_jobs.R             Background jobs: long AI work in a separate R process (keys via environment only)
   memory.R              Agent memory + session save/load (keys never persisted)
   ui_helpers.R          bslib theme + small UI building blocks

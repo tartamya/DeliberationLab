@@ -20,7 +20,7 @@
 BG_MODULES <- c("config_loader.R", "llm_api.R", "prompt_templates.R", "planner.R", "agent_factory.R",
                 "moderator.R", "knowledge_graph.R", "debate_engine.R", "synthesis_engine.R",
                 "integrity.R", "memory.R", "reports.R", "topic_finder.R", "issue_map.R", "workbench.R",
-                "claim_registry.R", "evidence_grader.R", "claim_adjudicator.R", "bg_jobs.R")
+                "claim_registry.R", "evidence_grader.R", "claim_adjudicator.R", "methodology_auditor.R", "bg_jobs.R")
 
 #' A placeholder for a secret, resolved inside the job from its environment.
 bg_secret <- function(name) structure(list(name = name), class = "bg_secret")
@@ -165,4 +165,11 @@ bg_selftest <- function(x = 1, secret = "", progress = function(msg) NULL) {
   progress("self-test running")
   list(x = x, secret_length = nchar(secret), secret_ok = identical(secret, "s3cret-value"),
        app_dir = if (exists("APP_DIR")) get("APP_DIR") else NA_character_, modules_loaded = exists("adjudicate_debate"))
+}
+
+#' Methodology audit of the key sources (R/methodology_auditor.R).
+cae_job_method_audit <- function(cae, cfg, provider, api_key, model = NULL, fallbacks = list(), attachments = list(),
+                                 max_sources = METHOD_MAX_SOURCES, language = "", online = TRUE, progress = function(msg) NULL) {
+  cae_method_audit(cae, cfg, provider, api_key, model, fallbacks, attachments, max_sources, language = language,
+                   progress = progress, online = online)
 }
