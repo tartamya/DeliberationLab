@@ -296,6 +296,23 @@
                    if (ss$abstract_contradicts > 0) sprintf(" %d abstract(s) contradict what was attributed to them.", ss$abstract_contradicts) else ""))
 }
 
+# Premature consensus (CAE step 4): did the synthesis present as established a
+# claim that the adjudication did not support?
+.check_premature_consensus <- function(consensus, cae) {
+  if (is.null(consensus) || !cae_for_synthesis(cae)) return(NULL)
+  a <- consensus$claim_audit
+  if (is.null(a)) return(.finding("Consensus follows the claim adjudication", "info",
+    "The consensus was written without the claim adjudication; regenerate it to check."))
+  if (cae_audit_stale(cae, a)) return(.finding("Consensus follows the claim adjudication", "warn",
+    "The claims were re-adjudicated after the consensus was written; regenerate the consensus."))
+  if (length(a$premature)) return(.finding("Consensus follows the claim adjudication", "warn",
+    sprintf("%d claim(s) presented as established without being adjudicated Supported: %s%s.", length(a$premature),
+            paste(a$premature, collapse = ", "), if (length(a$premature_critical)) sprintf(" (%d critical)", length(a$premature_critical)) else "")))
+  .finding("Consensus follows the claim adjudication", "ok",
+           sprintf("No claim presented as established without support (%d relied on). %s of open claims disclosed in the narrative.",
+                   length(a$relied), if (is.na(a$unresolved_disclosure)) "n/a" else paste0(a$unresolved_disclosure, "%")))
+}
+
 run_integrity <- function(history, agents = list(), cfg = NULL, kg = NULL,
                           consensus = NULL, usage_log = NULL, plan = NULL,
                           settings = list(), cae = NULL) {
@@ -312,7 +329,8 @@ run_integrity <- function(history, agents = list(), cfg = NULL, kg = NULL,
     .check_extraction(history),
     .check_cost(usage_log, cfg),
     .check_errors(history),
-    .check_sources(cae))
+    .check_sources(cae),
+    .check_premature_consensus(consensus, cae))
   f <- Filter(Negate(is.null), f)
   st <- vapply(f, function(x) x$status, character(1))
   list(findings = f, n_ok = sum(st == "ok"), n_warn = sum(st == "warn"),

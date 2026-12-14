@@ -376,3 +376,125 @@ test_that("a service that failed in one round is not retried in the next", {
   cae <- .cae_run_source_checks(cae, CFG, "deepseek", "k", NULL, list(), src_ctx = mk())       # the next round: a fresh context
   expect_equal(calls, before)                                                                   # Semantic Scholar not asked again
 })
+
+# ==== step-3 review fixes (2026-12-14) =========================================================
+# A fetch where named services fail (status 0) and the rest answer from the recordings.
+partly_down <- function(down = character(0), log = new.env()) {
+  log$urls <- character(0); real <- fake_fetch()
+  function(url, query = list(), headers = list(), timeout = 10) {
+    log$urls <- c(log$urls, url)
+    svc <- if (grepl("crossref", url)) "crossref" else if (grepl("semanticscholar", url)) "s2" else "other"
+    if (svc %in% down) return(list(status = 0L, body = NULL, error = "cannot resolve host"))
+    real(url, query, headers)
+  }
+}
+ctx_with <- function(fetch, ...) source_context(keys = list(openalex = "", semantic_scholar = ""), fetch = fetch,
+                                                cache_dir = tempfile(), sleep = function(s) NULL, ...)
+
+test_that("fix 1: a DOI that could not be checked never makes a MISMATCH", {
+  dois <- 0L
+  f <- function(url, query = list(), headers = list(), timeout = 10) {
+    if (grepl("api.crossref.org/works/10", url, fixed = TRUE)) { dois <<- dois + 1L; return(list(status = 0L, body = NULL, error = "timeout")) }
+    fake_fetch()(url, query, headers)
+  }
+  r <- resolve_source(ctx_with(f), list(source_title = VITAL_TITLE, doi = VITAL_DOI))
+  expect_equal(r$status, "FOUND"); expect_match(r$note, "could not be checked"); expect_false(r$doi_given)
+  # A DOI Crossref says does not exist, for a paper found by title: still a mismatch.
+  r2 <- resolve_source(ctx_fake(), list(source_title = VITAL_TITLE, doi = "10.9999/no-such-doi"))
+  expect_equal(r2$status, "MISMATCH"); expect_match(r2$note, "DOI given for it does not")
+})
+
+test_that("fix 2: without an answer from Crossref, a source is not verified rather than not found", {
+  script_judge()
+  r <- resolve_source(ctx_with(partly_down("crossref")), list(source_title = "Quantum resonance of insulin secretion in graded lunar meals"))
+  expect_equal(r$status, "FAILED")
+  cae <- cae_check_sources(store_with(list(source_title = "Quantum resonance of insulin secretion in graded lunar meals")),
+                           CFG, "deepseek", "k", ctx = ctx_with(partly_down("crossref")))
+  expect_equal(status_of(cae, "EVD-000001"), "NOT_VERIFIED"); expect_null(cae$evidence[[1]]$checked_at)   # retried later
+  # The judge's suggestion cannot be looked up (all down): not verified, not absent.
+  n <- 0L; f <- function(url, query = list(), headers = list(), timeout = 10) {
+    n <<- n + 1L; if (n <= 2L) fake_fetch()(url, query, headers) else list(status = 0L, body = NULL, error = "down") }
+  script_judge(match = list(`EVD-000001` = list(match = 0, suggested_reference = list(title = VITAL_TITLE))))
+  cae2 <- cae_check_sources(store_with(list(source_title = "Some vague trial description 2022")), CFG, "deepseek", "k", ctx = ctx_with(f))
+  expect_equal(status_of(cae2, "EVD-000001"), "NOT_VERIFIED")
+})
+
+test_that("fix 3: the strict rule skips a claim whose sources could not be checked", {
+  cl <- new_claim("X", "Proponent", 1, "EMPIRICAL", 0.9, "CRITICAL"); cl$supporting_evidence_ids <- "EVD-1"
+  a <- list(scope_defined = TRUE, opposing_strength = "NONE")
+  unchecked <- list(`EVD-1` = list(verification_status = "NOT_VERIFIED"))
+  expect_null(evaluate_hard_gates(cl, list(), list(), a, list(1), evidence = unchecked, sources_checked = TRUE)$gates$source_found_in_database)
+  absent <- list(`EVD-1` = list(verification_status = "NOT_FOUND"))
+  expect_false(evaluate_hard_gates(cl, list(), list(), a, list(1), evidence = absent, sources_checked = TRUE)$gates$source_found_in_database)
+})
+
+test_that("fix 4: a new citation is never folded into a withdrawn record", {
+  cae <- store_with(list(source_title = VITAL_TITLE, doi = VITAL_DOI))
+  cae <- .cae_unlink_evidence(cae, "EVD-000001"); cae$evidence[["EVD-000001"]]$withdrawn <- TRUE
+  cae <- register_evidence(cae, list(source_title = VITAL_TITLE, doi = VITAL_DOI, cited_by = "Auditor"), supports = "CLM-000001")
+  expect_equal(cae$last_id, "EVD-000002")                                  # a fresh record, not the withdrawn one
+  expect_equal(cae$claims[["CLM-000001"]]$supporting_evidence_ids, "EVD-000002")
+  script_judge()
+  cae <- cae_check_sources(cae, CFG, "deepseek", "k", ctx = ctx_fake())
+  expect_null(cae$evidence[["EVD-000002"]]$merged_into)                   # and not merged into it after resolving
+  expect_equal(usable_evidence(cae, "EVD-000002"), "EVD-000002")
+})
+
+test_that("fix 5: keys and cache follow the app folder, not the working directory", {
+  APP_DIR <- file.path(tempdir(), "appdir_test"); dir.create(file.path(APP_DIR, ".secrets"), recursive = TRUE, showWarnings = FALSE)
+  writeLines("openalex=test-oa-key", file.path(APP_DIR, ".secrets", "keys.txt"))
+  withr::defer(unlink(APP_DIR, recursive = TRUE))
+  f <- function() source_keys()                                           # resolves APP_DIR from its caller's scope
+  environment(f) <- environment()
+  expect_equal(.app_dir(), ".")                                           # in the suite, no app folder is set
+  e <- new.env(); e$APP_DIR <- APP_DIR
+  g <- .app_dir; environment(g) <- e
+  expect_equal(g(), APP_DIR)
+  withr::local_envvar(DELIB_SOURCE_CACHE = NA)
+  h <- source_cache_dir; environment(h) <- e; environment(h)$.app_dir <- g
+  expect_equal(h(), file.path(APP_DIR, "cache", "sources"))
+})
+
+live_new_for_test <- function() cae_live_new("t", "standard", "deepseek", "deepseek-chat", "claude")
+test_that("fix 6: a live round gets a short allowance for lookups", {
+  expect_lte(CAE_ROUND_SOURCE_SECS, 60)
+  seen <- NULL
+  orig <- get(".cae_run_source_checks", envir = globalenv())
+  assign(".cae_run_source_checks", function(cae, ..., budget_secs = 180) { seen <<- budget_secs; cae }, envir = globalenv())
+  withr::defer(assign(".cae_run_source_checks", orig, envir = globalenv()))
+  script_judge()
+  invisible(cae_after_round(live_new_for_test(), CFG, list(list(round = 1L, agent = "Proponent", text = "x", ok = TRUE)), 1L,
+                            list(list(name = "Proponent", role = "Proponent")), "t", "", "deepseek", "k"))
+  expect_equal(seen, CAE_ROUND_SOURCE_SECS)
+})
+
+test_that("fix 7: an abstract check that could not run is not stored as a verdict", {
+  cae <- cae_check_sources(store_with(list(source_title = VITAL_TITLE, doi = VITAL_DOI)), CFG, "deepseek", "k", ctx = ctx_fake())
+  cae$evidence[[1]]$matched_record$abstract <- ""                         # force a fetch
+  c1 <- cae_check_findings(cae, CFG, "deepseek", "k", ctx = ctx_with(partly_down("s2")))
+  expect_null(c1$evidence[[1]]$finding_check)                             # S2 down: unchecked, not "no abstract"
+  orig <- get("llm_json", envir = globalenv())
+  assign("llm_json", function(...) list(ok = FALSE, error = "network down"), envir = globalenv())
+  withr::defer(assign("llm_json", orig, envir = globalenv()))
+  c2 <- cae_check_findings(cae, CFG, "deepseek", "k", ctx = ctx_fake())
+  expect_null(c2$evidence[[1]]$finding_check)                             # call failed: unchecked, not "can't tell"
+  expect_true(any(grepl("Abstract check failed", c2$notes)))
+})
+
+test_that("fix 8: a reply that does not parse is retried and never cached", {
+  n <- 0L
+  f <- function(url, query = list(), headers = list(), timeout = 10) {
+    n <<- n + 1L; if (n == 1L) list(status = 200L, body = NULL, error = "reply did not parse") else fake_fetch()(url, query, headers) }
+  dir <- tempfile(); ctx <- source_context(keys = list(openalex = "", semantic_scholar = ""), fetch = f, cache_dir = dir, sleep = function(s) NULL)
+  r <- cr_by_doi(ctx, VITAL_DOI)
+  expect_equal(r[[1]]$year, 2022L); expect_equal(n, 2L)
+  expect_false(.src_ok(list(status = 200L, body = NULL)))
+})
+
+test_that("fix 9: a source found after a failed lookup gets its type's evidence level back", {
+  cae <- store_with(list(source_title = "Something", source_type = "RCT"))
+  cae <- .set_source(cae, "EVD-000001", "NOT_FOUND")
+  expect_equal(cae$evidence[[1]]$evidence_level, "E0")
+  cae <- .set_source(cae, "EVD-000001", "FOUND", list(title = "Something", doi = "10.1/x", year = 2020L))
+  expect_equal(cae$evidence[[1]]$evidence_level, "E2")
+})

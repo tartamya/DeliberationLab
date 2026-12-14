@@ -270,6 +270,25 @@ be found is asked in the next turn to give the exact reference or withdraw it.
 Lookups are free, cached in `cache/sources/`, limited to three minutes per run,
 and no email is sent unless you enter one for Crossref.
 
+**In the consensus.** When claims have been adjudicated, *Generate Consensus*
+hands the statuses to the synthesis as binding: it must build on Supported
+claims only, report contradicted ones as rejected and contested / unresolved
+ones as open, cite claim ids, and say which claims it presents as established.
+The app then audits it: a claim presented as established without being
+Supported is flagged (*premature consensus*, also a Run Integrity check), and
+the share of open claims the narrative discloses is measured. The report —
+on screen, PDF, clipboard and export bundle — gains a *Claim adjudication*
+section written by the app from the record (not by the model), grouped by
+status with sources, reasons, outstanding objections and falsification tests.
+
+**In the background.** Topic Finder (including Deep Read and the dependency
+map), *Adjudicate this debate*, *Run the judge* and the judge's final pass at
+the end of a live debate run in a separate R process: the app stays usable,
+the tab shows what is happening with a *Cancel* button, and the result appears
+when it is ready. API keys reach that process only as environment variables,
+never on disk. (The claim recording after each live round still runs inside
+the debate, with a 40-second allowance for source lookups.)
+
 Every status change is kept in an append-only history; select a claim to see
 it, with the challenges, answers, sources, falsification conditions and the
 reasons. **Override status** records your name and reason and marks the claim
@@ -300,8 +319,7 @@ diabetic-saturation hypothesis *Unresolved*. Known limits: the register
 differs somewhat from run to run (paraphrased restatements are not always
 merged); most claims end *Unresolved* in a finished debate, because the
 judge's own objections can never be answered after the fact (adjudicating
-during the debate avoids this); and the synthesis does not yet use the
-statuses (step 4).
+during the debate avoids this).
 
 ## Layout
 
@@ -325,6 +343,7 @@ R/
   claim_registry.R      Claim adjudication 1/3: claim register, ids, duplicates, extraction per round
   evidence_grader.R     Claim adjudication 2/3: evidence records, verification status, coverage
   claim_adjudicator.R   Claim adjudication 3/3: status machine, gates, judge, rules, override, metrics
+  bg_jobs.R             Background jobs: long AI work in a separate R process (keys via environment only)
   memory.R              Agent memory + session save/load (keys never persisted)
   ui_helpers.R          bslib theme + small UI building blocks
 config/

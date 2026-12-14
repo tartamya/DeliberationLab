@@ -386,3 +386,50 @@ abstract is all that is read (never paywalled full text); Semantic Scholar's
 shared pool is often rate-limited -- a free key, or an OpenAlex key, improves
 coverage and speed; matching vague citations still depends on the judge, and
 "check this" results need a human.
+
+## 8. Review fixes, step 4 and step 5 (2026-12-14)
+
+**Nine step-3 review fixes**, each with a test: a DOI that could not be checked
+never makes a MISMATCH; "not in databases" needs an answer from Crossref
+(otherwise NOT_VERIFIED, retried later); the strict rule applies to a claim
+only if at least one of its sources was actually checked; a new citation is
+never folded into a withdrawn or superseded record; keys and cache follow the
+app folder (APP_DIR), not the working directory; a live round gets 40 s for
+lookups (`CAE_ROUND_SOURCE_SECS`), the rest wait for the final pass; a failed
+abstract check stays unchecked instead of becoming a verdict; an unparseable
+reply is retried and never cached; a source found after correction regains
+its evidence level. One more bug was found while testing them: when every
+abstract fetch failed, an empty list crashed the abstract check.
+
+**Step 4 -- the synthesis.** `consensus_engine(..., cae =)` adds the
+adjudicated claims as a binding block (`cae_synthesis_block`) and asks for
+`established_claims`. `cae_synthesis_audit()` computes the spec's premature
+consensus rate (claims relied on -- self-reported, or cited in the
+recommendations / deliverable -- that are not SUPPORTED) and the unresolved
+disclosure (open claims the narrative mentions). `cae_claims_html()` /
+`cae_claims_text()` add a code-written claim section to the consensus on
+screen, in the PDF, on the clipboard and in the export bundle; the section
+says when the consensus predates the latest adjudication. Run Integrity gains
+"Consensus follows the claim adjudication". Real run (insulin debate,
+deepseek-chat, about $0.01): the model relied on three claims, all Supported,
+cited claim ids throughout and reported the constancy claim as contradicted --
+premature consensus 0%; the narrative disclosed 58% of 19 open claims (the
+claim section lists all of them).
+
+**Step 5 -- background running.** `R/bg_jobs.R` runs a named task in a
+separate R process (callr::r_bg, as the Workbench does): Topic Finder (`tf_job`:
+extraction or Deep Read, map, structures), *Adjudicate this debate*
+(`cae_job_adjudicate`), *Run the judge* and the live debate's final pass
+(`cae_job_final_pass`). The app polls once a second, shows progress with a
+Cancel button, and applies the result; a result for an older debate (new run
+or loaded session in between: `rv$debate_token`) or another document is
+discarded. Keys are `bg_secret()` markers in the job's arguments and travel
+only as environment variables; the job folder is deleted after the result is
+read. `DELIB_BG_SYNC=1` runs jobs in-process (the test suite). Real check
+through the app's server code: the Extract click returned in 1.3 s, the status
+line showed progress and Cancel, the issues arrived after 10 s, nothing was
+left on disk. Not moved: the claim recording after each live round (inside the
+debate loop, now capped at 40 s of lookups) and the debate itself.
+
+Suite: 1,668 passed, 0 failed, 7 skipped (including two tests that start a
+real background process).

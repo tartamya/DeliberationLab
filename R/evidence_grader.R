@@ -56,7 +56,9 @@ register_evidence <- function(cae, evidence_item, supports = character(0), oppos
   doi <- .norm_doi(evidence_item$doi); if (!.valid_doi(doi)) doi <- ""
   url <- .cae_str(evidence_item$source_url); if (!.valid_url(url)) url <- ""
   existing <- NULL
-  for (e in cae$evidence) {
+  # Only an ACTIVE record can absorb a new citation: folding a correct citation
+  # into one that was withdrawn would make it vanish (review, 2026-12-14).
+  for (e in Filter(.evidence_active, cae$evidence)) {
     if ((nzchar(doi) && identical(e$doi %||% "", doi)) || (nzchar(url) && identical(e$source_url %||% "", url)) ||
         .cae_jaccard(.cae_tokens(e$source_title), .cae_tokens(title)) >= 0.8) { existing <- e$evidence_id; break }
   }
@@ -166,12 +168,15 @@ FINDING_CHECKS <- c("SUPPORTED_BY_ABSTRACT", "CONTRADICTED_BY_ABSTRACT", "NOT_AD
 
 #' Optional keys for the scholarly databases: environment first, then
 #' .secrets/keys.txt (names `openalex`, `semantic_scholar`). Values are never logged.
-source_keys <- function(path = file.path(".secrets", "keys.txt")) {
+# The app's own folder (APP_DIR in app.R), so keys and cache do not depend on
+# the working directory R was started in (review, 2026-12-14).
+.app_dir <- function() if (exists("APP_DIR", inherits = TRUE)) get("APP_DIR", inherits = TRUE) else "."
+source_keys <- function(path = file.path(.app_dir(), ".secrets", "keys.txt")) {
   f <- if (file.exists(path)) tryCatch(read_keys_file(path), error = function(e) list()) else list()
   k <- function(env, name) { v <- Sys.getenv(env); if (nzchar(v)) v else as.character(f[[name]] %||% "") }
   list(openalex = k("OPENALEX_API_KEY", "openalex"), semantic_scholar = k("S2_API_KEY", "semantic_scholar"))
 }
-source_cache_dir <- function() Sys.getenv("DELIB_SOURCE_CACHE", file.path("cache", "sources"))
+source_cache_dir <- function() Sys.getenv("DELIB_SOURCE_CACHE", file.path(.app_dir(), "cache", "sources"))
 
 # The real network call. Returns list(status, body); status 0 = no connection.
 .src_fetch <- function(url, query = list(), headers = list(), timeout = 10) {
@@ -186,7 +191,7 @@ source_cache_dir <- function() Sys.getenv("DELIB_SOURCE_CACHE", file.path("cache
   st <- httr2::resp_status(resp)
   body <- if (st == 200) tryCatch(jsonlite::fromJSON(httr2::resp_body_string(resp), simplifyVector = FALSE),
                                   error = function(e) NULL) else NULL
-  list(status = st, body = body)
+  list(status = st, body = body, error = if (st == 200 && is.null(body)) "reply did not parse" else NULL)
 }
 
 #' A source-checking context: keys, the fetch function, the cache folder, and
@@ -201,6 +206,11 @@ source_context <- function(keys = source_keys(), mailto = "", fetch = .src_fetch
 # Out of time for lookups? (First real run: an outage made 9 abstract fetches take 21 minutes.)
 .src_out_of_time <- function(ctx) is.finite(ctx$budget_secs %||% Inf) &&
   as.numeric(difftime(Sys.time(), ctx$state$started, units = "secs")) > ctx$budget_secs
+
+# A usable answer: 404 (no such record), or 200 with a body that parsed. A 200
+# whose JSON did not parse is a failure -- retried, and never cached as "no
+# record" (review, 2026-12-14).
+.src_ok <- function(res) isTRUE(res$status == 404L) || (isTRUE(res$status == 200L) && !is.null(res$body))
 
 # One GET with cache, politeness spacing (searches: one per ~1.1 s per service)
 # and retries on 429 / 5xx / no connection. Only 200 and 404 are cached.
@@ -228,11 +238,11 @@ source_context <- function(keys = source_keys(), mailto = "", fetch = .src_fetch
     }
     ctx$state$requests <- ctx$state$requests + 1L
     res <- tryCatch(ctx$fetch(url, query, headers), error = function(e) list(status = 0L, body = NULL, error = conditionMessage(e)))
-    if (isTRUE(res$status %in% c(200L, 404L))) break
+    if (.src_ok(res)) break
     if (identical(res$error, "offline (test mode)")) break
     if (attempt < 3) ctx$sleep(c(2, 5)[attempt])
   }
-  if (isTRUE(res$status %in% c(200L, 404L))) {
+  if (.src_ok(res)) {
     ctx$state$strikes[[service]] <- 0L
     if (ctx$use_cache) { dir.create(ctx$cache_dir, recursive = TRUE, showWarnings = FALSE)
                          try(saveRDS(res, cf), silent = TRUE) }
@@ -275,7 +285,7 @@ source_context <- function(keys = source_keys(), mailto = "", fetch = .src_fetch
 }
 
 # ---- services (each returns records, NULL = no such record, or list(error=)) ------
-.svc_failed <- function(res) !isTRUE(res$status %in% c(200L, 404L))
+.svc_failed <- function(res) !.src_ok(res)
 cr_by_doi <- function(ctx, doi) {
   res <- .src_get(ctx, "crossref", paste0("https://api.crossref.org/works/", utils::URLencode(doi, reserved = FALSE)))
   if (.svc_failed(res)) return(list(error = res$error %||% paste("HTTP", res$status)))
@@ -382,9 +392,17 @@ resolve_source <- function(ctx, e) {
   failures <- 0L; calls <- 0L
   take <- function(x) { calls <<- calls + 1L; if (.is_error(x)) { failures <<- failures + 1L; list() } else x %||% list() }
   doi <- e$doi %||% ""
+  # What became of the DOI: "resolved" (a record), "absent" (Crossref says no
+  # such DOI) or "unchecked" (the lookup failed). Only an ABSENT or a resolved
+  # but different DOI can make a MISMATCH -- never one that was not checked
+  # (review, 2026-12-14).
+  doi_state <- "none"
   if (nzchar(doi)) {
-    rec <- c(take(cr_by_doi(ctx, doi)), if (nzchar(ctx$keys$openalex %||% "")) take(oa_by_doi(ctx, doi)) else list())
+    dres <- cr_by_doi(ctx, doi)
+    doi_state <- if (.is_error(dres)) "unchecked" else if (is.null(dres)) "absent" else "resolved"
+    rec <- c(take(dres), if (nzchar(ctx$keys$openalex %||% "")) take(oa_by_doi(ctx, doi)) else list())
     rec <- Filter(function(r) !is.null(r$title), rec)
+    if (length(rec)) doi_state <- "resolved"
     if (length(rec)) {
       r <- rec[[1]]; sim <- .title_sim(cited, r$title)
       if (sim >= 0.5 && .year_ok(year, r)) return(list(status = "FOUND", record = r, method = paste("DOI resolves at", r$source), doi_given = TRUE))
@@ -409,38 +427,50 @@ resolve_source <- function(ctx, e) {
   # "searched and found nothing" -- otherwise an outage would read as NOT_FOUND.
   settled <- function(recs) { b <- .best(cited, recs, year)
     !is.null(b) && b$score >= 0.8 && .year_ok(year, b$record) && .authors_ok(cited, b$record) }
-  recs <- take(cr_search(ctx, q))
+  cr <- cr_search(ctx, q)
+  crossref_answered <- !.is_error(cr)
+  recs <- take(cr)
   if (!settled(recs)) recs <- c(recs, take(s2_match(ctx, cited)))
   if (!settled(recs) && nzchar(ctx$keys$openalex %||% "")) recs <- c(recs, take(oa_search(ctx, q)))
   recs <- .dedupe_recs(Filter(function(r) is.list(r) && !is.null(r$title), recs))
-  if (!length(recs) && failures == calls) return(list(status = "FAILED", note = "No database could be reached."))
   b <- .best(cited, recs, year)
   if (!is.null(b) && b$score >= 0.8 && .year_ok(year, b$record) && .authors_ok(cited, b$record)) {
-    st <- if (nzchar(doi)) "MISMATCH" else "FOUND"
-    return(list(status = st, record = b$record, method = paste("title match at", b$record$source),
-                note = if (nzchar(doi)) "The paper exists, but the DOI given for it does not." else NULL, doi_given = nzchar(doi)))
+    st <- if (identical(doi_state, "absent")) "MISMATCH" else "FOUND"
+    note <- if (identical(doi_state, "absent")) "The paper exists, but the DOI given for it does not." else
+            if (identical(doi_state, "unchecked")) "Found by title; the DOI given could not be checked." else NULL
+    return(list(status = st, record = b$record, method = paste("title match at", b$record$source), note = note, doi_given = FALSE))
   }
-  if (!is.null(b)) return(list(status = "AMBIGUOUS", candidates = b$ranked, doi_given = nzchar(doi)))
-  list(status = "NONE", doi_given = nzchar(doi))
+  # "Not found" needs Crossref (the backbone) to have answered. If it did not,
+  # the source is NOT_VERIFIED, not absent (review, 2026-12-14).
+  if (!crossref_answered && (is.null(b) || failures == calls))
+    return(list(status = "FAILED", note = "Crossref could not be reached, so the source was not checked."))
+  if (!is.null(b)) return(list(status = "AMBIGUOUS", candidates = b$ranked, doi_given = FALSE))
+  list(status = "NONE", doi_given = FALSE)
 }
 
 # Write a resolution onto the evidence record.
-.set_source <- function(cae, id, status, record = NULL, method = "", note = NULL) {
+# final = FALSE: an attempt that failed for want of a connection or time; the
+# source is retried at the next check (e.g. the final pass) rather than kept.
+.set_source <- function(cae, id, status, record = NULL, method = "", note = NULL, final = TRUE) {
   e <- cae$evidence[[id]]
   e$verification_status <- status
   e$source_verified <- identical(status, "FOUND")
   e$verification_method <- method
   e$verification_note <- note
   e$matched_record <- record
-  if (!is.null(record)) {
-    if (nzchar(record$doi %||% "")) e$resolved_doi <- record$doi
-    e$evidence_level <- e$evidence_level %||% .evidence_level_for(e$source_type)
-  }
-  if (status == "NOT_FOUND") e$evidence_level <- "E0"
-  e$checked_at <- Sys.time()
+  if (!is.null(record) && nzchar(record$doi %||% "")) e$resolved_doi <- record$doi
+  # The level follows the latest result: E0 while not found, back to the type's
+  # level once found (a corrected citation kept E0 before; review 2026-12-14).
+  e$evidence_level <- if (status == "NOT_FOUND") "E0" else .evidence_level_for(e$source_type)
+  e$checked_at <- if (isTRUE(final)) Sys.time() else NULL
   cae$evidence[[id]] <- e
   cae
 }
+
+# An evidence record that still counts: not merged away, not withdrawn, not
+# replaced by a correction (a correction that kept the same record is active).
+.evidence_active <- function(e) is.null(e$merged_into) && !isTRUE(e$withdrawn) &&
+  (is.null(e$superseded_by) || identical(e$superseded_by, e$evidence_id))
 
 #' Two citations resolved to the same work are ONE evidence record (spec 36.3):
 #' the later one is folded into the earlier, links and all.
@@ -450,7 +480,7 @@ cae_merge_resolved_duplicates <- function(cae) {
   for (id in ids) {
     e <- cae$evidence[[id]]
     d <- e$resolved_doi %||% ""
-    if (!nzchar(d) || !is.null(e$merged_into)) next
+    if (!nzchar(d) || !.evidence_active(e)) next
     if (is.null(seen[[d]])) { seen[[d]] <- id; next }
     keep <- seen[[d]]
     cae <- link_evidence(cae, keep, supports = e$supporting_claim_ids, opposes = e$opposing_claim_ids)
@@ -471,7 +501,7 @@ cae_merge_resolved_duplicates <- function(cae) {
 #' only a database record makes a source FOUND.
 cae_check_sources <- function(cae, cfg, provider_id, api_key, model = NULL, fallbacks = list(), ctx = source_context(),
                               progress = NULL) {
-  todo <- names(Filter(function(e) is.null(e$checked_at) && is.null(e$merged_into) && !isTRUE(e$withdrawn), cae$evidence))
+  todo <- names(Filter(function(e) is.null(e$checked_at) && .evidence_active(e), cae$evidence))
   if (!length(todo)) return(cae)
   if (is.function(progress)) progress(sprintf("Looking up %d cited source(s) in Crossref and Semantic Scholar...", length(todo)))
   open <- list()
@@ -479,7 +509,7 @@ cae_check_sources <- function(cae, cfg, provider_id, api_key, model = NULL, fall
     e <- cae$evidence[[id]]
     r <- tryCatch(resolve_source(ctx, e), error = function(err) list(status = "FAILED", note = conditionMessage(err)))
     if (r$status %in% c("FOUND", "MISMATCH")) cae <- .set_source(cae, id, r$status, r$record, r$method, r$note)
-    else if (r$status == "FAILED") cae <- .set_source(cae, id, "NOT_VERIFIED", NULL, "databases unreachable", r$note)
+    else if (r$status == "FAILED") cae <- .set_source(cae, id, "NOT_VERIFIED", NULL, "databases unreachable", r$note, final = FALSE)
     else open[[id]] <- r
   }
   if (length(open)) {
@@ -510,8 +540,13 @@ cae_check_sources <- function(cae, cfg, provider_id, api_key, model = NULL, fall
       if (nzchar(st_title)) {
         sy <- suppressWarnings(as.integer(.cae_str(sug$year))); if (is.na(sy)) sy <- .cited_year(e)
         q <- trimws(paste(st_title, .cae_str(sug$first_author)))
-        recs <- c(cr_search(ctx, q), s2_match(ctx, st_title))
-        recs <- .dedupe_recs(Filter(function(r) is.list(r) && !is.null(r$title), recs))
+        sres <- list(cr_search(ctx, q), s2_match(ctx, st_title))
+        if (all(vapply(sres, .is_error, logical(1)))) {     # could not look the suggestion up: unknown, not absent
+          cae <- .set_source(cae, id, "NOT_VERIFIED", NULL, "suggestion not looked up",
+                             "The judge suggested a reference, but the databases could not be reached to confirm it.", final = FALSE)
+          next
+        }
+        recs <- .dedupe_recs(Filter(function(r) is.list(r) && !is.null(r$title), c(sres[[1]] %||% list(), sres[[2]] %||% list())))
         b <- .best(st_title, recs, sy)
         if (!is.null(b) && b$score >= 0.8 && .year_ok(.cited_year(e), b$record) && .authors_ok(e$source_title, b$record)) {
           cae <- .set_source(cae, id, "FOUND", b$record, paste("identified by the judge, confirmed at", b$record$source),
@@ -548,9 +583,11 @@ source_abstract <- function(ctx, e) {
   ab <- .cae_str(r$abstract)
   if (nchar(ab) >= 80) return(list(text = ab, from = r$source))
   d <- e$resolved_doi %||% r$doi %||% ""
+  failed <- FALSE
   if (nzchar(d)) {
     for (f in list(s2_by_doi, oa_by_doi)) {
       x <- f(ctx, d)
+      if (.is_error(x)) { failed <- TRUE; next }
       if (is.list(x) && length(x) && !.is_error(x) && !is.null(x[[1]]$title)) {
         ab <- .cae_str(x[[1]]$abstract)
         if (nchar(ab) >= 80) return(list(text = ab, from = x[[1]]$source))
@@ -558,7 +595,9 @@ source_abstract <- function(ctx, e) {
       }
     }
   }
-  NULL
+  # Nothing found because a lookup FAILED is not "no abstract": say so, so the
+  # source is retried instead of being labelled for good (review, 2026-12-14).
+  if (failed) list(failed = TRUE) else NULL
 }
 
 #' Layer B: for FOUND sources not yet checked, does the abstract say what the
@@ -572,12 +611,15 @@ cae_check_findings <- function(cae, cfg, provider_id, api_key, model = NULL, fal
   if (is.function(progress)) progress(sprintf("Checking %d source(s) against their abstracts...", length(ids)))
   items <- list()
   for (id in ids) {
-    ab <- tryCatch(source_abstract(ctx, cae$evidence[[id]]), error = function(e) NULL)
+    ab <- tryCatch(source_abstract(ctx, cae$evidence[[id]]), error = function(e) list(failed = TRUE))
+    if (isTRUE(ab$failed)) next                                   # unchecked: retried at the next pass
     if (is.null(ab)) { cae$evidence[[id]]$finding_check <- "NO_ABSTRACT"; next }
     cae$evidence[[id]]$abstract <- substr(ab$text, 1, 3000); cae$evidence[[id]]$abstract_from <- ab$from
     items[[length(items) + 1]] <- id
   }
-  for (batch in split(unlist(items), ceiling(seq_along(unlist(items)) / 6))) {
+  if (!length(items)) return(cae)                               # every fetch failed or had no abstract
+  items <- unlist(items)
+  for (batch in split(items, ceiling(seq_along(items) / 6))) {
     if (!length(batch)) next
     payload <- lapply(batch, function(id) {
       e <- cae$evidence[[id]]
@@ -589,8 +631,13 @@ cae_check_findings <- function(cae, cfg, provider_id, api_key, model = NULL, fal
                     temperature = 0.1, use_cache = FALSE, fallbacks = fallbacks, model = model)
     cae$usage[[length(cae$usage) + 1]] <- list(call_type = "abstract check", round = NA, provider = res$provider %||% provider_id,
                                                model = res$model, usage = res$usage, cached = isTRUE(res$cached))
+    if (!isTRUE(res$ok)) {                                        # the call failed: no verdicts, retried later
+      cae$notes <- unique(c(cae$notes, paste0("Abstract check failed (", substr(res$error %||% "call failed", 1, 120),
+                                              "); those sources stay unchecked.")))
+      next
+    }
     got <- list()
-    for (a in (if (isTRUE(res$ok)) res$parsed$items else NULL) %||% list()) got[[.cae_str(a$id)]] <- a
+    for (a in res$parsed$items %||% list()) got[[.cae_str(a$id)]] <- a
     for (id in batch) {
       a <- got[[id]]
       v <- .cae_vocab(paste0(.cae_str(a$verdict), if (.cae_str(a$verdict) %in% c("SUPPORTED", "CONTRADICTED")) "_BY_ABSTRACT" else ""),
@@ -611,7 +658,7 @@ cae_check_findings <- function(cae, cfg, provider_id, api_key, model = NULL, fal
 #' Evidence that counts: not merged, not withdrawn, not shown not to exist.
 usable_evidence <- function(cae, ids) {
   ids[vapply(ids, function(i) { e <- cae$evidence[[i]]
-    !is.null(e) && is.null(e$merged_into) && !isTRUE(e$withdrawn) && !((e$verification_status %||% "NOT_VERIFIED") %in% .UNUSABLE_SOURCE) },
+    !is.null(e) && .evidence_active(e) && !((e$verification_status %||% "NOT_VERIFIED") %in% .UNUSABLE_SOURCE) },
     logical(1))]
 }
 

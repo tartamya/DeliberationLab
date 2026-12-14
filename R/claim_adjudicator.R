@@ -141,7 +141,12 @@ evaluate_hard_gates <- function(claim, challenges, responses, assessment, falsif
     falsification_defined = !isTRUE(policy$require_falsification) || !evidential ||
       !identical(claim$criticality, "CRITICAL") || length(falsifications) > 0,
     provenance_complete = nzchar(claim$proposer_agent %||% "") && !is.na(claim$round_created %||% NA))
-  if (isTRUE(policy$require_found_source_critical) && isTRUE(sources_checked) && !is.null(evidence) &&
+  # The strict source rule applies only if at least one of this claim's
+  # supporting sources was actually checked: a claim whose sources could not be
+  # looked up (outage, time limit) is not penalised for it (review, 2026-12-14).
+  checked_any <- !is.null(evidence) && any(vapply(claim$supporting_evidence_ids, function(i) {
+    st <- evidence[[i]]$verification_status %||% "NOT_VERIFIED"; !identical(st, "NOT_VERIFIED") }, logical(1)))
+  if (isTRUE(policy$require_found_source_critical) && isTRUE(sources_checked) && checked_any &&
       evidential && identical(claim$criticality, "CRITICAL"))
     gates$source_found_in_database <- found_support()
   failed <- names(gates)[!vapply(gates, isTRUE, logical(1))]
@@ -574,7 +579,7 @@ cae_override <- function(cae, claim_id, new_status, reason, operator = NULL) {
 #' CAE quality metrics over the in-scope claims, in percent. Premature
 #' consensus and unresolved-claim disclosure need the synthesis (step 4) and
 #' are NA until then.
-cae_metrics <- function(cae) {
+cae_metrics <- function(cae, audit = NULL) {
   cl <- cae_in_scope(cae)
   crit <- Filter(function(c) identical(c$criticality, "CRITICAL"), cl)
   pct <- function(k, n) if (n == 0) NA_real_ else round(100 * k / n)
@@ -602,7 +607,9 @@ cae_metrics <- function(cae) {
        overrides = sum(vapply(cae$claims, function(c) isTRUE(c$overridden), logical(1))),
        tasks = table(factor(vapply(cae$tasks %||% list(), function(t) t$status, ""),
                             levels = c("OPEN", "FULFILLED", "MISSED", "EXPIRED"))),
-       premature_consensus_rate = NA_real_, unresolved_disclosure = NA_real_)
+       # Spec 31.5-31.6: filled once a consensus has been audited (step 4).
+       premature_consensus_rate = audit$premature_consensus_rate %||% NA_real_,
+       unresolved_disclosure = audit$unresolved_disclosure %||% NA_real_)
 }
 
 # ---- orchestrator ---------------------------------------------------------------------
@@ -618,9 +625,9 @@ cae_metrics <- function(cae) {
 # Layer A (and, at the end, Layer B). Never stops adjudication: a failure
 # leaves the sources NOT_VERIFIED, with a note.
 .cae_run_source_checks <- function(cae, cfg, provider_id, api_key, model, fallbacks, src_ctx = NULL, progress = NULL,
-                                   findings = FALSE) {
+                                   findings = FALSE, budget_secs = 180) {
   if (!isTRUE(cae$check_sources)) return(cae)
-  ctx <- src_ctx %||% source_context(mailto = cae$crossref_email %||% "")
+  ctx <- src_ctx %||% source_context(mailto = cae$crossref_email %||% "", budget_secs = budget_secs)
   # A service found failing earlier in this debate (e.g. Semantic Scholar's rate
   # limit) stays skipped for 10 minutes, rather than being retried every round
   # (live step-3 run: about 20 s lost per round).
@@ -713,7 +720,8 @@ CAE_TASK_CAP <- 2L        # challenge assignments per seat per round: never the 
 CAE_DEFENCE_CAP <- 3L     # answer assignments per seat per round. Separate and higher: a
                           # Proponent owns most claims, and with one shared cap its answers
                           # crowded out (first live run: 13 objections never answered).
-CAE_TASK_ATTEMPTS <- 2L   # a missed assignment is re-issued once, then left on record
+CAE_TASK_ATTEMPTS <- 2L
+CAE_ROUND_SOURCE_SECS <- 40  # source lookups allowed after each live round; the rest wait for the final pass   # a missed assignment is re-issued once, then left on record
 
 # Preferred challenger by claim type (spec 19.1), matched on a seat's role or name.
 # Empty pattern = any independent seat.
@@ -950,7 +958,10 @@ cae_after_round <- function(cae, cfg, history, round, agents, topic, problem_det
                              model, fallbacks, language)
     # Look up this round's new citations now (free), so a debater whose source
     # cannot be found is asked about it in the next turn.
-    cae <- .cae_run_source_checks(cae, cfg, provider_id, api_key, model, fallbacks, src_ctx)
+    # A short allowance per round: the debate waits for it. Anything not looked
+    # up in time stays unchecked and is retried in the final pass (review: a
+    # round could otherwise block the app for up to 3 minutes).
+    cae <- .cae_run_source_checks(cae, cfg, provider_id, api_key, model, fallbacks, src_ctx, budget_secs = CAE_ROUND_SOURCE_SECS)
     cae <- cae_settle_tasks(cae, round)
     cae <- assign_mandatory_challenges(cae)
     if (!is.null(next_round)) cae <- cae_plan_assignments(cae, seats, next_round)

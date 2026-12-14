@@ -911,3 +911,94 @@ test_that("the Claims page survives an unexpected error, and loading a debate re
     expect_null(cae_pending$model)                                        # consumed by the picker
   })
 })
+
+# ==== step 4: claim statuses in the consensus (2026-12-14) ===========================================
+test_that("the synthesis is told the statuses, grouped, with the rules for using them", {
+  cae <- run_mini()
+  b <- cae_synthesis_block(cae)
+  expect_match(b, "BINDING"); expect_match(b, "SUPPORTED -- survived"); expect_match(b, "\\[CLM-000002\\]")
+  expect_match(b, "CONTRADICTED -- refuted"); expect_match(b, "ONLY on SUPPORTED claims"); expect_match(b, "established_claims")
+  expect_equal(cae_synthesis_block(cae_new()), "")
+  unfinished <- cae; unfinished$completed_at <- NULL
+  expect_equal(cae_synthesis_block(unfinished), "")                       # a stopped live run is not yet binding
+})
+
+test_that("consensus_engine carries the block and asks for established_claims only when there are statuses", {
+  cae <- run_mini()
+  seen <- NULL
+  orig <- get("llm_json", envir = globalenv())
+  assign("llm_json", function(cfg, provider_id, messages, ...) { seen <<- messages[[1]]$content
+    list(ok = TRUE, parsed = list(consensus = "c"), provider = provider_id, usage = list()) }, envir = globalenv())
+  withr::defer(assign("llm_json", orig, envir = globalenv()))
+  consensus_engine(CFG, "t", "transcript", "deepseek", "k", cae = cae)
+  expect_match(seen, "ADJUDICATED CLAIMS"); expect_match(seen, '"established_claims"')
+  consensus_engine(CFG, "t", "transcript", "deepseek", "k")
+  expect_no_match(seen, "ADJUDICATED CLAIMS"); expect_no_match(seen, "established_claims")
+})
+
+test_that("the audit catches a contradicted claim presented as established, and measures disclosure", {
+  cae <- run_mini()     # CLM-1 CONTRADICTED, CLM-2 SUPPORTED, CLM-3 UNRESOLVED (narrowed), CLM-5 UNRESOLVED
+  good <- list(consensus = "Insulin rises with meal size [CLM-000002].", recommendations = list("Act on [CLM-000002]"),
+               open_questions = list("Saturation [CLM-000003] remains open", "[CLM-000005] too"),
+               established_claims = list("CLM-000002"))
+  a <- cae_synthesis_audit(cae, good)
+  expect_equal(a$premature, character(0)); expect_equal(a$premature_consensus_rate, 0)
+  expect_equal(a$unresolved_disclosure, 100)
+  bad <- list(consensus = "x", recommendations = list("Rely on [CLM-000001]"), established_claims = list("CLM-000002", "CLM-999999"))
+  b <- cae_synthesis_audit(cae, bad)
+  expect_equal(b$premature, "CLM-000001"); expect_equal(b$premature_critical, "CLM-000001")   # cited in a recommendation
+  expect_equal(b$premature_consensus_rate, 50); expect_equal(b$unresolved_disclosure, 0)
+  expect_setequal(b$undisclosed, c("CLM-000003", "CLM-000005"))
+  expect_false(cae_audit_stale(cae, a))
+  later <- cae; later$completed_at <- cae$completed_at + 60
+  expect_true(cae_audit_stale(later, a))
+  m <- cae_metrics(cae, b)
+  expect_equal(m$premature_consensus_rate, 50); expect_equal(m$unresolved_disclosure, 0)
+})
+
+test_that("the report's claim section is written from the store, with a warning for premature consensus", {
+  cae <- run_mini()
+  con <- list(consensus = "c", recommendations = list("Rely on [CLM-000001]"), established_claims = list("CLM-000001"))
+  con$claim_audit <- cae_synthesis_audit(cae, con)
+  html <- as.character(consensus_html("Insulin", con, cae = cae))
+  expect_match(html, "Claim adjudication"); expect_match(html, "Supported \\(1\\)"); expect_match(html, "Contradicted \\(1\\)")
+  expect_match(html, "Premature consensus"); expect_match(html, "narrowed by its proponent")
+  txt <- consensus_to_text(con, "Insulin", cae = cae)
+  expect_match(txt, "## Claim Adjudication"); expect_match(txt, "WARNING -- presented as established but not Supported: CLM-000001")
+  expect_match(txt, "### Unresolved \\(2\\)")
+  plain <- list(consensus = "c")
+  expect_no_match(as.character(consensus_html("Insulin", plain)), "Claim adjudication")      # no adjudication: unchanged
+  expect_match(consensus_to_text(plain, "Insulin", cae = cae), "written without the claim adjudication")
+})
+
+test_that("Run Integrity reports whether the consensus follows the adjudication", {
+  cae <- run_mini()
+  expect_null(.check_premature_consensus(NULL, cae)); expect_null(.check_premature_consensus(list(consensus = "c"), NULL))
+  expect_equal(.check_premature_consensus(list(consensus = "c"), cae)$status, "info")
+  ok <- list(consensus = "c", established_claims = list("CLM-000002")); ok$claim_audit <- cae_synthesis_audit(cae, ok)
+  expect_equal(.check_premature_consensus(ok, cae)$status, "ok")
+  bad <- list(consensus = "c", established_claims = list("CLM-000001")); bad$claim_audit <- cae_synthesis_audit(cae, bad)
+  f <- .check_premature_consensus(bad, cae)
+  expect_equal(f$status, "warn"); expect_match(f$detail, "CLM-000001"); expect_match(f$detail, "1 critical")
+  later <- cae; later$completed_at <- cae$completed_at + 60
+  expect_match(.check_premature_consensus(ok, later)$detail, "re-adjudicated")
+})
+
+test_that("Generate Consensus uses the adjudication and audits the result (testServer)", {
+  e <- load_app_env()
+  cae <- run_mini()
+  orig <- get("llm_json", envir = e)
+  assign("llm_json", function(cfg, provider_id, messages, ...) list(ok = TRUE, provider = provider_id, usage = list(),
+    parsed = list(consensus = "Rises with meal size [CLM-000002]", recommendations = list("Use [CLM-000001]"),
+                  established_claims = list("CLM-000002"))), envir = e)
+  withr::defer(assign("llm_json", orig, envir = e))
+  shiny::testServer(e$server, {
+    cae_inputs(session)
+    session$setInputs(apply_rules_consensus = FALSE, critical_rules = "", use_cache = FALSE)
+    rv$history <- MINI$history; rv$agents <- MINI$agents; rv$cae <- cae
+    session$setInputs(run_consensus = 1)
+    expect_false(is.null(rv$consensus$claim_audit))
+    expect_equal(rv$consensus$claim_audit$premature, "CLM-000001")
+    expect_match(paste(as.character(output$consensus_view$html)), "Claim adjudication")
+  })
+})

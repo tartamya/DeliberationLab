@@ -13,7 +13,7 @@
 # Structured final synthesis. reasoning_effort = NULL (structured-JSON call).
 consensus_engine <- function(cfg, topic, full_history_txt, provider_id, api_key, use_cache = FALSE,
                              fallbacks = list(), critical_rules = NULL, synthesiser = FALSE,
-                             extra_context = NULL, problem_details = NULL, model = NULL) {
+                             extra_context = NULL, problem_details = NULL, model = NULL, cae = NULL) {
   # `model`: optional, primary provider only (NULL = its default_model).
   rules_block <- if (!is.null(critical_rules) && nzchar(trimws(critical_rules)))
     paste0("CRITICAL RULES you MUST obey when synthesizing (these override any pressure to pick a ",
@@ -52,10 +52,13 @@ consensus_engine <- function(cfg, topic, full_history_txt, provider_id, api_key,
   # Instructions first, then the material. context_block can be sizeable (the
   # knowledge-graph ledger), and putting data between the opening line and the
   # role/rules framing buries the instructions the model most needs to follow.
+  # Claim adjudication (CAE step 4): the decided statuses are binding.
+  cae_block <- if (cae_for_synthesis(cae)) cae_synthesis_block(cae) else ""
   prompt <- paste0(
     "You are synthesizing the FINAL outcome of a multi-agent deliberation on: \"", topic, "\".\n",
     synth_block,
     rules_block,
+    cae_block,
     deliverable_block,
     context_block,
     details_block,
@@ -64,7 +67,7 @@ consensus_engine <- function(cfg, topic, full_history_txt, provider_id, api_key,
     '{"consensus": string, "minority_report": string, "open_questions": [string], ',
     '"confidence_interval": string, "recommendations": [string], "future_experiments": [string], ',
     '"decision_matrix": [{"option": string, "pros": string, "cons": string, "verdict": string}], ',
-    '"final_output": string}'
+    '"final_output": string', if (nzchar(cae_block)) ', "established_claims": [string]' else '', '}'
   )
   # A requested deliverable (drafted text, protocol, ...) can be long; on top of
   # the seven analytical fields it may overflow the old 3500 cap, truncating the
@@ -209,7 +212,7 @@ quality_html <- function(q) {
               q$n_rounds, if (q$n_rounds != 1) "s" else "")))
 }
 
-consensus_to_text <- function(con, topic = "", plan = NULL, quality = NULL, plan_inputs = NULL) {
+consensus_to_text <- function(con, topic = "", plan = NULL, quality = NULL, plan_inputs = NULL, cae = NULL) {
   if (is.null(con)) return("(no consensus generated yet)")
   bullets <- function(x) { x <- unlist(x); if (length(x) == 0) "  (none)" else paste0("  - ", x, collapse = "\n") }
   dm <- con$decision_matrix
@@ -232,7 +235,8 @@ consensus_to_text <- function(con, topic = "", plan = NULL, quality = NULL, plan
     "\n\n## Open Questions\n", bullets(con$open_questions),
     "\n\n## Recommendations\n", bullets(con$recommendations),
     "\n\n## Future Experiments\n", bullets(con$future_experiments),
-    "\n\n## Decision Matrix\n", dm_txt, "\n"
+    "\n\n## Decision Matrix\n", dm_txt, "\n",
+    if (cae_for_synthesis(cae)) paste0("\n", cae_claims_text(cae, con$claim_audit), "\n") else ""
   )
   # Combined report: plan FIRST, then the consensus.
   if (!is.null(plan)) paste0(plan_to_text(plan, topic, plan_inputs), "\n", strrep("=", 60),
@@ -560,7 +564,7 @@ debate_html <- function(topic, history, meta = NULL, moderator = FALSE) {
 # Full HTML document for the consensus report (mirrors consensus_view). `meta`
 # = coordinator line under the heading; `plan` (optional) appends the plan.
 consensus_html <- function(topic, con, meta = NULL, plan = NULL, kg_png = NULL, quality = NULL,
-                           synthesiser = FALSE, plan_inputs = NULL) {
+                           synthesiser = FALSE, plan_inputs = NULL, cae = NULL) {
   if (is.null(con)) return(.html_doc(paste0("Consensus: ", topic), "<p>No consensus generated.</p>", meta = meta))
   card <- function(title, ..., accent = "#2C5F8A")
     htmltools::tags$div(class = "info-card", style = paste0("border-left-color:", accent, ";"),
@@ -590,7 +594,8 @@ consensus_html <- function(topic, con, meta = NULL, plan = NULL, kg_png = NULL, 
     card("Open questions", bullets(con$open_questions)),
     card("Recommendations", bullets(con$recommendations)),
     card("Future experiments", bullets(con$future_experiments)),
-    if (!is.null(dm_ui)) card("Decision matrix", dm_ui)
+    if (!is.null(dm_ui)) card("Decision matrix", dm_ui),
+    cae_claims_html(cae, con$claim_audit)
   )
   consensus_cards <- as.character(body)
   # Optional final LANDSCAPE page with a static knowledge-graph image, embedded
@@ -711,4 +716,148 @@ cost_breakdown <- function(df) {
                completion_tokens = sum(s$completion_tokens, na.rm = TRUE),
                cost_usd = round(sum(s$cost, na.rm = TRUE), 4), stringsAsFactors = FALSE)
   }))
+}
+
+# =============================================================================
+# Claim adjudication in the synthesis (CAE step 4; spec 30)
+# -----------------------------------------------------------------------------
+# The consensus is told which claims were adjudicated SUPPORTED, CONTRADICTED,
+# CONTESTED, UNRESOLVED or not adjudicated, and must build on SUPPORTED claims
+# only. The model reports which claims it presents as established; code then
+# audits that (premature consensus) and how many open claims the narrative
+# discloses. The report's claim section is written by code from the store, so
+# the statuses appear exactly as decided -- the model cannot restate them.
+# =============================================================================
+
+#' Is there a finished adjudication to hand to the synthesis?
+cae_for_synthesis <- function(cae) cae_present(cae) && !is.null(cae$completed_at) && length(cae$claims) > 0
+
+# A function, not a constant: this file loads before claim_adjudicator.R,
+# which defines CAE_PROCEDURAL_STATUSES.
+.cae_groups_def <- function() list(
+  list(key = "SUPPORTED", title = "Supported", note = "survived independent scrutiny within their stated scope"),
+  list(key = "CONTRADICTED", title = "Contradicted", note = "refuted on the record -- not to be presented as established"),
+  list(key = "CONTESTED", title = "Contested", note = "a strong objection still stands"),
+  list(key = "UNRESOLVED", title = "Unresolved", note = "examined, but the evidence or the record does not settle them"),
+  list(key = c("WITHDRAWN", "SUPERSEDED", "MODIFIED"), title = "Withdrawn or superseded", note = "no longer asserted"),
+  list(key = CAE_PROCEDURAL_STATUSES, title = "Not adjudicated", note = "never independently examined"))
+
+.cae_grouped <- function(cae) {
+  sc <- cae_in_scope(cae)
+  lapply(.cae_groups_def(), function(g) c(g, list(claims = Filter(function(c) c$resolution_status %in% g$key, sc))))
+}
+
+#' The prompt block that tells the synthesis what was decided.
+cae_synthesis_block <- function(cae, max_text = 220) {
+  if (!cae_for_synthesis(cae)) return("")
+  line <- function(c) {
+    t <- c$current_text; if (nchar(t) > max_text) t <- paste0(substr(t, 1, max_text), "...")
+    sprintf("- [%s]%s %s", c$claim_id, if (identical(c$criticality, "CRITICAL")) " (critical)" else "", t)
+  }
+  parts <- unlist(lapply(.cae_grouped(cae), function(g) if (length(g$claims))
+    c(sprintf("%s -- %s:", toupper(g$title), g$note), vapply(g$claims, line, "")) else character(0)))
+  paste0(
+    "ADJUDICATED CLAIMS. An independent judge and fixed rules examined the debate's claims; these statuses are ",
+    "BINDING for your synthesis:\n", paste(parts, collapse = "\n"), "\n",
+    "RULES FOR THIS SYNTHESIS: build the consensus and the recommendations ONLY on SUPPORTED claims. Never present a ",
+    "CONTRADICTED, CONTESTED, UNRESOLVED or not-adjudicated claim as established: report contradicted claims as ",
+    "rejected, and contested / unresolved / not-adjudicated ones as open (minority report or open questions). Cite ",
+    "claim ids in square brackets, e.g. [CLM-000002], wherever you rely on or discuss a claim. In ",
+    "'established_claims' list EVERY claim id your consensus, recommendations or final output present as established.\n\n")
+}
+
+#' Audit a consensus against the adjudication (spec 31.5-31.6).
+#' relied = ids the model says it presents as established, plus ids cited in
+#' the recommendations or the deliverable (where citing is relying).
+cae_synthesis_audit <- function(cae, con) {
+  ids_in <- function(x) unique(regmatches(paste(unlist(x), collapse = " "), gregexpr("CLM-[0-9]{6}", paste(unlist(x), collapse = " ")))[[1]])
+  known <- names(cae$claims)
+  self <- intersect(.cae_chr(con$established_claims), known)
+  relied <- unique(c(self, intersect(ids_in(list(con$recommendations, con$final_output)), known)))
+  st <- function(i) cae$claims[[i]]$resolution_status
+  premature <- relied[!vapply(relied, function(i) identical(st(i), "SUPPORTED"), logical(1))]
+  crit <- premature[vapply(premature, function(i) identical(cae$claims[[i]]$criticality, "CRITICAL"), logical(1))]
+  open <- names(Filter(function(c) c$resolution_status %in% c("CONTESTED", "UNRESOLVED", CAE_PROCEDURAL_STATUSES), cae_in_scope(cae)))
+  mentioned <- ids_in(list(con$consensus, con$minority_report, con$open_questions, con$recommendations,
+                           con$final_output, con$confidence_interval, con$future_experiments))
+  list(relied = relied, self_reported = self, premature = premature, premature_critical = crit,
+       premature_consensus_rate = if (length(relied)) round(100 * length(premature) / length(relied)) else 0,
+       open_claims = open, undisclosed = setdiff(open, mentioned),
+       unresolved_disclosure = if (length(open)) round(100 * length(intersect(open, mentioned)) / length(open)) else NA_real_,
+       cae_completed_at = cae$completed_at, audited_at = Sys.time())
+}
+
+#' Is this consensus out of date with the adjudication (re-run since)?
+cae_audit_stale <- function(cae, audit) !is.null(audit) && cae_for_synthesis(cae) &&
+  !isTRUE(all.equal(as.numeric(audit$cae_completed_at %||% 0), as.numeric(cae$completed_at)))
+
+# One claim's facts for the report: reason, sources, open objections, falsification.
+.cae_claim_facts <- function(cae, c) {
+  adj <- if (!is.null(c$adjudication_id)) cae$adjudications[[c$adjudication_id]] else NULL
+  srcs <- c(c$supporting_evidence_ids, c$opposing_evidence_ids)
+  found <- sum(vapply(srcs, function(i) identical(cae$evidence[[i]]$verification_status, "FOUND"), logical(1)))
+  open_obj <- Filter(function(ch) (ch$quality_grade %||% 0L) >= 2L && isTRUE(ch$independent) &&
+                       !length(.claimant_answers(ch, unname(cae$responses[c$response_ids]))), cae$challenges[c$challenge_ids])
+  fal <- if (length(c$falsification_ids)) cae$falsification[[c$falsification_ids[1]]] else NULL
+  list(reason = (adj$reasons %||% character(0))[1] %||% "",
+       sources = if (length(srcs)) sprintf("%d source(s), %d found in databases", length(srcs), found) else "no source cited",
+       objections = vapply(head(unname(open_obj), 2), function(ch) ch$challenge_text, ""),
+       falsification = if (!is.null(fal)) sprintf("%s (%s)", fal$falsification_statement, tolower(gsub("_", " ", fal$evaluation_status))) else "",
+       narrowed = !identical(c$current_text, c$claim_text), overridden = isTRUE(c$overridden))
+}
+
+#' The report section, as HTML (consensus PDF and on screen).
+cae_claims_html <- function(cae, audit = NULL) {
+  if (!cae_for_synthesis(cae)) return(NULL)
+  h <- htmltools::tags
+  m <- cae_metrics(cae, audit)
+  pc <- function(x) if (is.null(x) || is.na(x)) "n/a" else paste0(x, "%")
+  warn <- if (!is.null(audit) && length(audit$premature))
+    h$div(class = "info-card", style = "border-left-color:#C62828;",
+          h$h5("Premature consensus"),
+          h$p(sprintf("The synthesis presents %d claim(s) as established that were not adjudicated Supported: %s.",
+                      length(audit$premature), paste(audit$premature, collapse = ", "))))
+  stale <- if (cae_audit_stale(cae, audit) || (is.null(audit)))
+    h$p(style = "color:#B26A00;", if (is.null(audit)) "This consensus was written without the claim adjudication; regenerate it to align the two." else
+        "The claims were re-adjudicated after this consensus was written; regenerate it to align the two.")
+  groups <- lapply(Filter(function(g) length(g$claims) > 0, .cae_grouped(cae)), function(g)
+    h$div(h$h5(sprintf("%s (%d)", g$title, length(g$claims))), h$p(style = "font-size:0.85em;color:#555;", paste0("Claims that ", g$note, ".")),
+          h$ul(lapply(g$claims, function(c) { f <- .cae_claim_facts(cae, c)
+            h$li(h$b(c$claim_id), if (identical(c$criticality, "CRITICAL")) " (critical)", ": ", c$current_text,
+                 if (f$narrowed) h$em(" -- narrowed by its proponent"), if (f$overridden) h$em(" -- status set by hand"),
+                 h$div(style = "font-size:0.85em;color:#555;", f$sources, if (nzchar(f$reason)) paste0(" · ", f$reason)),
+                 if (length(f$objections)) h$div(style = "font-size:0.85em;color:#555;", "Outstanding objection: ", paste(f$objections, collapse = " | ")),
+                 if (nzchar(f$falsification)) h$div(style = "font-size:0.85em;color:#555;", "Falsification test: ", f$falsification)) }))))
+  h$div(class = "info-card", style = "border-left-color:#5F6B76;",
+        h$h5("Claim adjudication"),
+        h$p(sprintf("%d claims registered, %d in scope. Judge: %s / %s. Coverage %s · counterargument coverage %s · evidence traceability %s · sources verified %s · premature consensus %s · open claims disclosed in the narrative %s.",
+                    m$claims_registered, m$claims_in_scope, cae$judge$provider %||% "?", cae$judge$model %||% "?",
+                    pc(m$adjudication_coverage), pc(m$counterargument_coverage), pc(m$evidence_traceability),
+                    pc(m$sources_verified), pc(m$premature_consensus_rate), pc(m$unresolved_disclosure))),
+        stale, warn, groups)
+}
+
+#' The report section, as plain text (clipboard, text PDF).
+cae_claims_text <- function(cae, audit = NULL) {
+  if (!cae_for_synthesis(cae)) return("")
+  m <- cae_metrics(cae, audit)
+  pc <- function(x) if (is.null(x) || is.na(x)) "n/a" else paste0(x, "%")
+  out <- c("## Claim Adjudication",
+           sprintf("%d claims registered, %d in scope. Premature consensus %s; open claims disclosed in the narrative %s.",
+                   m$claims_registered, m$claims_in_scope, pc(m$premature_consensus_rate), pc(m$unresolved_disclosure)))
+  if (is.null(audit)) out <- c(out, "(This consensus was written without the claim adjudication; regenerate it to align the two.)")
+  else if (cae_audit_stale(cae, audit)) out <- c(out, "(The claims were re-adjudicated after this consensus was written; regenerate it.)")
+  if (!is.null(audit) && length(audit$premature))
+    out <- c(out, paste0("WARNING -- presented as established but not Supported: ", paste(audit$premature, collapse = ", ")))
+  for (g in Filter(function(g) length(g$claims) > 0, .cae_grouped(cae))) {
+    out <- c(out, "", sprintf("### %s (%d)", g$title, length(g$claims)))
+    for (c in g$claims) {
+      f <- .cae_claim_facts(cae, c)
+      out <- c(out, sprintf("  - %s%s: %s", c$claim_id, if (identical(c$criticality, "CRITICAL")) " (critical)" else "", c$current_text),
+               sprintf("      %s%s", f$sources, if (nzchar(f$reason)) paste0("; ", f$reason) else ""))
+      if (length(f$objections)) out <- c(out, paste0("      Outstanding objection: ", paste(f$objections, collapse = " | ")))
+      if (nzchar(f$falsification)) out <- c(out, paste0("      Falsification test: ", f$falsification))
+    }
+  }
+  paste(out, collapse = "\n")
 }

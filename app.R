@@ -44,7 +44,7 @@ for (f in c("config_loader.R", "llm_api.R", "prompt_templates.R", "planner.R",
             "agent_factory.R", "moderator.R", "knowledge_graph.R", "debate_engine.R",
             "synthesis_engine.R", "integrity.R", "memory.R", "ui_helpers.R", "reports.R",
             "topic_finder.R", "issue_map.R", "workbench.R",
-            "claim_registry.R", "evidence_grader.R", "claim_adjudicator.R")) {
+            "claim_registry.R", "evidence_grader.R", "claim_adjudicator.R", "bg_jobs.R")) {
   # local = TRUE sources into THIS (the app's) environment. Under runApp the
   # app body runs in its own env, not globalenv -- so sourcing modules/secrets
   # here (rather than into globalenv with local = FALSE) is what lets
@@ -291,6 +291,7 @@ ui <- page_navbar(
             selectInput("tf_provider", "Provider", choices = NULL),
             selectInput("tf_model", "Model", choices = NULL)),
           checkboxInput("tf_fallback", "If this provider fails, try other providers", value = FALSE),
+          uiOutput("tf_job_status"),
           # A ceiling, not a quota: the model returns fewer if the document
           # does not support that many genuinely debatable issues.
           radioButtons("tf_shape", "Output",
@@ -760,6 +761,7 @@ ui <- page_navbar(
           selectInput("cae_model", "Judge model", choices = NULL),
           div(style = "padding-top: 1.9rem;", actionButton("cae_run", "Adjudicate this debate", class = "btn-primary"))),
         uiOutput("cae_estimate"),
+        uiOutput("cae_job_status"),
         uiOutput("cae_summary"),
         layout_columns(col_widths = c(4, 8),
           selectInput("cae_filter", "Show", choices = c("All claims" = "all", "In scope" = "scope",
@@ -848,8 +850,66 @@ server <- function(input, output, session) {
     usage_log = list(),  # one record per LLM call, for token/cost accounting
     run_log = list(),    # activity log: run clicks, API calls, warnings/errors (Debate Setup tab)
     loaded_providers = NULL,  # one-shot: providers a just-loaded debate needs active
-    cae = NULL               # Claim Adjudication Engine store for the current debate (R/claim_*.R)
+    cae = NULL,              # Claim Adjudication Engine store for the current debate (R/claim_*.R)
+    debate_token = 0         # bumped when a new debate starts or one is loaded: a background
+                             # result for an older debate is then discarded, never applied
   )
+
+  # ---- background jobs (R/bg_jobs.R) ---------------------------------------
+  # Long AI work runs in its own R process so the app stays usable: one job per
+  # kind ("tf" = Topic Finder, "cae" = claim adjudication). Polled once a
+  # second; on completion its handler gets bg_status() and applies the result.
+  jobs <- reactiveValues(list = list(), progress = list())
+  job_handlers <- new.env()
+  job_running <- function(kind) !is.null(jobs$list[[kind]])
+  job_finish <- function(kind, job, st = bg_status(job)) {
+    l <- jobs$list; l[[kind]] <- NULL; jobs$list <- l
+    pr <- jobs$progress; pr[[kind]] <- NULL; jobs$progress <- pr
+    h <- job_handlers[[kind]]
+    if (exists(kind, envir = job_handlers, inherits = FALSE)) rm(list = kind, envir = job_handlers)
+    bg_cleanup(job)
+    if (is.function(h)) tryCatch(h(st), error = function(e)
+      log_event("ERROR", paste0("Applying a background result failed: ", conditionMessage(e))))
+  }
+  job_start <- function(kind, task, args, secrets, label, on_done) {
+    if (job_running(kind)) { showNotification(paste(label, "is already running."), type = "warning"); return(FALSE) }
+    job <- tryCatch(bg_start(task, args, secrets, app_dir = APP_DIR, label = label), error = function(e) e)
+    if (inherits(job, "error")) {
+      showNotification(paste0("Could not start ", label, ": ", conditionMessage(job)), type = "error"); return(FALSE)
+    }
+    job_handlers[[kind]] <- on_done
+    if (!is.null(job$sync_result)) { job_finish(kind, job); return(TRUE) }   # DELIB_BG_SYNC (tests)
+    l <- jobs$list; l[[kind]] <- job; jobs$list <- l
+    log_event("INFO", paste0(label, " started in the background."))
+    TRUE
+  }
+  job_cancel <- function(kind) {
+    job <- isolate(jobs$list[[kind]]); if (is.null(job)) return(invisible())
+    bg_cancel(job); job_finish(kind, job, list(state = "cancelled", elapsed = 0))
+  }
+  observe({
+    if (!length(jobs$list)) return()
+    invalidateLater(1000, session)
+    for (kind in names(jobs$list)) {
+      job <- jobs$list[[kind]]
+      st <- bg_status(job)
+      if (identical(st$state, "running")) { pr <- isolate(jobs$progress); pr[[kind]] <- st; jobs$progress <- pr }
+      else isolate(job_finish(kind, job, st))
+    }
+  })
+  # A status line with a Cancel button, while a job of this kind runs.
+  job_status_ui <- function(kind, label) {
+    if (!job_running(kind)) return(NULL)
+    st <- jobs$progress[[kind]] %||% list(progress = "", elapsed = 0)
+    div(class = "small", style = "background:#EEF4FA;border-left:3px solid #2C5F8A;padding:6px 10px;margin:6px 0;",
+        tags$b(label, ": "), if (nzchar(st$progress %||% "")) st$progress else "starting...",
+        span(class = "text-muted", sprintf(" (%d s; the app stays usable)", as.integer(st$elapsed %||% 0))),
+        actionButton(paste0("cancel_job_", kind), "Cancel", class = "btn-sm btn-outline-secondary", style = "margin-left:8px;"))
+  }
+  observeEvent(input$cancel_job_tf,  { job_cancel("tf");  showNotification("Topic Finder stopped.", type = "message") })
+  observeEvent(input$cancel_job_cae, { job_cancel("cae"); showNotification("Claim adjudication stopped.", type = "message") })
+  output$tf_job_status  <- renderUI(job_status_ui("tf", "Topic Finder"))
+  output$cae_job_status <- renderUI(job_status_ui("cae", "Claim adjudication"))
 
   reasoning_effort <- reactive(REASONING_EFFORT_LEVELS[input$reasoning_effort_idx])
   output$reasoning_effort_label <- renderText(paste0("Level: ", tools::toTitleCase(reasoning_effort())))
@@ -1184,35 +1244,41 @@ server <- function(input, output, session) {
     # Deep Read only when it changes anything: a document that fits in one
     # read is read whole either way.
     deep <- isTRUE(input$tf_deep) && nchar(d$text) > TOPIC_DOC_MAX_CHARS
-    res <- withProgress(message = "Finding debatable issues...", value = 0.2, {
-      r <- if (deep)
-        deep_read_issues(cfg, d$text, tf$doc_name, p, cc$key, n = n_req, focus = input$tf_focus %||% "",
-                         language = input$language %||% "", fallbacks = cc$fallbacks,
-                         use_cache = isTRUE(input$use_cache), model = cc$model,
-                         progress = function(i, tot, lab) setProgress(0.05 + 0.5 * i / tot, message = lab))
-      else
-        extract_issues(cfg, d$text, tf$doc_name, p, cc$key,
-                       n = n_req, focus = input$tf_focus %||% "",
-                       language = input$language %||% "",
-                       fallbacks = cc$fallbacks, use_cache = isTRUE(input$use_cache), model = cc$model)
-      tf$result <- r; tf$issues <- r$issues
-      log_usage(if (deep) "topic deep read" else "topic extraction", r$provider %||% p, r$model, r$usage, r$cached)
-      if (isTRUE(r$ok) && want_map) {
-        setProgress(0.6, message = "Mapping prerequisites and dependencies...")
-        mres <- extract_map(cfg, d$text, tf$doc_name, r$issues, p, cc$key,
-                            language = input$language %||% "", fallbacks = cc$fallbacks,
-                            use_cache = isTRUE(input$use_cache), model = cc$model,
-                            prompt_text = if (deep) deep_focus_text(r$sections, r$issues) else NULL)
-        log_usage("topic map", mres$provider %||% p, mres$model, mres$usage, mres$cached)
-        if (isTRUE(mres$ok)) tf$map <- mres$map
-        else log_event("WARN", paste("Topic Finder map:", mres$error))
+    # In the background (R/bg_jobs.R): a slow model or a long Deep Read no
+    # longer freezes the app; the tab shows progress and a Cancel button.
+    sec <- bg_keys(cc$key, cc$fallbacks)
+    args <- list(cfg = cfg, text = d$text, doc_name = tf$doc_name, provider = p, api_key = sec$api_key,
+                 model = cc$model, n = n_req, focus = input$tf_focus %||% "", language = input$language %||% "",
+                 fallbacks = sec$fallbacks, use_cache = isTRUE(input$use_cache), deep = deep, want_map = want_map)
+    doc_at_start <- tf$doc_name
+    job_start("tf", "tf_job", args, sec$secrets, label = if (deep) "Deep Read" else "Issue extraction",
+              on_done = function(js) tf_apply(js, p, want_map, deep, doc_at_start))
+  })
+
+  # Apply a finished Topic Finder job (the notifications are as before).
+  tf_apply <- function(js, p, want_map, deep, doc_at_start) {
+    if (!identical(js$state, "done")) {
+      if (identical(js$state, "failed")) {
+        log_event("WARN", paste("Topic Finder:", js$error))
+        showNotification(paste("Issue extraction failed:", js$error), type = "error", duration = 10)
       }
-      if (isTRUE(r$ok)) {
-        setProgress(0.75, message = "Suggesting a debate structure for each issue...")
-        st <- tf_structure(cc)
-      }
-      r
-    })
+      return(invisible())
+    }
+    if (!identical(tf$doc_name, doc_at_start)) {      # a different document was loaded meanwhile
+      log_event("INFO", "Topic Finder result discarded: the document changed while it ran."); return(invisible())
+    }
+    out <- js$result; res <- out$result; mres <- out$map; st <- out$structures
+    tf$result <- res; tf$issues <- res$issues
+    log_usage(if (deep) "topic deep read" else "topic extraction", res$provider %||% p, res$model, res$usage, res$cached)
+    if (!is.null(mres)) {
+      log_usage("topic map", mres$provider %||% p, mres$model, mres$usage, mres$cached)
+      if (isTRUE(mres$ok)) tf$map <- mres$map else log_event("WARN", paste("Topic Finder map:", mres$error))
+    }
+    if (!is.null(st)) {
+      log_usage("topic structures", st$provider %||% p, st$model, st$usage, st$cached)
+      tf$issues <- st$issues
+      if (!isTRUE(st$ok)) log_event("WARN", paste("Topic Finder structures:", st$error))
+    }
     if (want_map && isTRUE(res$ok) && !isTRUE(mres$ok))
       showNotification(paste0("Issues found, but the dependency map failed (", mres$error %||% "?",
                               "). The ranked list is shown."), type = "warning", duration = 10)
@@ -1244,7 +1310,7 @@ server <- function(input, output, session) {
                   if (unq > 0) paste0("; ", unq, " quote", if (unq != 1) "s", " not found in the document -- check before relying on ",
                                       if (unq != 1) "them" else "it") else "", ".")
     showNotification(msg, type = if (switched || unq > 0) "warning" else "message", duration = 8)
-  })
+  }
 
   output$tf_issues <- renderDT({
     iss <- tf$issues
@@ -2616,6 +2682,8 @@ server <- function(input, output, session) {
     # cost from before the run is intentionally not carried in).
     rv$history <- list(); rv$kg <- empty_kg(); rv$analytics <- NULL; rv$consensus <- NULL
     rv$cae <- NULL   # claim adjudication belongs to the previous debate
+    if (job_running("cae")) job_cancel("cae")             # ... and so does any judging still running
+    rv$debate_token <- rv$debate_token + 1
     rv$usage_log <- list()
     rv$stop_requested <- FALSE; rv$running <- TRUE
     log_event("INFO", paste0("Started: mode=", input$mode, ", moderator=", input$moderator,
@@ -2736,17 +2804,16 @@ server <- function(input, output, session) {
     # The claim engine's final pass: the independent judge rules on every
     # in-scope claim. A failure here never loses the debate -- the register
     # stays, and Consensus > Claims can run the judge again.
+    # The judge's final pass runs in the background (R/bg_jobs.R): the debate
+    # ends at once and the app stays usable while the claims are judged.
     cae_finish <- function() {
-      progress$set(detail = "Claim adjudication: the judge is ruling on the claims...")
-      notes_before <- length(rv$cae$notes); use_before <- length(rv$cae$usage)
-      res <- tryCatch(cae_final_pass(rv$cae, cfg, cae_prov, cae_key, cae_mdl, cae_fb, topic, lang %||% ""),
-                      error = function(e) { log_event("ERROR", paste0("Claim adjudication final pass failed: ", conditionMessage(e))); NULL })
-      if (is.null(res)) return(invisible())
-      rv$cae <- res
-      for (u in res$usage[seq_len(length(res$usage) - use_before) + use_before]) log_usage(u$call_type, u$provider, u$model, u$usage, u$cached)
-      for (n in res$notes[seq_len(length(res$notes) - notes_before) + notes_before]) log_event("WARN", paste0("Claim adjudication: ", n))
-      m <- res$metrics
-      log_event("INFO", sprintf("Claim adjudication done: %d claims, %d in scope; see Consensus > Claims.", m$claims_registered, m$claims_in_scope))
+      cur <- isolate(rv$cae)
+      sec <- bg_keys(cae_key, cae_fb)
+      args <- list(cae = cur, cfg = cfg, provider = cae_prov, api_key = sec$api_key, model = cae_mdl,
+                   fallbacks = sec$fallbacks, topic = topic, language = lang %||% "")
+      token <- isolate(rv$debate_token)
+      job_start("cae", "cae_job_final_pass", args, sec$secrets, label = "Claim adjudication (judge)",
+                on_done = function(js) cae_apply_final_pass(js, token, length(cur$usage), length(cur$notes)))
     }
 
     run_round <- function(r) {
@@ -3075,12 +3142,25 @@ server <- function(input, output, session) {
                               # claim ledger so the verdict can cite what survived.
                               extra_context = paste(Filter(nzchar, c(
                                 narrative_fragment() %||% "",
-                                kg_structure_text(rv$kg))), collapse = "\n\n"))
+                                kg_structure_text(rv$kg))), collapse = "\n\n"),
+                              # Claim adjudication (CAE step 4): finished statuses are binding.
+                              cae = if (cae_for_synthesis(rv$cae)) rv$cae else NULL)
     })
     if (!isTRUE(res$ok)) {
       log_event("ERROR", paste("Consensus failed:", res$error))
       showNotification(paste("Consensus failed:", res$error), type = "error")
-    } else rv$consensus <- res$data
+    } else {
+      con <- res$data
+      if (cae_for_synthesis(rv$cae)) {
+        con$claim_audit <- cae_synthesis_audit(rv$cae, con)
+        if (length(con$claim_audit$premature)) {
+          msg <- paste0("The consensus presents as established claim(s) not adjudicated Supported: ",
+                        paste(con$claim_audit$premature, collapse = ", "), ".")
+          log_event("WARN", msg); showNotification(msg, type = "warning", duration = 10)
+        }
+      }
+      rv$consensus <- con
+    }
     if (isTRUE(res$ok) && !is.null(res$provider) && !identical(res$provider, input$meta_provider))
       log_event("WARN", paste0("Consensus failed over from '", input$meta_provider, "' to '",
                                res$provider, "'.", failover_reason(res)))
@@ -3231,15 +3311,23 @@ server <- function(input, output, session) {
                   agents = rv$agents, kg = rv$kg)
     log_event("INFO", paste0("Claim adjudication started: judge ", prov, " / ", cae_model() %||% meta_default_model(cfg, prov),
                              ", level ", input$cae_level, "."))
-    # Guarded: an unexpected error must not disconnect the session (review, 2026-12-13).
-    cae <- tryCatch(withProgress(message = "Adjudicating claims...", value = 0, {
-      adjudicate_debate(state, cfg, prov, resolve_api_key(cfg, prov, rv$ui_keys), cae_model(),
-                        input$cae_level %||% "standard", fallbacks = fb, language = input$language %||% "",
-                        check_sources = !identical(input$cae_check_sources, FALSE),
-                        strict_sources = !identical(input$cae_strict_sources, FALSE),
-                        crossref_email = input$cae_crossref_email %||% "",
-                        progress = function(msg) incProgress(1 / 8, detail = msg))
-    }), error = function(e) list(ok = FALSE, error = paste("unexpected error --", conditionMessage(e)), usage = list(), notes = character(0)))
+    sec <- bg_keys(resolve_api_key(cfg, prov, rv$ui_keys), fb)
+    args <- list(state = state, cfg = cfg, provider = prov, api_key = sec$api_key, model = cae_model(),
+                 level = input$cae_level %||% "standard", fallbacks = sec$fallbacks, language = input$language %||% "",
+                 check_sources = !identical(input$cae_check_sources, FALSE),
+                 strict_sources = !identical(input$cae_strict_sources, FALSE),
+                 crossref_email = input$cae_crossref_email %||% "")
+    token <- rv$debate_token
+    job_start("cae", "cae_job_adjudicate", args, sec$secrets, label = "Claim adjudication",
+              on_done = function(js) cae_apply_adjudication(js, token))
+  })
+  # Apply a finished adjudication. Guarded: nothing here may disconnect the
+  # session (review, 2026-12-13); a result for an older debate is discarded.
+  cae_apply_adjudication <- function(js, token) {
+    if (!identical(token, rv$debate_token)) { log_event("INFO", "Claim adjudication result discarded: the debate changed."); return(invisible()) }
+    if (identical(js$state, "cancelled")) return(invisible())
+    cae <- if (identical(js$state, "done")) js$result else
+      list(ok = FALSE, error = paste("unexpected error --", js$error %||% "?"), usage = list(), notes = character(0))
     if (!isTRUE(cae$ok)) log_event("ERROR", paste0("Claim adjudication failed: ", cae$error))
     for (u in cae$usage) log_usage(u$call_type, u$provider, u$model, u$usage, u$cached, round = u$round)
     for (n in cae$notes) log_event("WARN", paste0("Claim adjudication: ", n))
@@ -3251,11 +3339,11 @@ server <- function(input, output, session) {
     showNotification(sprintf("Adjudicated: %d claims registered, %d in scope.%s", m$claims_registered, m$claims_in_scope,
                              if (length(cae$notes)) " Some steps had problems -- see Notes." else ""),
                      type = "message", duration = 8)
-  })
+  }
   output$cae_summary <- renderUI({
     cae <- rv$cae
     if (!cae_present(cae)) return(NULL)
-    m <- cae_metrics(cae)
+    m <- cae_metrics(cae, if (!is.null(rv$consensus$claim_audit) && !cae_audit_stale(cae, rv$consensus$claim_audit)) rv$consensus$claim_audit)
     inscope <- cae_in_scope(cae)
     st <- vapply(inscope, function(c) c$resolution_status, "")
     box <- function(label, n, col) div(style = "background:#f5f6f7;border-radius:8px;padding:6px 10px;",
@@ -3399,6 +3487,7 @@ server <- function(input, output, session) {
   })
   observeEvent(input$cae_override_btn, {
     id <- cae_selected(); req(id)
+    if (job_running("cae")) { showNotification("Wait for the claim adjudication running in the background to finish.", type = "warning"); return() }
     showModal(modalDialog(title = paste("Override the status of", id),
       selectInput("cae_ovr_status", "New status", choices = setNames(CAE_FINAL_STATUSES, tools::toTitleCase(tolower(CAE_FINAL_STATUSES))),
                   selected = rv$cae$claims[[id]]$resolution_status),
@@ -3475,7 +3564,8 @@ server <- function(input, output, session) {
         sprintf("%d claims (%d in scope) · challenges assigned %d · answers assigned %d · done %d · missed %d%s",
                 length(cae$claims), length(sc), sum(grepl("^COUNTERARGUMENT", tk)), sum(grepl("^DEFENCE", tk)),
                 sum(grepl("FULFILLED$", tk)), sum(grepl("MISSED$|EXPIRED$", tk)),
-                if (!is.null(cae$completed_at)) " · judged (see Consensus > Claims)" else if (isTRUE(rv$running)) " · judge rules at the end" else " · not yet judged"))
+                if (!is.null(cae$completed_at)) " · judged (see Consensus > Claims)" else if (isTRUE(rv$running)) " · judge rules at the end"
+                else if (job_running("cae")) " · the judge is ruling in the background" else " · not yet judged"))
   })
   observeEvent(input$cae_finish_btn, {
     cae <- rv$cae; req(cae_present(cae))
@@ -3483,19 +3573,29 @@ server <- function(input, output, session) {
     prov <- input$cae_provider %||% ""
     if (!nzchar(prov)) { showNotification("Choose a judge provider that has a key.", type = "warning"); return() }
     fb <- Filter(function(f) !(f$provider %in% cae_panel()), meta_fallbacks(prov))
-    n0 <- length(cae$usage)
-    res <- tryCatch(withProgress(message = "The judge is ruling on the claims...", value = 0,
-      cae_final_pass(cae, cfg, prov, resolve_api_key(cfg, prov, rv$ui_keys), cae_model(), fb, input$topic, input$language %||% "",
-                     progress = function(msg) incProgress(1 / 6, detail = msg))), error = function(e) e)
-    if (inherits(res, "error")) {
-      log_event("ERROR", paste0("Claim adjudication (judge) failed: ", conditionMessage(res)))
-      showNotification(paste0("The judge could not finish: ", conditionMessage(res)), type = "error", duration = 10)
-      return()
-    }
-    for (u in res$usage[seq_len(length(res$usage) - n0) + n0]) log_usage(u$call_type, u$provider, u$model, u$usage, u$cached)
-    rv$cae <- res
-    showNotification("Claims judged.", type = "message")
+    sec <- bg_keys(resolve_api_key(cfg, prov, rv$ui_keys), fb)
+    args <- list(cae = cae, cfg = cfg, provider = prov, api_key = sec$api_key, model = cae_model(), fallbacks = sec$fallbacks,
+                 topic = input$topic, language = input$language %||% "")
+    job_start("cae", "cae_job_final_pass", args, sec$secrets, label = "Claim adjudication (judge)",
+              on_done = function(js) cae_apply_final_pass(js, rv$debate_token, length(cae$usage), length(cae$notes)))
   })
+  # Apply a finished final pass (button, or the end of a live debate).
+  cae_apply_final_pass <- function(js, token, n_usage, n_notes) {
+    if (!identical(token, rv$debate_token)) { log_event("INFO", "Judge result discarded: the debate changed."); return(invisible()) }
+    if (identical(js$state, "cancelled")) return(invisible())
+    if (!identical(js$state, "done")) {
+      log_event("ERROR", paste0("Claim adjudication (judge) failed: ", js$error))
+      showNotification(paste0("The judge could not finish: ", js$error), type = "error", duration = 10)
+      return(invisible())
+    }
+    res <- js$result
+    for (u in res$usage[seq_len(max(0, length(res$usage) - n_usage)) + n_usage]) log_usage(u$call_type, u$provider, u$model, u$usage, u$cached)
+    for (n in res$notes[seq_len(max(0, length(res$notes) - n_notes)) + n_notes]) log_event("WARN", paste0("Claim adjudication: ", n))
+    rv$cae <- res
+    m <- res$metrics
+    log_event("INFO", sprintf("Claim adjudication done: %d claims, %d in scope; see Consensus > Claims.", m$claims_registered, m$claims_in_scope))
+    showNotification("Claims judged -- see Consensus > Claims.", type = "message")
+  }
   output$cae_csv <- downloadHandler(
     filename = function() paste0("claims_", format(Sys.time(), "%Y-%m-%d_%H%M"), ".csv"),
     content = function(file) utils::write.csv(claims_table(rv$cae), file, row.names = FALSE))
@@ -3516,7 +3616,7 @@ server <- function(input, output, session) {
     if (is.null(rv$consensus)) { showNotification("No consensus to copy yet.", type = "warning"); return() }
     session$sendCustomMessage("clipboard_copy",
                               consensus_to_text(rv$consensus, input$topic, plan = consensus_plan(),
-                                                quality = dq(), plan_inputs = plan_inputs()))
+                                                quality = dq(), plan_inputs = plan_inputs(), cae = rv$cae))
     showNotification("Consensus copied to clipboard.", type = "message")
   })
   output$dl_consensus_pdf <- downloadHandler(
@@ -3542,10 +3642,10 @@ server <- function(input, output, session) {
         tryCatch({ html_to_pdf(consensus_html(input$topic, rv$consensus, meta = meta, plan = plan,
                                               kg_png = kg_png, quality = quality,
                                               synthesiser = identical(rv$plan$panel %||% "", "five_role"),
-                                              plan_inputs = if (is.null(plan)) NULL else plan_inputs()), file); TRUE },
+                                              plan_inputs = if (is.null(plan)) NULL else plan_inputs(), cae = rv$cae), file); TRUE },
                  error = function(e) FALSE)
       if (!ok) text_to_pdf(consensus_to_text(rv$consensus, input$topic, plan = plan, quality = quality,
-                                             plan_inputs = if (is.null(plan)) NULL else plan_inputs()), file,
+                                             plan_inputs = if (is.null(plan)) NULL else plan_inputs(), cae = rv$cae), file,
                            title = paste("Consensus:", input$topic), subtitle = meta)
       if (!is.null(kg_png)) unlink(kg_png)
     })
@@ -3572,7 +3672,9 @@ server <- function(input, output, session) {
       info_card("Open questions", tags$ul(lapply(unlist(con$open_questions), tags$li))),
       info_card("Recommendations", tags$ul(lapply(unlist(con$recommendations), tags$li))),
       info_card("Future experiments", tags$ul(lapply(unlist(con$future_experiments), tags$li))),
-      if (!is.null(dm_ui)) info_card("Decision matrix", dm_ui)
+      if (!is.null(dm_ui)) info_card("Decision matrix", dm_ui),
+      # Claim adjudication (CAE step 4): written from the store, not by the model.
+      cae_claims_html(rv$cae, con$claim_audit)
     )
   })
 
@@ -3820,12 +3922,12 @@ server <- function(input, output, session) {
     # -- consensus (if present) --
     if (!is.null(rv$consensus)) {
       cp <- tryCatch(consensus_plan(), error = function(e) NULL)
-      put("consensus.txt", writeLines(consensus_to_text(rv$consensus, topic, plan = cp), fp("consensus.txt")))
+      put("consensus.txt", writeLines(consensus_to_text(rv$consensus, topic, plan = cp, cae = rv$cae), fp("consensus.txt")))
       put("consensus.pdf", {
         ok <- if (isTRUE(rv$running)) FALSE else
-          tryCatch({ html_to_pdf(consensus_html(topic, rv$consensus, meta = meta, plan = cp), fp("consensus.pdf")); TRUE },
+          tryCatch({ html_to_pdf(consensus_html(topic, rv$consensus, meta = meta, plan = cp, cae = rv$cae), fp("consensus.pdf")); TRUE },
                    error = function(e) FALSE)
-        if (!ok) text_to_pdf(consensus_to_text(rv$consensus, topic, plan = cp), fp("consensus.pdf"),
+        if (!ok) text_to_pdf(consensus_to_text(rv$consensus, topic, plan = cp, cae = rv$cae), fp("consensus.pdf"),
                              title = paste("Consensus:", topic), subtitle = meta)
       })
     }
@@ -3902,6 +4004,8 @@ server <- function(input, output, session) {
     rv$usage_log <- state$usage_log %||% list()
     rv$formatted_output <- state$formatted_output %||% ""
     # Sessions saved before the claim engine existed have no `cae`: not adjudicated.
+    if (job_running("cae")) job_cancel("cae")
+    rv$debate_token <- rv$debate_token + 1
     rv$cae <- if (cae_present(state$cae)) state$cae else NULL
     updateTextAreaInput(session, "topic", value = state$topic %||% "")
     updateTextAreaInput(session, "problem_details", value = state$problem_details %||% "")
