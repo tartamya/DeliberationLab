@@ -18,6 +18,13 @@ if (dir.exists(.lib)) .libPaths(.lib)
 
 `%||%` <- function(a, b) if (is.null(a) || length(a) == 0) b else a
 
+# Claim adjudication step 3 looks sources up in Crossref / Semantic Scholar /
+# OpenAlex. In the suite every lookup is "offline" (rule 1), and the lookup
+# cache goes to a temp folder (rule 2). Tests that exercise lookups inject a
+# fake fetch with recorded replies (fixtures/sources/).
+Sys.setenv(DELIB_SOURCE_OFFLINE = "1",
+           DELIB_SOURCE_CACHE = file.path(tempdir(), "delib_source_cache"))
+
 # ---- locate the app -------------------------------------------------------
 # testthat runs with the working directory at tests/testthat/, but the suite
 # must also work when sourced from the project root.
@@ -38,7 +45,8 @@ APP <- app_dir()
 .MODULES <- c("config_loader.R", "llm_api.R", "prompt_templates.R", "planner.R",
               "agent_factory.R", "moderator.R", "knowledge_graph.R",
               "debate_engine.R", "synthesis_engine.R", "integrity.R",
-              "memory.R", "ui_helpers.R", "reports.R")
+              "memory.R", "ui_helpers.R", "reports.R", "topic_finder.R", "issue_map.R", "workbench.R",
+              "claim_registry.R", "evidence_grader.R", "claim_adjudicator.R")
 for (f in .MODULES) {
   p <- file.path(APP, "R", f)
   if (file.exists(p)) sys.source(p, envir = globalenv(), chdir = TRUE)

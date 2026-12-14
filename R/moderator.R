@@ -13,7 +13,9 @@
 # tokens would starve the output budget and truncate the JSON.
 moderator_call <- function(cfg, topic, round_texts, round_number, provider_id, api_key,
                            mode_name, moderator_name = "Neutral", use_cache = FALSE,
-                           fallbacks = list()) {
+                           fallbacks = list(), model = NULL) {
+  # `model`: optional, for the primary provider only (NULL = its default_model,
+  # as the main debate loop uses). The workbench passes the user's choice.
   mod_cfg <- cfg_find(cfg$moderators, moderator_name)
   style <- if (!is.null(mod_cfg)) mod_cfg$style_prompt else "You are a neutral moderator."
   prompt <- paste0(
@@ -35,7 +37,7 @@ moderator_call <- function(cfg, topic, round_texts, round_number, provider_id, a
   # unparseable reply.
   r <- llm_json(cfg, provider_id, list(list(role = "user", content = prompt)),
                 api_key, max_tokens = META_MAX_TOKENS, temperature = 0.2, use_cache = use_cache,
-                fallbacks = fallbacks)
+                fallbacks = fallbacks, model = model)
   meta <- list(usage = r$usage, model = r$model, cached = r$cached, provider = r$provider,
                failovers = r$failovers)   # why any earlier provider was passed over
   if (!isTRUE(r$ok)) {

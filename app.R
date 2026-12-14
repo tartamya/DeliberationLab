@@ -42,7 +42,9 @@ REPORTS_DIR <- file.path(APP_DIR, "reports")
 
 for (f in c("config_loader.R", "llm_api.R", "prompt_templates.R", "planner.R",
             "agent_factory.R", "moderator.R", "knowledge_graph.R", "debate_engine.R",
-            "synthesis_engine.R", "integrity.R", "memory.R", "ui_helpers.R", "reports.R")) {
+            "synthesis_engine.R", "integrity.R", "memory.R", "ui_helpers.R", "reports.R",
+            "topic_finder.R", "issue_map.R", "workbench.R",
+            "claim_registry.R", "evidence_grader.R", "claim_adjudicator.R")) {
   # local = TRUE sources into THIS (the app's) environment. Under runApp the
   # app body runs in its own env, not globalenv -- so sourcing modules/secrets
   # here (rather than into globalenv with local = FALSE) is what lets
@@ -171,6 +173,22 @@ ui <- page_navbar(
                 # a key -- cheap and steady for the structured-JSON meta calls --
                 # otherwise the first available provider.
                 selected = if ("sarvam" %in% DEFAULT_ACTIVE) "sarvam" else DEFAULT_ACTIVE[1]),
+    # Its model. A model that does not think is preselected: thinking models
+    # spend these structured jobs' whole budget reasoning and return nothing.
+    selectInput("meta_model", "Planner / Moderator / Synthesis model", choices = NULL),
+    hr(),
+    # Claim Adjudication Engine during the run (step 2): after each round the
+    # claims are recorded and challenges / answers are assigned into the next
+    # round's turns; an independent judge rules at the end. Off by default.
+    h5("Claim adjudication"),
+    selectInput("cae_live_level", "During the debate",
+                choices = c("Off" = "off", "Light (critical claims)" = "light",
+                            "Standard (critical + material)" = "standard", "Thorough (all claims)" = "thorough"),
+                selected = "off"),
+    conditionalPanel("input.cae_live_level != 'off'",
+      selectInput("cae_live_provider", "Judge (not on the panel)", choices = NULL),
+      selectInput("cae_live_model", "Judge model", choices = NULL),
+      uiOutput("cae_live_estimate")),
     hr(),
     h5("Run settings"),
     selectInput("mode", "Debate mode", choices = vocab_choices(CONFIG$debate_modes),
@@ -210,6 +228,7 @@ ui <- page_navbar(
           p("Run structured intellectual deliberations among multiple LLM agents ",
             "(OpenAI, Claude, Grok, Sarvam, Gemini, or any OpenAI-compatible endpoint)."),
           tags$ol(
+            tags$li(strong("Topic Finder (optional):"), " upload a PDF, Word or text file; get ten ranked debatable issues and save the ones you want as debate topics."),
             tags$li(strong("Planner:"), " enter a topic; the planner infers dimensions, experts, questions, a debate mode and a moderator."),
             tags$li(strong("Participants:"), " build the roster from the plan, or design agents by hand."),
             tags$li(strong("Debate Setup / sidebar:"), " choose mode, moderator, objective, rounds and models."),
@@ -246,6 +265,133 @@ ui <- page_navbar(
         br(),
         actionButton("btn_load_session", "Load selected", class = "btn-sm"),
         actionButton("btn_delete_session", "Delete selected", class = "btn-sm btn-danger")
+      )
+    )
+  ),
+
+  # ---- Topic Finder -------------------------------------------------------
+  # Document -> ten ranked, debatable issues -> a saved bank of debate topics.
+  # Sits before the Planner because it feeds it: "Use as debate topic" fills
+  # the Planner's topic and problem details. Logic lives in R/topic_finder.R.
+  nav_panel(
+    "Topic Finder", icon = icon("file-lines"),
+    layout_columns(
+      col_widths = c(4, 8),
+      card(
+        card_header("1. Document"),
+        card_body(
+          fillable = FALSE,
+          fileInput("tf_file", "PDF, Word (.docx) or text file",
+                    accept = c(".pdf", ".docx", ".txt", ".md")),
+          textAreaInput("tf_focus", "Focus (optional)", rows = 2, width = "100%",
+                        placeholder = "e.g. implications for Indian small businesses"),
+          # Chosen here, independently of the sidebar's Planner/Moderator/Synthesis
+          # provider: extraction is a one-off job and may suit a different model.
+          layout_columns(col_widths = c(6, 6),
+            selectInput("tf_provider", "Provider", choices = NULL),
+            selectInput("tf_model", "Model", choices = NULL)),
+          checkboxInput("tf_fallback", "If this provider fails, try other providers", value = FALSE),
+          # A ceiling, not a quota: the model returns fewer if the document
+          # does not support that many genuinely debatable issues.
+          radioButtons("tf_shape", "Output",
+                       choices = c("Ranked list" = "list", "Dependency map" = "map"), inline = TRUE),
+          selectInput("tf_n", "Issues to find (at most)", choices = TOPIC_N_CHOICES,
+                      selected = TOPIC_N_ISSUES, width = "180px"),
+          checkboxInput("tf_deep", "Deep Read: read the whole document in sections (one AI call per section, then a merge)",
+                        value = FALSE),
+          conditionalPanel("input.tf_shape == 'map'",
+            helpText("Map: up to ", MAP_MAX_TOP, " top issues, each with up to ", MAP_SUBS_PER_ISSUE,
+                     " prerequisite questions (factual ones included), their kinds, and the order to settle them.")),
+          tags$div(actionButton("tf_extract", "Extract debatable issues", class = "btn-primary")),
+          helpText("Prefer a non-reasoning model (e.g. deepseek-chat, gemini-2.0-flash, mistral-small-latest): ",
+                   "reasoning models can spend the whole budget thinking and return nothing. ",
+                   "Long documents are sampled across their whole length. Legacy .doc files: save as .docx first."),
+          uiOutput("tf_doc_info")
+        )
+      ),
+      card(
+        card_header("2. Ranked issues"),
+        card_body(
+          fillable = FALSE,
+          helpText("Ranked by importance, each with a suggested debate structure. Select the rows to keep, ",
+                   "then save them as debate topics. 'Quote found' checks that each issue's supporting ",
+                   "passage really occurs in the document."),
+          DTOutput("tf_issues"),
+          br(),
+          actionButton("tf_save", "Save selected as debate topics", class = "btn-sm btn-primary"),
+          actionButton("tf_restructure", "Suggest structures again", class = "btn-sm"),
+          actionButton("tf_report_save", "Save PDF report", icon = icon("file-pdf"), class = "btn-sm"),
+          downloadButton("tf_report_dl", "Download PDF report", class = "btn-sm"),
+          uiOutput("tf_issue_details")
+        )
+      )
+    ),
+    # Rendered only once a map exists (Output: Dependency map).
+    uiOutput("tf_map_card"),
+    card(
+      card_header("3. Debate topics"),
+      card_body(
+        fillable = FALSE,
+        helpText("Saved topics are kept across sessions. 'Use as debate topic' fills the Planner's ",
+                 "topic and problem details, then opens the Planner."),
+        DTOutput("tf_bank"),
+        br(),
+        actionButton("tf_use", "Use as debate topic", class = "btn-sm btn-primary"),
+        actionButton("tf_delete", "Delete selected", class = "btn-sm btn-danger")
+      )
+    )
+  ),
+
+  # ---- Workbench ----------------------------------------------------------
+  # Runs a saved dependency map bottom-up: one debate per node, in resolution
+  # order, each verdict handed to the debates that depend on it. Runs in a
+  # background R process (R/workbench.R) so the app stays usable.
+  nav_panel(
+    "Workbench", icon = icon("sitemap"),
+    layout_columns(
+      col_widths = c(4, 8),
+      card(
+        card_header("1. Map and settings"),
+        card_body(
+          fillable = FALSE,
+          selectInput("wb_map", "Saved map", choices = NULL, width = "100%"),
+          actionButton("wb_refresh", "Refresh list", icon = icon("rotate"), class = "btn-sm"),
+          uiOutput("wb_map_info"),
+          selectizeInput("wb_providers", "Debater providers (dealt round-robin across seats)",
+                         choices = NULL, multiple = TRUE, width = "100%"),
+          layout_columns(col_widths = c(6, 6),
+            selectInput("wb_meta_provider", "Moderator / synthesis provider", choices = NULL),
+            selectInput("wb_meta_model", "Model", choices = NULL)),
+          checkboxInput("wb_prereqs", "Debate the prerequisite questions too", value = TRUE),
+          checkboxInput("wb_rules", "Apply the critical rules (Planner tab)", value = TRUE),
+          helpText("Max tokens, temperature, reasoning effort and response language follow the sidebar. ",
+                   "Prefer a non-reasoning model for moderator and synthesis."),
+          uiOutput("wb_estimate"),
+          actionButton("wb_run", "Run workbench", icon = icon("play"), class = "btn-primary"),
+          actionButton("wb_resume", "Resume last run", class = "btn-sm"),
+          actionButton("wb_stop", "Stop", icon = icon("stop"), class = "btn-sm btn-danger")
+        )
+      ),
+      card(
+        card_header("2. Progress"),
+        card_body(
+          fillable = FALSE,
+          uiOutput("wb_status"),
+          visNetworkOutput("wb_map_view", height = "480px")
+        )
+      )
+    ),
+    card(
+      card_header("3. Verdicts"),
+      card_body(
+        fillable = FALSE,
+        uiOutput("wb_summary"),
+        helpText("Select a row for the full verdict."),
+        DTOutput("wb_nodes"),
+        uiOutput("wb_node_detail"),
+        br(),
+        actionButton("wb_report_save", "Save PDF report", icon = icon("file-pdf"), class = "btn-sm"),
+        downloadButton("wb_report_dl", "Download PDF report", class = "btn-sm")
       )
     )
   ),
@@ -542,7 +688,10 @@ ui <- page_navbar(
     "Live Debate", icon = icon("comments"),
     layout_columns(
       col_widths = c(7, 5),
-      card(card_header(textOutput("live_header")), card_body(uiOutput("conversation_view"))),
+      card(card_header(textOutput("live_header")), card_body(
+        uiOutput("cae_live_strip"),
+        checkboxInput("cae_show_chips", "Show claim ids in the transcript", value = FALSE),
+        uiOutput("conversation_view"))),
       card(card_header("Moderator (per round)"), card_body(uiOutput("moderator_view")))
     ),
     layout_columns(
@@ -579,9 +728,12 @@ ui <- page_navbar(
   # ---- Consensus ----------------------------------------------------------
   nav_panel(
     "Consensus", icon = icon("handshake"),
-    card(
-      card_header("Final synthesis"),
-      card_body(
+    # Two pages: the synthesis (as before) and the claim register from the
+    # Claim Adjudication Engine (R/claim_*.R). They sit together because the
+    # synthesis will consume the adjudicated statuses (CAE step 4).
+    navset_card_underline(
+      id = "consensus_pages",
+      nav_panel("Synthesis",
         div(
           actionButton("run_consensus", "Generate Consensus", class = "btn-primary"),
           actionButton("copy_consensus", "Copy to clipboard", icon = icon("clipboard")),
@@ -594,6 +746,31 @@ ui <- page_navbar(
         uiOutput("run_integrity_card"),
         uiOutput("debate_quality_card"),
         uiOutput("consensus_view")
+      ),
+      nav_panel("Claims",
+        p(class = "text-muted small",
+          "Adjudicates the current debate claim by claim: extracts what was asserted, challenged, answered and cited ",
+          "(one AI call per round), then an independent judge -- a provider that was NOT on the panel -- grades each ",
+          "claim and fixed rules decide its status. To adjudicate a saved debate, load it first (Sessions)."),
+        layout_columns(col_widths = c(3, 3, 3, 3),
+          selectInput("cae_level", "Level", choices = c("Light (critical claims)" = "light",
+                                                        "Standard (critical + material)" = "standard",
+                                                        "Thorough (all claims)" = "thorough"), selected = "standard"),
+          selectInput("cae_provider", "Judge (not on the panel)", choices = NULL),
+          selectInput("cae_model", "Judge model", choices = NULL),
+          div(style = "padding-top: 1.9rem;", actionButton("cae_run", "Adjudicate this debate", class = "btn-primary"))),
+        uiOutput("cae_estimate"),
+        uiOutput("cae_summary"),
+        layout_columns(col_widths = c(4, 8),
+          selectInput("cae_filter", "Show", choices = c("All claims" = "all", "In scope" = "scope",
+                                                        "Supported" = "SUPPORTED", "Contradicted" = "CONTRADICTED",
+                                                        "Contested" = "CONTESTED", "Unresolved" = "UNRESOLVED",
+                                                        "Narrowed / withdrawn" = "changed",
+                                                        "Not adjudicated" = "procedural")),
+          div(style = "padding-top: 1.9rem; text-align: right;",
+              downloadButton("cae_csv", "Claims CSV", class = "btn-sm"))),
+        DT::DTOutput("cae_table"),
+        uiOutput("cae_detail")
       )
     )
   ),
@@ -642,7 +819,15 @@ ui <- page_navbar(
         uiOutput("key_test_result"),
         hr(),
         actionButton("clear_cache", "Clear response cache", class = "btn-sm"),
-        textOutput("cache_status")))
+        textOutput("cache_status"))),
+      # Claim adjudication, step 3: cited sources are looked up in open
+      # scholarly databases. Free; no key needed for Crossref.
+      card(card_header("Source checks (claim adjudication)"), card_body(
+        checkboxInput("cae_check_sources", "Check cited sources against Crossref, Semantic Scholar and OpenAlex", value = TRUE),
+        checkboxInput("cae_strict_sources", "A critical claim can be Supported only if at least one of its sources was found there", value = TRUE),
+        textInput("cae_crossref_email", "Contact email for Crossref's faster lane (optional)", value = "", placeholder = "leave blank -- nothing is sent"),
+        p(class = "small text-muted", "The email, if given, is sent to Crossref only. Lookups are cached in cache/sources, so each source is looked up once."),
+        uiOutput("source_key_status")))
     )
   )
 )
@@ -662,7 +847,8 @@ server <- function(input, output, session) {
     ui_keys = list(),
     usage_log = list(),  # one record per LLM call, for token/cost accounting
     run_log = list(),    # activity log: run clicks, API calls, warnings/errors (Debate Setup tab)
-    loaded_providers = NULL  # one-shot: providers a just-loaded debate needs active
+    loaded_providers = NULL,  # one-shot: providers a just-loaded debate needs active
+    cae = NULL               # Claim Adjudication Engine store for the current debate (R/claim_*.R)
   )
 
   reasoning_effort <- reactive(REASONING_EFFORT_LEVELS[input$reasoning_effort_idx])
@@ -670,6 +856,16 @@ server <- function(input, output, session) {
 
   # Provider used for planner / moderator / consensus meta-calls.
   meta_key <- reactive(resolve_api_key(cfg, input$meta_provider, rv$ui_keys))
+  observeEvent(input$meta_provider, {
+    mc <- meta_model_choices(cfg, input$meta_provider)
+    updateSelectInput(session, "meta_model", choices = mc$choices, selected = mc$selected)
+  })
+  # The chosen meta model, or NULL (-> the provider's fast default) if the
+  # picker has not caught up with a provider change yet.
+  meta_model <- function() {
+    m <- input$meta_model %||% ""
+    if (nzchar(m) && m %in% provider_models(cfg, input$meta_provider)$models) m else NULL
+  }
 
   # Ordered fallback providers (with keys) for the meta-calls, so a failed/timed-
   # out meta provider (e.g. Sarvam) hands off to a working one before dropping to
@@ -835,6 +1031,7 @@ server <- function(input, output, session) {
                          n_agents_hint = n_hint, use_cache = input$use_cache,
                          problem_details = pd,
                          fallbacks = meta_fallbacks(input$meta_provider),
+                         model = meta_model(),
                          panel = input$panel_design %||% "five_role",
                          # The user's own run settings. Without these the planner
                          # re-recommends from scratch and the plan report shows a
@@ -866,6 +1063,630 @@ server <- function(input, output, session) {
                                out$provider, "'.", failover_reason(out)))
     log_usage("planner", out$provider %||% input$meta_provider, out$model, out$usage, out$cached)
   })
+
+  # ---- Topic Finder ---------------------------------------------------------
+  # Upload -> read text -> one meta call -> ranked issues -> topic bank on disk.
+  # The bank path is resolved on each use (topic_bank_file) so tests can point
+  # DELIB_TOPIC_BANK at a temp file and never touch the real bank.
+  tf <- reactiveValues(doc = NULL, doc_name = "", result = NULL, issues = NULL,
+                       bank = load_topic_bank(topic_bank_file(APP_DIR)))
+
+  # Provider choices: every provider with a usable key (or none needed),
+  # refreshed when keys are entered on Settings. First pick defaults to the
+  # sidebar's meta provider; after that the user's choice is kept.
+  observe({
+    ids <- available_providers(cfg, rv$ui_keys)
+    pc  <- provider_choices(cfg)                    # display labels, as the sidebar uses
+    ch  <- pc[pc %in% ids]
+    cur <- isolate(input$tf_provider); meta <- isolate(input$meta_provider)
+    sel <- if (!is.null(cur) && cur %in% ids) cur else if (!is.null(meta) && meta %in% ids) meta else unname(ch[1])
+    updateSelectInput(session, "tf_provider", choices = ch, selected = sel)
+  })
+  # Model choices follow the provider; its default_model is preselected.
+  # Models to offer, default first. For a local server (Ollama, GPT4All) this
+  # is what is actually INSTALLED -- the config list is only a guess there.
+  tf_models_for <- function(pid) provider_models(cfg, pid)$models
+  # Thinking models are labelled, and a fast one preselected when the provider
+  # has one (meta_model_choices): reasoners are slow on these one-off jobs and
+  # can spend their whole budget thinking and return nothing.
+  observeEvent(input$tf_provider, {
+    mc <- meta_model_choices(cfg, input$tf_provider)
+    updateSelectInput(session, "tf_model", choices = mc$choices, selected = mc$selected)
+  })
+
+  observeEvent(input$tf_file, {
+    f <- input$tf_file
+    req(f, nrow(f) >= 1)
+    d <- read_document_text(f$datapath[1], f$name[1])
+    tf$doc <- d; tf$doc_name <- f$name[1]
+    tf$result <- NULL; tf$issues <- NULL; tf$map <- NULL   # results from a previous document no longer apply
+    if (!isTRUE(d$ok)) showNotification(paste0("Could not read ", f$name[1], ": ", d$error),
+                                        type = "error", duration = 10)
+  })
+
+  output$tf_doc_info <- renderUI({
+    d <- tf$doc
+    if (is.null(d)) return(NULL)
+    if (!isTRUE(d$ok))
+      return(tags$p(class = "text-danger", style = "margin-top:10px;", tags$b(tf$doc_name), " -- ", d$error))
+    ex <- prepare_document_excerpt(d$text)
+    r  <- tf$result
+    tags$div(style = "margin-top:10px; font-size:0.9em;",
+      tags$p(tags$b(tf$doc_name), tags$br(),
+             format(d$chars, big.mark = ","), " characters",
+             if (!is.na(d$pages)) paste0(", ", d$pages, " pages") else ""),
+      if (!is.null(r) && isTRUE(r$excerpt$deep))
+        tags$p(class = if (length(r$excerpt$failed)) "text-warning" else "text-success",
+               sprintf("Deep Read: %d of %d sections read (%d%% of the text)%s.",
+                       r$excerpt$sections_read, r$excerpt$sections, round(100 * r$excerpt$used / max(1, r$excerpt$total)),
+                       if (length(r$excerpt$failed)) paste0("; section ", paste(r$excerpt$failed, collapse = ", "), " failed") else ""))
+      else if (ex$truncated) {
+        k <- length(split_sections(d$text))
+        if (isTRUE(input$tf_deep))
+          tags$p(class = "text-success",
+                 sprintf("Deep Read is on: all %d sections will be read (%d AI calls before structures).", k, k + 1L))
+        else
+          tags$p(class = "text-warning",
+                 sprintf("Too long to send whole: %d evenly spaced excerpts covering about %d%% of the text will be read. ",
+                         8L, round(100 * ex$used / ex$total)),
+                 sprintf("Tick Deep Read to read all of it in %d sections (%d AI calls).", k, k + 1L))
+      },
+      if (isTRUE((d$empty_pages %||% 0) > 0))
+        tags$p(class = "text-warning",
+               sprintf("%d of %d pages have no extractable text (charts, tables or scans saved as images); their content will not be read.",
+                       d$empty_pages, d$pages)),
+      if (isTRUE((d$pdf_messages %||% 0) > 0))
+        tags$p(class = "text-muted",
+               sprintf("The PDF has %d minor font errors (common in designed reports); the text was extracted normally.",
+                       d$pdf_messages)),
+      if (!is.null(r) && isTRUE(r$ok) && nzchar(r$summary %||% ""))
+        tags$p(class = "text-muted", tags$b("Summary: "), r$summary),
+      if (!is.null(r))
+        tags$p(class = "text-muted", sprintf("Extracted by %s / %s.", r$provider %||% "?", r$model %||% "?")))
+  })
+
+  # The provider/model/fallback the user chose on the tab, shared by the
+  # extraction call and the structure call. NULL (with a notice) if unusable.
+  tf_call <- function() {
+    p <- input$tf_provider %||% ""
+    if (!nzchar(p)) { showNotification("Choose a provider for the extraction.", type = "warning"); return(NULL) }
+    # A model left over from the previous provider (picker not yet refreshed)
+    # would be sent to the wrong API; fall back to this provider's default.
+    mdl <- input$tf_model %||% ""
+    if (!mdl %in% tf_models_for(p)) mdl <- ""
+    list(p = p, model = mdl, key = resolve_api_key(cfg, p, rv$ui_keys),
+         fallbacks = if (isTRUE(input$tf_fallback)) meta_fallbacks(p) else list())
+  }
+
+  # Suggest a debate structure for every current issue. On failure the issues
+  # keep the app default (marked "default"), so nothing downstream breaks.
+  tf_structure <- function(cc) {
+    s <- suggest_structures(cfg, tf$issues, cc$p, cc$key, language = input$language %||% "",
+                            fallbacks = cc$fallbacks, use_cache = isTRUE(input$use_cache), model = cc$model)
+    log_usage("topic structures", s$provider %||% cc$p, s$model, s$usage, s$cached)
+    tf$issues <- s$issues
+    if (!isTRUE(s$ok)) log_event("WARN", paste("Topic Finder structures:", s$error))
+    s
+  }
+
+  observeEvent(input$tf_extract, {
+    d <- tf$doc
+    if (is.null(d) || !isTRUE(d$ok)) {
+      showNotification("Upload a readable PDF, DOCX or text file first.", type = "warning"); return()
+    }
+    cc <- tf_call(); if (is.null(cc)) return()
+    p <- cc$p
+    st <- NULL; mres <- NULL
+    want_map <- identical(input$tf_shape, "map")
+    n_req <- as.integer(input$tf_n %||% TOPIC_N_ISSUES)
+    if (want_map) n_req <- min(n_req, MAP_MAX_TOP)   # a 20 x 3 map is unreadable
+    tf$map <- NULL
+    # Deep Read only when it changes anything: a document that fits in one
+    # read is read whole either way.
+    deep <- isTRUE(input$tf_deep) && nchar(d$text) > TOPIC_DOC_MAX_CHARS
+    res <- withProgress(message = "Finding debatable issues...", value = 0.2, {
+      r <- if (deep)
+        deep_read_issues(cfg, d$text, tf$doc_name, p, cc$key, n = n_req, focus = input$tf_focus %||% "",
+                         language = input$language %||% "", fallbacks = cc$fallbacks,
+                         use_cache = isTRUE(input$use_cache), model = cc$model,
+                         progress = function(i, tot, lab) setProgress(0.05 + 0.5 * i / tot, message = lab))
+      else
+        extract_issues(cfg, d$text, tf$doc_name, p, cc$key,
+                       n = n_req, focus = input$tf_focus %||% "",
+                       language = input$language %||% "",
+                       fallbacks = cc$fallbacks, use_cache = isTRUE(input$use_cache), model = cc$model)
+      tf$result <- r; tf$issues <- r$issues
+      log_usage(if (deep) "topic deep read" else "topic extraction", r$provider %||% p, r$model, r$usage, r$cached)
+      if (isTRUE(r$ok) && want_map) {
+        setProgress(0.6, message = "Mapping prerequisites and dependencies...")
+        mres <- extract_map(cfg, d$text, tf$doc_name, r$issues, p, cc$key,
+                            language = input$language %||% "", fallbacks = cc$fallbacks,
+                            use_cache = isTRUE(input$use_cache), model = cc$model,
+                            prompt_text = if (deep) deep_focus_text(r$sections, r$issues) else NULL)
+        log_usage("topic map", mres$provider %||% p, mres$model, mres$usage, mres$cached)
+        if (isTRUE(mres$ok)) tf$map <- mres$map
+        else log_event("WARN", paste("Topic Finder map:", mres$error))
+      }
+      if (isTRUE(r$ok)) {
+        setProgress(0.75, message = "Suggesting a debate structure for each issue...")
+        st <- tf_structure(cc)
+      }
+      r
+    })
+    if (want_map && isTRUE(res$ok) && !isTRUE(mres$ok))
+      showNotification(paste0("Issues found, but the dependency map failed (", mres$error %||% "?",
+                              "). The ranked list is shown."), type = "warning", duration = 10)
+    if (!isTRUE(res$ok)) {
+      log_event("WARN", paste("Topic Finder:", res$error))
+      showNotification(paste("Issue extraction failed:", res$error), type = "error", duration = 10)
+      return()
+    }
+    if (!is.null(st) && !isTRUE(st$ok))
+      showNotification(paste0("Issues found, but structure suggestions failed (", st$error,
+                              "). The app's default structure is shown; try 'Suggest structures again'."),
+                       type = "warning", duration = 10)
+    else if (!is.null(st) && !is.null(st$error))          # some batches fell back to the default
+      showNotification(paste0("Structure suggestions: ", st$error, ". Try 'Suggest structures again'."),
+                       type = "warning", duration = 10)
+    if (nzchar(res$note %||% "")) showNotification(res$note, type = "warning", duration = 10)
+    # Only possible when the user ticked "try other providers" -- and then they
+    # must be told, since the issues did not come from the provider they chose.
+    switched <- !is.null(res$provider) && !identical(res$provider, p)
+    if (switched)
+      log_event("WARN", paste0("Topic Finder failed over from '", p, "' to '",
+                               res$provider, "'.", failover_reason(res)))
+    n <- nrow(res$issues); unq <- sum(!res$issues$quote_found); req_n <- res$requested %||% n
+    # Fewer than requested is information, not a fault: the model is told not
+    # to pad, so a short document legitimately yields a shorter list.
+    msg <- paste0(if (switched) paste0(p, " failed, so ", res$provider, " / ", res$model %||% "?", " was used. ") else "",
+                  n, " issue", if (n != 1) "s", " found",
+                  if (n < req_n) paste0(" (up to ", req_n, " requested -- the document did not support more)") else "",
+                  if (unq > 0) paste0("; ", unq, " quote", if (unq != 1) "s", " not found in the document -- check before relying on ",
+                                      if (unq != 1) "them" else "it") else "", ".")
+    showNotification(msg, type = if (switched || unq > 0) "warning" else "message", duration = 8)
+  })
+
+  output$tf_issues <- renderDT({
+    iss <- tf$issues
+    if (is.null(iss) || nrow(iss) == 0)
+      return(datatable(data.frame(Message = "Upload a document, then extract issues."),
+                       rownames = FALSE, selection = "none", options = list(dom = "t")))
+    struct <- if ("mode" %in% names(iss))
+      ifelse(nzchar(iss$mode), paste0(iss$mode, ", ", iss$rounds, " rounds",
+                                      ifelse(iss$structure_source == "default", " (default)", "")), "")
+      else rep("", nrow(iss))
+    disp <- data.frame(Rank = iss$rank, Issue = iss$proposition,
+                       Importance = ifelse(is.na(iss$importance), "", as.character(round(iss$importance))),
+                       `Quote found` = ifelse(iss$quote_found, "yes", "NO"),
+                       `Suggested structure` = struct,
+                       check.names = FALSE, stringsAsFactors = FALSE)
+    # ordering = FALSE: row selections index this exact order, so the table
+    # must not be re-sortable or a selection could save the wrong issue.
+    datatable(disp, selection = "multiple", rownames = FALSE,
+              options = list(dom = "t", ordering = FALSE, pageLength = 50))
+  })
+
+  output$tf_issue_details <- renderUI({
+    iss <- tf$issues
+    if (is.null(iss) || nrow(iss) == 0) return(NULL)
+    tags$div(style = "margin-top:14px;",
+      tags$h6("Details"),
+      lapply(seq_len(nrow(iss)), function(i) {
+        x <- iss[i, ]
+        tags$details(style = "margin-bottom:6px;",
+          tags$summary(tags$b(paste0(x$rank, ". ", if (nzchar(x$title)) x$title else x$proposition))),
+          tags$div(style = "padding:6px 0 4px 18px; font-size:0.9em;",
+            tags$p(tags$b("Issue: "), x$proposition),
+            if (nzchar(x$why)) tags$p(tags$b("Why it matters: "), x$why),
+            if (nzchar(x$side_for)) tags$p(tags$b("Case for: "), x$side_for),
+            if (nzchar(x$side_against)) tags$p(tags$b("Case against: "), x$side_against),
+            if (nzchar(x$quote)) tags$p(tags$b("Source passage: "), tags$em(x$quote),
+              if (!isTRUE(x$quote_found)) tags$span(class = "text-danger", " (not found in the document)")),
+            if (nzchar(x$mode %||% "")) tags$div(
+              style = "border-left:3px solid #2C5F8A; padding:4px 10px; margin-top:6px; background:#F5F7FA;",
+              tags$p(tags$b("Suggested structure: "), structure_label(x),
+                     if (identical(x$structure_source, "default")) tags$span(class = "text-muted", " (app default -- no suggestion returned)")),
+              if (nzchar(x$lenses %||% "")) tags$p(tags$b("Perspectives: "), x$lenses),
+              if (nzchar(x$structure_why %||% "")) tags$p(tags$b("Why: "), x$structure_why),
+              if (nzchar(x$structure_note %||% "")) tags$p(class = "text-muted", tags$b("Adjusted by the app: "), x$structure_note))))
+      }))
+  })
+
+  observeEvent(input$tf_restructure, {
+    if (is.null(tf$issues) || nrow(tf$issues) == 0) {
+      showNotification("Extract issues first.", type = "warning"); return()
+    }
+    cc <- tf_call(); if (is.null(cc)) return()
+    s <- withProgress(message = "Suggesting a debate structure for each issue...", value = 0.5, tf_structure(cc))
+    showNotification(if (isTRUE(s$ok)) "Debate structures updated."
+                     else paste0("Structure suggestions failed (", s$error, "); the app default is shown."),
+                     type = if (isTRUE(s$ok)) "message" else "warning", duration = 8)
+  })
+
+  # The map with its issues' CURRENT structures: structures are suggested (and
+  # re-suggested) on tf$issues after the map is built, in the same row order.
+  current_map <- function() {
+    m <- tf$map
+    if (is.null(m) || is.null(tf$issues) || nrow(tf$issues) != nrow(m$issues)) return(m)
+    for (col in intersect(.STRUCTURE_COLS, names(tf$issues))) m$issues[[col]] <- tf$issues[[col]]
+    m
+  }
+
+  tf_info <- function() {
+    r <- tf$result %||% list()
+    list(doc_name = tf$doc_name, provider = r$provider %||% "", model = r$model %||% "",
+         summary = r$summary %||% "", excerpt = r$excerpt, requested = r$requested,
+         generated = format(Sys.time(), "%d %B %Y %H:%M"))
+  }
+
+  # Everything the PDF report needs, from the current tab state.
+  tf_report <- function() {
+    iss <- tf$issues
+    if (is.null(iss) || nrow(iss) == 0 || is.null(tf$doc)) return(NULL)
+    info <- tf_info(); m <- current_map()
+    png <- if (!is.null(m)) tryCatch(map_to_png(m, tempfile(fileext = ".png")), error = function(e) NULL)
+    list(info = info, n = nrow(iss),
+         html = topic_report_html(tf$doc, info, iss, cfg, map = m, map_png = png),
+         text = topic_report_text(tf$doc, info, iss, map = m))
+  }
+
+  output$tf_map_card <- renderUI({
+    m <- tf$map
+    if (is.null(m)) return(NULL)
+    card(
+      card_header("Dependency map"),
+      card_body(
+        fillable = FALSE,
+        helpText("Bottom row: prerequisite questions (S), coloured by kind. Above: the debatable issues (I). ",
+                 "Dashed arrows: a prerequisite informs an issue. Solid arrows: settle one issue before another. ",
+                 "Hover a node for the full question."),
+        if (length(m$notes)) tags$p(class = "text-muted", tags$b("Adjusted by the app: "), paste(m$notes, collapse = "; ")),
+        visNetworkOutput("tf_map_view", height = "560px"),
+        tags$h6(style = "margin-top:12px;", "Resolution order"),
+        DTOutput("tf_order"),
+        br(),
+        actionButton("tf_map_save", "Save map", icon = icon("floppy-disk"), class = "btn-sm btn-primary"),
+        helpText("Saved maps are kept in topics/maps/ and can be run bottom-up in the workbench.")))
+  })
+  output$tf_map_view <- renderVisNetwork({ req(tf$map); map_visnetwork(current_map()) })
+  output$tf_order <- renderDT({
+    req(tf$map)
+    datatable(map_order_table(current_map()), rownames = FALSE, selection = "none",
+              options = list(dom = "t", ordering = FALSE, pageLength = 100))
+  })
+  observeEvent(input$tf_map_save, {
+    m <- current_map(); req(m)
+    path <- tryCatch(save_issue_map(m, tf_info(), map_dir(APP_DIR)),
+                     error = function(e) { showNotification(paste("Could not save the map:", conditionMessage(e)),
+                                                            type = "error", duration = 10); NULL })
+    if (!is.null(path)) {
+      tf$maps_changed <- (tf$maps_changed %||% 0) + 1
+      showNotification(paste0("Map saved: topics/maps/", basename(path)), type = "message", duration = 8)
+    }
+  })
+
+  observeEvent(input$tf_report_save, {
+    rp <- tf_report()
+    if (is.null(rp)) { showNotification("Extract issues first.", type = "warning"); return() }
+    out <- withProgress(message = "Writing the PDF report...", value = 0.5,
+      tryCatch(save_topic_report(REPORTS_DIR, rp$info, rp$html, rp$text, rp$n),
+               error = function(e) { showNotification(paste("Could not save the report:", conditionMessage(e)),
+                                                      type = "error", duration = 10); NULL }))
+    if (is.null(out)) return()
+    log_event("INFO", paste0("Topic Finder report saved: ", out$file, " (", out$method, ")"))
+    showNotification(paste0("Report saved to reports/", basename(out$folder), "/", basename(out$file),
+                            if (identical(out$method, "text")) " (plain layout: no headless browser found)" else ""),
+                     type = "message", duration = 10)
+  })
+
+  output$tf_report_dl <- downloadHandler(
+    filename = function() paste0("Debate_Issues_", report_slug(tools::file_path_sans_ext(tf$doc_name %||% "document"), 40),
+                                 "_", report_stamp(), ".pdf"),
+    content = function(file) {
+      rp <- tf_report()
+      if (is.null(rp)) { text_to_pdf("No issues have been extracted yet.", file, title = "Debate Issues"); return() }
+      write_topic_report(file, rp$html, rp$text, paste0("Debate Issues: ", rp$info$doc_name))
+    })
+
+  persist_bank <- function(bank) {
+    ok <- tryCatch({ save_topic_bank(bank, topic_bank_file(APP_DIR)); TRUE },
+                   error = function(e) { showNotification(paste("Could not save the topic bank:", conditionMessage(e)),
+                                                          type = "error", duration = 10); FALSE })
+    if (ok) tf$bank <- bank
+    ok
+  }
+
+  observeEvent(input$tf_save, {
+    iss <- tf$issues; sel <- input$tf_issues_rows_selected
+    if (is.null(iss) || nrow(iss) == 0 || length(sel) == 0) {
+      showNotification("Select one or more issues first.", type = "warning"); return()
+    }
+    sel <- sel[sel >= 1 & sel <= nrow(iss)]
+    r <- add_topics(tf$bank, iss[sel, , drop = FALSE], source = tf$doc_name)
+    if (persist_bank(r$bank))
+      showNotification(paste0("Saved ", r$added, " debate topic", if (r$added != 1) "s",
+                              if (r$skipped > 0) paste0("; ", r$skipped, " already saved") else "", "."),
+                       type = "message")
+  })
+
+  output$tf_bank <- renderDT({
+    b <- tf$bank
+    if (nrow(b) == 0)
+      return(datatable(data.frame(Message = "No saved debate topics yet."),
+                       rownames = FALSE, selection = "none", options = list(dom = "t")))
+    disp <- data.frame(Topic = b$topic,
+                       Importance = ifelse(is.na(b$importance), "", as.character(round(b$importance))),
+                       Structure = ifelse(nzchar(b$mode), paste0(b$mode, ", ", b$rounds, " rounds"), ""),
+                       Source = b$source, Saved = b$saved_at, check.names = FALSE, stringsAsFactors = FALSE)
+    datatable(disp, selection = "multiple", rownames = FALSE,
+              options = list(dom = "tp", ordering = FALSE, pageLength = 10))
+  })
+
+  observeEvent(input$tf_use, {
+    b <- tf$bank; sel <- input$tf_bank_rows_selected
+    if (length(sel) != 1 || sel > nrow(b)) {
+      showNotification("Select exactly one saved topic to use.", type = "warning"); return()
+    }
+    row <- b[sel, , drop = FALSE]
+    updateTextAreaInput(session, "topic", value = row$topic)
+    updateTextAreaInput(session, "problem_details", value = topic_problem_details(row))
+    # Apply the suggested structure. Re-validated against the CURRENT config,
+    # since a bank may outlive a mode or moderator that has since been removed.
+    applied <- ""
+    if (nzchar(row$mode %||% "")) {
+      s <- validate_structure(list(panel = row$panel, mode = row$mode, moderator = row$moderator,
+                                   objective = row$objective, rounds = row$rounds), cfg)
+      updateRadioButtons(session, "panel_design", selected = s$panel)
+      updateSelectInput(session, "mode", selected = s$mode)
+      updateSelectInput(session, "moderator", selected = s$moderator)
+      updateSelectInput(session, "objective", selected = s$objective)
+      updateSliderInput(session, "n_rounds", value = s$rounds)
+      applied <- paste0(" Structure applied: ", structure_label(s), ".")
+    }
+    nav_select("navbar", "Planner")
+    showNotification(paste0("Planner topic and problem details now hold the saved topic.", applied),
+                     type = "message", duration = 10)
+  })
+
+  observeEvent(input$tf_delete, {
+    b <- tf$bank; sel <- input$tf_bank_rows_selected
+    sel <- sel[sel >= 1 & sel <= nrow(b)]
+    if (length(sel) == 0) { showNotification("Select the topics to delete.", type = "warning"); return() }
+    if (persist_bank(remove_topics(b, b$id[sel])))
+      showNotification(paste0("Deleted ", length(sel), " topic", if (length(sel) != 1) "s", "."), type = "message")
+  })
+
+  # ---- Workbench ------------------------------------------------------------
+  # One run folder per run under topics/workbench/; state.json is the single
+  # source of truth, written by the runner after every node and polled here.
+  wb <- reactiveValues(dir = NULL, proc = NULL, tick = 0)
+
+  wb_maps <- reactive({ tf$maps_changed; input$wb_refresh; list_issue_maps(map_dir(APP_DIR)) })
+  observe({
+    mp <- wb_maps()
+    cur <- isolate(input$wb_map)
+    updateSelectInput(session, "wb_map", choices = setNames(mp$path, mp$label),
+                      selected = if (!is.null(cur) && cur %in% mp$path) cur else mp$path[1])
+  })
+  wb_map_obj <- reactive({ req(nzchar(input$wb_map %||% "")); load_issue_map(input$wb_map) })
+
+  # Debater and meta pickers: providers with a usable key, as elsewhere.
+  observe({
+    ids <- available_providers(cfg, rv$ui_keys)
+    pc <- provider_choices(cfg); ch <- pc[pc %in% ids]
+    cur <- isolate(input$wb_providers)
+    # Default seats: active providers minus celeris, whose 8,192-token context
+    # overflows by round 2 of a long debate. Still selectable by hand.
+    def <- setdiff(intersect(isolate(input$active_providers) %||% ids, ids), "celeris")
+    updateSelectizeInput(session, "wb_providers", choices = ch,
+                         selected = if (length(cur)) intersect(cur, ids) else utils::head(def, 4))
+    mch <- ch[ch != "perplexity"]
+    curm <- isolate(input$wb_meta_provider); meta <- isolate(input$meta_provider)
+    updateSelectInput(session, "wb_meta_provider", choices = mch,
+                      selected = if (!is.null(curm) && curm %in% mch) curm else if (!is.null(meta) && meta %in% mch) meta else unname(mch[1]))
+  })
+  observeEvent(input$wb_meta_provider, {
+    mc <- meta_model_choices(cfg, input$wb_meta_provider)
+    updateSelectInput(session, "wb_meta_model", choices = mc$choices, selected = mc$selected)
+  })
+
+  # Selecting a map shows its most recent run, so results survive app restarts.
+  observeEvent(input$wb_map, {
+    req(nzchar(input$wb_map %||% ""))
+    tgt <- normalizePath(input$wb_map, "/", mustWork = FALSE)
+    runs <- wb_runs(wb_root(APP_DIR))
+    mine <- Filter(function(d) identical(wb_load_state(d)$map_path, tgt), runs)
+    wb$dir <- if (length(mine)) mine[[1]] else NULL
+  }, ignoreInit = FALSE)
+
+  output$wb_map_info <- renderUI({
+    m <- wb_map_obj(); req(m)
+    tags$p(class = "text-muted", style = "font-size:0.9em;",
+           sprintf("%s: %d issues, %d prerequisite questions, %d dependencies (saved %s).",
+                   m$source, nrow(m$issues), nrow(m$subs), nrow(m$deps), m$saved_at))
+  })
+
+  wb_models <- function(provs) {
+    out <- lapply(provs, function(p) model_for(p)); names(out) <- provs
+    Filter(Negate(is.null), out)
+  }
+  output$wb_estimate <- renderUI({
+    m <- wb_map_obj(); req(m, length(input$wb_providers))
+    mm <- input$wb_meta_model %||% ""
+    e <- tryCatch(wb_estimate(m, cfg, input$wb_providers, wb_models(input$wb_providers),
+                              meta_model = if (nzchar(mm)) mm else NULL,
+                              meta_provider = input$wb_meta_provider %||% "", include_prereqs = isTRUE(input$wb_prereqs)),
+                  error = function(e) NULL)
+    if (is.null(e)) return(NULL)
+    tags$p(style = "font-size:0.9em; margin:8px 0;",
+           tags$b(sprintf("%d debates, about %d turns. ", e$nodes, e$turns)),
+           sprintf("Rough cost: $%.2f to $%.2f.", e$low, e$high),
+           tags$br(), tags$span(class = "text-muted", "An estimate: actual cost depends on how long the agents write."))
+  })
+
+  wb_running <- function() !is.null(wb$proc) && isTRUE(tryCatch(wb$proc$is_alive(), error = function(e) FALSE))
+
+  # Keys for every provider the run needs; NULL (with a notice) if any is missing.
+  wb_keys <- function(provs) {
+    keys <- lapply(provs, function(p) resolve_api_key(cfg, p, rv$ui_keys)); names(keys) <- provs
+    missing <- provs[vapply(provs, function(p) isTRUE(provider_by_id(cfg, p)$needs_key) && !nzchar(keys[[p]]), logical(1))]
+    if (length(missing)) {
+      showNotification(paste("No API key for:", paste(missing, collapse = ", ")), type = "error", duration = 10)
+      return(NULL)
+    }
+    keys
+  }
+
+  wb_start <- function(dir) {
+    st <- wb_load_state(dir)
+    keys <- wb_keys(unique(c(st$settings$providers, st$settings$meta_provider)))
+    if (is.null(keys)) return(invisible(FALSE))
+    wb$dir <- dir
+    wb$proc <- tryCatch(wb_launch(dir, APP_DIR, keys), error = function(e) {
+      showNotification(paste("Could not start the workbench:", conditionMessage(e)), type = "error", duration = 10)
+      NULL })
+    wb$tick <- wb$tick + 1
+    log_event("INFO", paste("Workbench started:", basename(dir)))
+    invisible(TRUE)
+  }
+
+  observeEvent(input$wb_run, {
+    if (wb_running()) { showNotification("A workbench run is already in progress.", type = "warning"); return() }
+    m <- wb_map_obj()
+    if (is.null(m)) { showNotification("Choose a saved map first (Topic Finder -> Dependency map -> Save map).", type = "warning"); return() }
+    if (!length(input$wb_providers)) { showNotification("Choose at least one debater provider.", type = "warning"); return() }
+    if (!nzchar(input$wb_meta_provider %||% "")) { showNotification("Choose a moderator / synthesis provider.", type = "warning"); return() }
+    mm <- input$wb_meta_model %||% ""
+    if (!mm %in% tf_models_for(input$wb_meta_provider)) mm <- ""
+    settings <- list(providers = input$wb_providers, models = wb_models(input$wb_providers),
+                     meta_provider = input$wb_meta_provider, meta_model = mm,
+                     include_prereqs = isTRUE(input$wb_prereqs), apply_rules = isTRUE(input$wb_rules),
+                     max_tokens = input$max_tokens %||% 4096L, temperature = input$temperature %||% 0.6,
+                     reasoning_effort = reasoning_effort() %||% "low", language = input$language %||% "")
+    dir <- tryCatch(wb_new_run(input$wb_map, settings, wb_root(APP_DIR)),
+                    error = function(e) { showNotification(conditionMessage(e), type = "error"); NULL })
+    if (!is.null(dir) && isTRUE(wb_start(dir)))
+      showNotification("Workbench started. Progress updates here every few seconds.", type = "message")
+  })
+
+  observeEvent(input$wb_resume, {
+    if (wb_running()) { showNotification("A workbench run is already in progress.", type = "warning"); return() }
+    d <- wb$dir; st <- if (!is.null(d)) wb_load_state(d)
+    if (is.null(st)) { showNotification("No run for this map yet.", type = "warning"); return() }
+    if (identical(st$run_status, "done")) { showNotification("That run is complete.", type = "message"); return() }
+    if (isTRUE(wb_start(d))) showNotification("Resuming: finished questions are kept, the rest run now.", type = "message")
+  })
+
+  observeEvent(input$wb_stop, {
+    if (is.null(wb$dir) || !wb_running()) { showNotification("Nothing is running.", type = "warning"); return() }
+    wb_request_stop(wb$dir)
+    showNotification("Stopping before the next turn. Resume continues from the unfinished question.", type = "message")
+  })
+
+  wb_state <- reactive({
+    wb$tick
+    if (wb_running()) invalidateLater(2500)
+    d <- wb$dir; if (is.null(d)) return(NULL)
+    wb_load_state(d)
+  })
+  wb_run_map <- reactive({ st <- wb_state(); if (is.null(st)) NULL else load_issue_map(st$map_path) })
+
+  output$wb_status <- renderUI({
+    st <- wb_state()
+    if (is.null(st)) return(tags$p(class = "text-muted", "No run for this map yet."))
+    m <- wb_run_map(); req(m)
+    status <- wb_status_of(st, m)
+    n_done <- sum(status %in% WB_STATUSES); n_all <- sum(status != "skipped")
+    cost <- sum(vapply(st$results, function(r) as.numeric(r$cost %||% 0), numeric(1)), na.rm = TRUE)
+    alive <- wb_running()
+    rs <- st$run_status %||% "?"
+    if (identical(rs, "running") && !alive) rs <- "interrupted (resume to continue)"
+    tags$div(style = "font-size:0.92em;",
+      tags$p(tags$b("Run: "), basename(wb$dir), "  |  ", tags$b("Status: "), rs,
+             if (alive && nzchar(st$current %||% "")) paste0("  |  now debating ", st$current) else ""),
+      tags$p(sprintf("%d of %d questions answered  |  cost so far $%.4f", n_done, n_all, cost)),
+      if (length(st$log)) tags$pre(style = "max-height:120px; overflow-y:auto; font-size:0.8em; background:#F5F7FA; padding:6px;",
+                                  paste(utils::tail(unlist(st$log), 8), collapse = "\n")))
+  })
+
+  output$wb_map_view <- renderVisNetwork({
+    st <- wb_state(); m <- if (!is.null(st)) wb_run_map() else wb_map_obj()
+    req(m)
+    map_visnetwork(m, status = if (!is.null(st)) wb_status_of(st, m) else setNames(rep("pending", nrow(m$issues) + nrow(m$subs)), c(m$issues$id, m$subs$id)))
+  })
+
+  wb_table <- reactive({
+    st <- wb_state(); m <- wb_run_map(); req(st, m)
+    status <- wb_status_of(st, m)
+    data.frame(Node = m$order,
+               Question = vapply(m$order, function(id) if (startsWith(id, "S")) m$subs$question[m$subs$id == id]
+                                 else m$issues$proposition[m$issues$id == id], ""),
+               Verdict = unname(status[m$order]),
+               Conf. = vapply(m$order, function(id) { v <- st$results[[id]]$confidence
+                 if (is.null(v) || is.na(v)) "" else paste0(round(as.numeric(v)), "%") }, ""),
+               Conclusion = vapply(m$order, function(id) substr(st$results[[id]]$conclusion %||% "", 1, 140), ""),
+               check.names = FALSE, stringsAsFactors = FALSE)
+  })
+  output$wb_nodes <- renderDT({
+    datatable(wb_table(), rownames = FALSE, selection = "single",
+              options = list(dom = "t", ordering = FALSE, pageLength = 100))
+  })
+  output$wb_node_detail <- renderUI({
+    sel <- input$wb_nodes_rows_selected; st <- wb_state(); m <- wb_run_map()
+    req(length(sel) == 1, st, m)
+    id <- m$order[sel]; r <- st$results[[id]] %||% list()
+    q <- if (startsWith(id, "S")) m$subs$question[m$subs$id == id] else m$issues$proposition[m$issues$id == id]
+    tags$div(class = "info-card", style = "margin-top:10px;",
+      tags$h5(paste0(id, ": ", q)),
+      tags$p(tags$b("Verdict: "), r$status %||% "not run",
+             if (!is.null(r$confidence) && !is.na(r$confidence)) paste0(" (", round(as.numeric(r$confidence)), "%)")),
+      if (nzchar(r$conclusion %||% "")) tags$p(r$conclusion),
+      if (nzchar(r$dissent %||% "")) tags$p(tags$b("Unrefuted objection: "), r$dissent),
+      if (nzchar(r[["error"]] %||% "")) tags$p(class = "text-danger", r[["error"]]),   # [[ ]]: `$` would match `errors`
+      if (length(r$panel)) tags$p(class = "text-muted", "Panel: ", paste(unlist(r$panel), collapse = "; ")),
+      if (length(node_inputs(m, id))) tags$p(class = "text-muted", "Built on: ", paste(node_inputs(m, id), collapse = ", ")))
+  })
+
+  output$wb_summary <- renderUI({
+    st <- wb_state(); sm <- st$summary
+    if (is.null(sm) || !nzchar(sm$overview %||% "")) return(NULL)
+    tags$div(class = "info-card",
+      tags$h5("Where the decision stands"), tags$p(sm$overview),
+      if (length(sm$hinges)) tagList(tags$b("The decision hinges on"), tags$ul(lapply(unlist(sm$hinges), tags$li))),
+      if (length(sm$next_steps)) tagList(tags$b("What would reduce the uncertainty"), tags$ul(lapply(unlist(sm$next_steps), tags$li))))
+  })
+
+  wb_report <- function() {
+    st <- wb_state(); m <- wb_run_map()
+    if (is.null(st) || is.null(m)) return(NULL)
+    png <- tryCatch(map_to_png(m, tempfile(fileext = ".png"), status = wb_status_of(st, m)), error = function(e) NULL)
+    list(st = st, html = workbench_report_html(st, m, png), text = workbench_report_text(st, m),
+         title = paste0("Decision Workbench: ", st$source %||% "map"))
+  }
+  observeEvent(input$wb_report_save, {
+    rp <- wb_report()
+    if (is.null(rp)) { showNotification("No workbench run to report on.", type = "warning"); return() }
+    folder <- new_report_bundle_dir(REPORTS_DIR, paste("workbench", rp$st$source %||% "map"))
+    file <- file.path(folder, "workbench_report.pdf")
+    method <- tryCatch(write_topic_report(file, rp$html, rp$text, rp$title),
+                       error = function(e) { showNotification(paste("Could not write the report:", conditionMessage(e)), type = "error"); NULL })
+    if (is.null(method)) return()
+    write_report_manifest(folder, list(kind = "workbench", source_document = rp$st$source %||% "",
+                                       run = basename(wb$dir), run_status = rp$st$run_status,
+                                       saved_at = format(Sys.time(), "%Y-%m-%d %H:%M:%S"), files = list("workbench_report.pdf")))
+    tryCatch(append_report_index(REPORTS_DIR, data.frame(saved_at = format(Sys.time(), "%Y-%m-%d %H:%M:%S"),
+      topic = paste0("Workbench: ", rp$st$source %||% ""), mode = "(workbench)", moderator = "", agents = NA, rounds = NA,
+      est_cost_usd = sum(vapply(rp$st$results, function(r) as.numeric(r$cost %||% 0), numeric(1)), na.rm = TRUE),
+      folder = basename(folder), n_files = 1L, stringsAsFactors = FALSE)), error = function(e) NULL)
+    showNotification(paste0("Report saved to reports/", basename(folder), "/workbench_report.pdf"), type = "message", duration = 10)
+  })
+  output$wb_report_dl <- downloadHandler(
+    filename = function() paste0("Decision_Workbench_", report_stamp(), ".pdf"),
+    content = function(file) {
+      rp <- wb_report()
+      if (is.null(rp)) { text_to_pdf("No workbench run yet.", file, title = "Decision Workbench"); return() }
+      write_topic_report(file, rp$html, rp$text, rp$title)
+    })
 
   # What the currently selected debate mode is suited to, under the picker.
   output$mode_help <- renderUI({
@@ -1400,7 +2221,8 @@ server <- function(input, output, session) {
       # Warmer than the other meta calls: role design wants variety, and the
       # schema is simple enough that temperature does not threaten the JSON.
       llm_json(cfg, prov, msgs, meta_key(), max_tokens = META_MAX_TOKENS, temperature = 0.7,
-               use_cache = FALSE, fallbacks = meta_fallbacks(prov))
+               use_cache = FALSE, fallbacks = meta_fallbacks(prov),
+               model = if (identical(prov, input$meta_provider)) meta_model() else NULL)
     })
     log_usage("role generation", r$provider %||% prov, r$model, r$usage, r$cached)
     if (!isTRUE(r$ok) || is.null(r$parsed)) {
@@ -1569,8 +2391,10 @@ server <- function(input, output, session) {
     if (length(provs) == 0) return(p("No active providers."))
     lapply(provs, function(id) {
       prov <- provider_by_id(cfg, id)
-      selectInput(paste0("model_", id), prov$label, choices = unlist(prov$models),
-                  selected = prov$default_model)
+      pm <- provider_models(cfg, id)          # installed models for a local server
+      selectInput(paste0("model_", id),
+                  paste0(prov$label, if (identical(pm$source, "installed")) " (installed models)" else ""),
+                  choices = pm$models, selected = pm$models[1])
     })
   })
   output$setup_summary <- renderUI({
@@ -1791,6 +2615,7 @@ server <- function(input, output, session) {
     # usage_log is reset too, so the cost meter reflects THIS debate (planner
     # cost from before the run is intentionally not carried in).
     rv$history <- list(); rv$kg <- empty_kg(); rv$analytics <- NULL; rv$consensus <- NULL
+    rv$cae <- NULL   # claim adjudication belongs to the previous debate
     rv$usage_log <- list()
     rv$stop_requested <- FALSE; rv$running <- TRUE
     log_event("INFO", paste0("Started: mode=", input$mode, ", moderator=", input$moderator,
@@ -1816,8 +2641,33 @@ server <- function(input, output, session) {
     nf <- narrative_fragment()
     if (!is.null(nf)) obj_fragment <- trimws(paste(obj_fragment, nf, sep = "\n"))
     dims_txt <- dimensions_txt()
-    meta_prov <- input$meta_provider; meta_k <- meta_key()
+    meta_prov <- input$meta_provider; meta_k <- meta_key(); meta_mdl <- meta_model()
     meta_fb <- meta_fallbacks(meta_prov)   # meta-call provider failover list
+    # Claim adjudication during the run (CAE step 2). The judge must not sit on
+    # the panel; its failovers are filtered the same way, and below its provider
+    # is removed from the seat-reallocation pool, so a debater's failover can
+    # never land on the judge.
+    cae_level <- input$cae_live_level %||% "off"
+    cae_on <- !identical(cae_level, "off")
+    cae_prov <- input$cae_live_provider %||% ""
+    if (cae_on && !nzchar(cae_prov)) {
+      cae_on <- FALSE
+      log_event("WARN", "Claim adjudication skipped: no judge provider with a key.")
+      showNotification("Claim adjudication skipped: choose a judge provider (not on the panel) with a key.", type = "warning")
+    }
+    if (cae_on) {
+      panel_provs <- unique(vapply(active_agents, function(a) a$provider %||% "", ""))
+      cae_mdl <- { m <- input$cae_live_model %||% ""; if (nzchar(m) && m %in% provider_models(cfg, cae_prov)$models) m else NULL }
+      cae_key <- resolve_api_key(cfg, cae_prov, rv$ui_keys)
+      cae_fb <- Filter(function(f) !(f$provider %in% panel_provs), meta_fallbacks(cae_prov))
+      rv$cae <- cae_live_new(topic, cae_level, cae_prov, cae_mdl %||% meta_default_model(cfg, cae_prov), panel_provs,
+                             check_sources = !identical(input$cae_check_sources, FALSE),
+                             strict_sources = !identical(input$cae_strict_sources, FALSE),
+                             crossref_email = input$cae_crossref_email %||% "")
+      if (cae_prov %in% panel_provs) rv$cae$notes <- c(rv$cae$notes, paste0("The judge (", cae_prov, ") also sits on the panel -- its verdicts are not independent."))
+      log_event("INFO", paste0("Claim adjudication on (", cae_level, "): judge ", cae_prov, " / ",
+                               cae_mdl %||% meta_default_model(cfg, cae_prov), "."))
+    }
     # Free local (Ollama) RAM when THIS debate uses no local model -- neither any
     # participant nor the meta (planner/moderator/consensus) provider. Skipped
     # entirely if a local model is in play, so it never unloads a model we need.
@@ -1857,8 +2707,11 @@ server <- function(input, output, session) {
                        c(realloc_priority, "local", "gpt4all", "perplexity"))  # order; no local servers/perplexity
       c(pref, other)
     }
+    if (cae_on) cloud_ranked <- setdiff(cloud_ranked, cae_prov)   # a seat may never fail over onto the judge
     local_models <- unlist(provider_by_id(cfg, "local")$models %||% list())
-    resolve_model <- function(p, m) m %||% (provider_by_id(cfg, p)$default_model)
+    # No explicit choice -> the first model the provider can actually serve
+    # (for a local server: an installed one, not the config's guess).
+    resolve_model <- function(p, m) m %||% (provider_models(cfg, p)$models[1] %||% provider_by_id(cfg, p)$default_model)
     slot_key   <- function(p, m) paste0(p, "|", resolve_model(p, m))
     cloud_slots <- lapply(cloud_ranked, function(p) list(provider = p, model = model_for(p)))
     local_slots <- lapply(local_models, function(m) list(provider = "local", model = m))
@@ -1880,6 +2733,21 @@ server <- function(input, output, session) {
     progress <- shiny::Progress$new(session, min = 0, max = n_rounds)
     progress$set(message = "Running deliberation...", value = 0)
     finish_run <- function() { try(progress$close(), silent = TRUE); rv$running <- FALSE; rv$current_speaker <- NULL }
+    # The claim engine's final pass: the independent judge rules on every
+    # in-scope claim. A failure here never loses the debate -- the register
+    # stays, and Consensus > Claims can run the judge again.
+    cae_finish <- function() {
+      progress$set(detail = "Claim adjudication: the judge is ruling on the claims...")
+      notes_before <- length(rv$cae$notes); use_before <- length(rv$cae$usage)
+      res <- tryCatch(cae_final_pass(rv$cae, cfg, cae_prov, cae_key, cae_mdl, cae_fb, topic, lang %||% ""),
+                      error = function(e) { log_event("ERROR", paste0("Claim adjudication final pass failed: ", conditionMessage(e))); NULL })
+      if (is.null(res)) return(invisible())
+      rv$cae <- res
+      for (u in res$usage[seq_len(length(res$usage) - use_before) + use_before]) log_usage(u$call_type, u$provider, u$model, u$usage, u$cached)
+      for (n in res$notes[seq_len(length(res$notes) - notes_before) + notes_before]) log_event("WARN", paste0("Claim adjudication: ", n))
+      m <- res$metrics
+      log_event("INFO", sprintf("Claim adjudication done: %d claims, %d in scope; see Consensus > Claims.", m$claims_registered, m$claims_in_scope))
+    }
 
     run_round <- function(r) {
       isolate({
@@ -1910,6 +2778,10 @@ server <- function(input, output, session) {
             }
             rv$current_speaker <- a$name
             phase <- select_phase(mode_cfg, r, n_rounds, i)
+            # Claim-audit assignments for this seat this round (CAE step 2):
+            # challenges to make and objections to answer, plus its concessions.
+            cae_block <- if (cae_on) cae_turn_block(rv$cae, a$name, r) else ""
+            if (nzchar(cae_block)) phase <- paste0(phase, "\n\n", cae_block)
             # Try the turn; on error, remember the bad slot, reallocate to a fresh
             # one (local-first for local agents), and retry until one works or the
             # pool is exhausted (then the [ERROR:] placeholder stands, as before).
@@ -1992,6 +2864,7 @@ server <- function(input, output, session) {
               log_event("WARN", paste0("Round ", r, " ", turn$agent, " (", turn$provider,
                         "): provider refused ", paste(turn$dropped, collapse = ", "),
                         " -- retried without it."))
+            if (cae_on) turn$cae_tasks <- cae_task_labels(rv$cae, a$name, r)
             rv$history <- c(rv$history, list(turn))
             rv$agents <- update_agent_memory(rv$agents, turn)
             round_texts[[a$name]] <- turn$text
@@ -2003,7 +2876,7 @@ server <- function(input, output, session) {
             }
           }
           mod <- moderator_call(cfg, topic, round_texts, r, meta_prov, meta_k, mode_name, moderator_name,
-                                fallbacks = meta_fb)
+                                fallbacks = meta_fb, model = meta_mdl)
           if (isTRUE(mod$ok) && !is.null(mod$provider) && !identical(mod$provider, meta_prov))
             log_event("WARN", paste0("Round ", r, " moderator failed over from '", meta_prov,
                                      "' to '", mod$provider, "'.", failover_reason(mod)))
@@ -2016,6 +2889,15 @@ server <- function(input, output, session) {
           rv$kg <- kg_add_round(rv$kg, mod$data$nodes %||% list(), mod$data$edges %||% list(), r)
           rv$history[[length(rv$history)]]$moderator <- mod$data
           rv$analytics <- analytics_append(rv$analytics, rv$history, topic)
+          if (cae_on) {
+            progress$set(value = r, detail = paste("Round", r, "-- recording claims and assigning challenges"))
+            notes_before <- length(rv$cae$notes); use_before <- length(rv$cae$usage)
+            rv$cae <- cae_after_round(rv$cae, cfg, rv$history, r, active_agents, topic, pdetails, cae_prov, cae_key,
+                                      cae_mdl, cae_fb, lang %||% "", next_round = if (r < n_rounds) r + 1L else NULL)
+            for (u in rv$cae$usage[seq_len(length(rv$cae$usage) - use_before) + use_before])
+              log_usage(u$call_type, u$provider, u$model, u$usage, u$cached, round = r)
+            for (n in rv$cae$notes[seq_len(length(rv$cae$notes) - notes_before) + notes_before]) log_event("WARN", paste0("Claim adjudication: ", n))
+          }
           progress$set(value = r, detail = paste("Round", r, "of", n_rounds))
           TRUE
         }, error = function(e) {
@@ -2030,7 +2912,11 @@ server <- function(input, output, session) {
           log_event("INFO", paste0("Auto-stopped at round ", r, " (novelty plateaued)."))
           showNotification(paste("Auto-stopped at round", r, "-- novelty plateaued."), type = "message")
         }
-        if (r >= n_rounds || stop_now) { log_event("INFO", paste0("Deliberation finished at round ", r, ".")); finish_run() }
+        if (r >= n_rounds || stop_now) {
+          log_event("INFO", paste0("Deliberation finished at round ", r, "."))
+          if (cae_on) cae_finish()
+          finish_run()
+        }
         else later::later(function() shiny::withReactiveDomain(session, run_round(r + 1)), delay = 0)
       })
     }
@@ -2060,11 +2946,19 @@ server <- function(input, output, session) {
     tags$div(lapply(rv$history, function(h) {
       is_err <- grepl("^\\[ERROR", trimws(h$text))
       conf <- h$confidence %||% NA
+      chips <- if (isTRUE(input$cae_show_chips) && cae_present(rv$cae)) {
+        cl <- Filter(function(c) identical(c$source_turn$agent, h$agent) && identical(c$source_turn$round, as.integer(h$round)),
+                     rv$cae$claims)
+        if (length(cl)) tags$div(style = "margin-top:4px;", lapply(cl, function(c) tags$span(style = "margin-right:4px;",
+          title = c$current_text, cae_badge_id(c))))
+      }
       tags$div(class = if (is_err) "turn-card turn-error" else "turn-card",
         tags$div(class = "turn-head",
                  paste0("Round ", h$round, " -- ", h$agent, " (", h$provider, ")"),
-                 if (!is.na(conf)) tags$span(class = "conf-badge", paste0("conf ", conf, "%"))),
-        tags$div(class = "turn-body", h$text))
+                 if (!is.na(conf)) tags$span(class = "conf-badge", paste0("conf ", conf, "%")),
+                 if (length(h$cae_tasks)) tags$span(class = "small text-muted", style = "margin-left:6px;",
+                                                     paste0("assigned: ", paste(h$cae_tasks, collapse = "; ")))),
+        tags$div(class = "turn-body", h$text), chips)
     }))
   })
   output$moderator_view <- renderUI({
@@ -2170,6 +3064,7 @@ server <- function(input, output, session) {
       res <- consensus_engine(cfg, input$topic, export_txt(rv$history), input$meta_provider, meta_key(),
                               use_cache = input$use_cache,
                               fallbacks = meta_fallbacks(input$meta_provider),
+                              model = meta_model(),
                               critical_rules = if (!identical(input$apply_rules_consensus, FALSE)) input$critical_rules else NULL,
                               synthesiser = identical(rv$plan$panel %||% "", "five_role"),
                               # Lets the verdict detect and PRODUCE a concrete deliverable
@@ -2250,6 +3145,360 @@ server <- function(input, output, session) {
   dq <- reactive(if (length(rv$history) == 0) NULL else debate_quality(rv$history, rv$kg))
   # Live card on the Consensus tab (same markup used in the report).
   output$debate_quality_card <- renderUI({ q <- dq(); if (is.null(q)) return(NULL); quality_html(q) })
+
+  # ---- Claim Adjudication Engine: Consensus > Claims ------------------------------
+  # Adjudicates the CURRENT debate (run here, or loaded from Sessions). The judge
+  # must not have sat on the panel: its choices leave panel providers out, and
+  # failovers are filtered the same way, so a failed judge call can never hand
+  # the verdict back to a debater.
+  CAE_STATUS_COLOURS <- c(SUPPORTED = "#2E7D32", CONTRADICTED = "#C62828", CONTESTED = "#B26A00",
+                          UNRESOLVED = "#5F6B76", MODIFIED = "#1565C0", WITHDRAWN = "#5F6B76",
+                          SUPERSEDED = "#5F6B76", PROPOSED = "#5F6B76", CHALLENGE_REQUIRED = "#5F6B76",
+                          UNDER_REVIEW = "#5F6B76")
+  SOURCE_BADGE <- list(FOUND = c("Found", "#2E7D32"), MISMATCH = c("Mismatch", "#C62828"), POSSIBLE_MATCH = c("Check this", "#B26A00"),
+                       NOT_FOUND = c("Not in databases", "#C62828"), NOT_CHECKABLE = c("Not checkable", "#5F6B76"),
+                       NOT_VERIFIED = c("Not verified", "#5F6B76"), VERIFIED = c("Verified", "#2E7D32"))
+  source_badge <- function(st) {
+    b <- SOURCE_BADGE[[st %||% "NOT_VERIFIED"]] %||% c(tolower(st), "#5F6B76")
+    tags$span(b[1], style = paste0("font-size:0.8em;padding:0 6px;border-radius:5px;background:", b[2], "1A;color:", b[2], ";"))
+  }
+  finding_badge <- function(fc) {
+    lab <- switch(fc, SUPPORTED_BY_ABSTRACT = "Abstract supports", CONTRADICTED_BY_ABSTRACT = "Abstract contradicts",
+                  NOT_ADDRESSED = "Abstract silent", CANNOT_TELL = "Abstract: can't tell", NO_ABSTRACT = "No abstract", fc)
+    col <- switch(fc, SUPPORTED_BY_ABSTRACT = "#2E7D32", CONTRADICTED_BY_ABSTRACT = "#C62828", "#5F6B76")
+    tags$span(lab, style = paste0("font-size:0.8em;padding:0 6px;border-radius:5px;border:1px solid ", col, ";color:", col, ";"))
+  }
+  output$source_key_status <- renderUI({
+    k <- source_keys(file.path(APP_DIR, ".secrets", "keys.txt"))
+    p(class = "small", "OpenAlex key: ", if (nzchar(k$openalex)) "present" else "not set (optional; free at openalex.org, needed since Feb 2026)",
+      br(), "Semantic Scholar key: ", if (nzchar(k$semantic_scholar)) "present" else "not set (optional; works without one, more slowly)")
+  })
+  cae_badge <- function(status, overridden = FALSE, narrowed = FALSE) {
+    proc <- status %in% CAE_PROCEDURAL_STATUSES
+    lab <- if (proc) "Not adjudicated" else tools::toTitleCase(tolower(status))
+    tagList(tags$span(lab, title = status, style = paste0(
+      "display:inline-block;padding:1px 8px;border-radius:6px;font-size:0.8em;white-space:nowrap;",
+      if (proc) "border:1px dashed #8a949c;color:#5F6B76;" else
+        paste0("background:", CAE_STATUS_COLOURS[[status]], "1A;color:", CAE_STATUS_COLOURS[[status]], ";"))),
+      if (isTRUE(narrowed)) tags$span(" narrowed", title = "The proponent narrowed this claim; the verdict is on the narrowed wording",
+                                      style = "font-size:0.75em;color:#1565C0;"),
+      if (isTRUE(overridden)) tags$span(" manual", style = "font-size:0.75em;color:#B26A00;"))
+  }
+  cae_panel <- reactive(cae_panel_providers(rv$history, rv$agents))
+  observe({
+    keyed <- available_providers(cfg, rv$ui_keys)
+    ch <- provider_choices(cfg)
+    ch <- ch[ch %in% keyed & !(ch %in% c("perplexity", "local", "gpt4all"))]
+    indep <- ch[!(ch %in% cae_panel())]
+    use <- if (length(indep)) indep else ch
+    cur <- isolate(input$cae_provider)
+    sel <- if (!is.null(cur) && cur %in% use) cur else if ("deepseek" %in% use) "deepseek" else unname(use[1])
+    updateSelectInput(session, "cae_provider", choices = use, selected = sel)
+  })
+  observeEvent(input$cae_provider, {
+    mc <- meta_model_choices(cfg, input$cae_provider)
+    updateSelectInput(session, "cae_model", choices = mc$choices, selected = mc$selected)
+  })
+  cae_model <- function() {
+    m <- input$cae_model %||% ""
+    if (nzchar(m) && m %in% provider_models(cfg, input$cae_provider)$models) m else NULL
+  }
+  output$cae_estimate <- renderUI({
+    if (!length(rv$history))
+      return(p(class = "text-muted small", "No debate yet: run one, or load a saved debate, then adjudicate it here."))
+    prov <- input$cae_provider %||% ""
+    if (!nzchar(prov)) return(p(class = "text-danger small", "No judge available: add a key for a provider that is not on the panel (Settings)."))
+    e <- cae_estimate(rv$history, cfg, prov, cae_model(), input$cae_level %||% "standard")
+    unjudged <- cae_present(rv$cae) && is.null(rv$cae$completed_at) && length(rv$cae$claims) > 0
+    tagList(
+      if (unjudged) div(class = "small", style = "margin-bottom:4px;",
+        "This debate's claims were recorded during the run, but the judge has not ruled yet (the run was stopped early). ",
+        actionButton("cae_finish_btn", "Run the judge", class = "btn-sm btn-outline-primary")),
+      p(class = "small", sprintf("About %d AI calls on %s, roughly $%.2f-$%.2f.", e$calls, e$model, e$low, e$high),
+        if (prov %in% cae_panel()) span(class = "text-danger", " This provider sat on the panel -- its verdicts would not be independent."),
+        if (cae_present(rv$cae)) span(class = "text-muted", if (isTRUE(rv$cae$live))
+          " 'Adjudicate this debate' re-reads the transcript from scratch and replaces the record made during the run, including its assignments and any overrides." else
+          " Running again replaces the current adjudication, including any overrides.")))
+  })
+  observeEvent(input$cae_run, {
+    if (isTRUE(rv$running)) { showNotification("Wait for the deliberation to finish.", type = "warning"); return() }
+    if (!length(rv$history)) { showNotification("No debate to adjudicate yet.", type = "warning"); return() }
+    prov <- input$cae_provider %||% ""
+    if (!nzchar(prov)) { showNotification("Choose a judge provider that has a key.", type = "warning"); return() }
+    panel <- cae_panel()
+    fb <- Filter(function(f) !(f$provider %in% panel), meta_fallbacks(prov))
+    state <- list(topic = input$topic, problem_details = input$problem_details, history = rv$history,
+                  agents = rv$agents, kg = rv$kg)
+    log_event("INFO", paste0("Claim adjudication started: judge ", prov, " / ", cae_model() %||% meta_default_model(cfg, prov),
+                             ", level ", input$cae_level, "."))
+    # Guarded: an unexpected error must not disconnect the session (review, 2026-12-13).
+    cae <- tryCatch(withProgress(message = "Adjudicating claims...", value = 0, {
+      adjudicate_debate(state, cfg, prov, resolve_api_key(cfg, prov, rv$ui_keys), cae_model(),
+                        input$cae_level %||% "standard", fallbacks = fb, language = input$language %||% "",
+                        check_sources = !identical(input$cae_check_sources, FALSE),
+                        strict_sources = !identical(input$cae_strict_sources, FALSE),
+                        crossref_email = input$cae_crossref_email %||% "",
+                        progress = function(msg) incProgress(1 / 8, detail = msg))
+    }), error = function(e) list(ok = FALSE, error = paste("unexpected error --", conditionMessage(e)), usage = list(), notes = character(0)))
+    if (!isTRUE(cae$ok)) log_event("ERROR", paste0("Claim adjudication failed: ", cae$error))
+    for (u in cae$usage) log_usage(u$call_type, u$provider, u$model, u$usage, u$cached, round = u$round)
+    for (n in cae$notes) log_event("WARN", paste0("Claim adjudication: ", n))
+    if (!isTRUE(cae$ok)) {
+      showNotification(paste0("Adjudication failed: ", cae$error), type = "error", duration = 10); return()
+    }
+    rv$cae <- cae
+    m <- cae$metrics
+    showNotification(sprintf("Adjudicated: %d claims registered, %d in scope.%s", m$claims_registered, m$claims_in_scope,
+                             if (length(cae$notes)) " Some steps had problems -- see Notes." else ""),
+                     type = "message", duration = 8)
+  })
+  output$cae_summary <- renderUI({
+    cae <- rv$cae
+    if (!cae_present(cae)) return(NULL)
+    m <- cae_metrics(cae)
+    inscope <- cae_in_scope(cae)
+    st <- vapply(inscope, function(c) c$resolution_status, "")
+    box <- function(label, n, col) div(style = "background:#f5f6f7;border-radius:8px;padding:6px 10px;",
+                                       div(class = "small text-muted", label),
+                                       div(style = paste0("font-size:1.4em;font-weight:500;color:", col, ";"), n))
+    pc <- function(x) if (is.na(x)) "n/a" else paste0(x, "%")
+    tagList(
+      layout_columns(col_widths = rep(2, 6),
+        box("Supported", sum(st == "SUPPORTED"), CAE_STATUS_COLOURS[["SUPPORTED"]]),
+        box("Contradicted", sum(st == "CONTRADICTED"), CAE_STATUS_COLOURS[["CONTRADICTED"]]),
+        box("Contested", sum(st == "CONTESTED"), CAE_STATUS_COLOURS[["CONTESTED"]]),
+        box("Unresolved", sum(st == "UNRESOLVED"), "#333"),
+        # Narrowed claims also carry their own verdict, so this box overlaps the others.
+        box("Narrowed / withdrawn", sum(st %in% c("MODIFIED", "WITHDRAWN", "SUPERSEDED") |
+                                        vapply(inscope, function(c) !identical(c$current_text, c$claim_text), logical(1))),
+            CAE_STATUS_COLOURS[["MODIFIED"]]),
+        box("Not adjudicated", sum(st %in% CAE_PROCEDURAL_STATUSES), "#5F6B76")),
+      p(class = "small", style = "margin-top:6px;",
+        sprintf("Adjudication coverage %s · counterargument coverage %s · evidence traceability %s · falsifiability %s · sources verified %s",
+                pc(m$adjudication_coverage), pc(m$counterargument_coverage), pc(m$evidence_traceability),
+                pc(m$falsifiability_coverage), pc(m$sources_verified)),
+        if (!is.null(m$sources) && m$sources$total > 0) tagList(br(), {
+          ss <- m$sources; b <- ss$by_status
+          if (!isTRUE(ss$checked)) span(class = "text-muted", sprintf("%d sources, not checked against databases.", ss$total))
+          else span(sprintf("Sources: %d found · %d not found · %d mismatch · %d to check · %d not checkable · abstracts support %d, contradict %d, silent %d, none %d",
+                            b[["FOUND"]], b[["NOT_FOUND"]], b[["MISMATCH"]], b[["POSSIBLE_MATCH"]], b[["NOT_CHECKABLE"]],
+                            ss$abstract_supports, ss$abstract_contradicts, ss$abstract_silent, ss$no_abstract))
+        }),
+        br(), span(class = "text-muted", sprintf(
+          "%d claims registered, %d in scope (%s level), %d challenges, %d claimant answers, %d sources, %d falsification conditions. Judge: %s / %s.%s",
+          m$claims_registered, m$claims_in_scope, cae$level, m$challenges, m$responses, m$evidence, m$falsification,
+          cae$judge$provider %||% "?", cae$judge$model %||% "?",
+          if (m$overrides) sprintf(" %d status(es) overridden by hand.", m$overrides) else ""))),
+      if (length(cae$notes)) tags$details(tags$summary(class = "small text-warning", sprintf("Notes (%d)", length(cae$notes))),
+                                          tags$ul(class = "small", lapply(cae$notes, tags$li))))
+  })
+  cae_view <- reactive({
+    cae <- rv$cae
+    if (!cae_present(cae)) return(claims_table(NULL))
+    tb <- claims_table(cae)
+    f <- input$cae_filter %||% "all"
+    scope <- names(cae_in_scope(cae))
+    keep <- switch(f, all = rep(TRUE, nrow(tb)), scope = tb$id %in% scope,
+                   changed = tb$status %in% c("MODIFIED", "WITHDRAWN", "SUPERSEDED") | tb$narrowed,
+                   procedural = tb$status %in% CAE_PROCEDURAL_STATUSES & tb$id %in% scope,
+                   tb$status == f)
+    tb[keep, , drop = FALSE]
+  })
+  output$cae_table <- DT::renderDT({
+    tb <- cae_view()
+    if (!nrow(tb)) return(DT::datatable(data.frame(Message = if (cae_present(rv$cae)) "No claims match this filter." else
+      "Not adjudicated yet."), rownames = FALSE, options = list(dom = "t")))
+    show <- data.frame(ID = tb$id, Claim = htmltools::htmlEscape(tb$claim), Type = tolower(tb$type),
+                       Criticality = tolower(tb$criticality), Proposer = htmltools::htmlEscape(tb$proposer),
+                       Rd = tb$round,
+                       Status = vapply(seq_len(nrow(tb)), function(i) as.character(cae_badge(tb$status[i], tb$overridden[i], tb$narrowed[i])), ""),
+                       Challenges = tb$challenges, Answers = tb$responses,
+                       Sources = ifelse(tb$sources_checked, sprintf("%d (%d found)", tb$evidence, tb$sources_found), as.character(tb$evidence)),
+                       Gates = tb$gates,
+                       stringsAsFactors = FALSE)
+    DT::datatable(show, rownames = FALSE, escape = FALSE, selection = "single",
+                  options = list(pageLength = 10, dom = "tip", autoWidth = FALSE,
+                                 columnDefs = list(list(width = "40%", targets = 1))))
+  })
+  cae_selected <- reactive({
+    i <- input$cae_table_rows_selected
+    tb <- cae_view()
+    if (length(i) != 1 || i > nrow(tb) || !cae_present(rv$cae)) return(NULL)
+    tb$id[i]
+  })
+  output$cae_detail <- renderUI({
+    id <- cae_selected()
+    if (is.null(id)) return(if (cae_present(rv$cae)) p(class = "text-muted small", "Select a claim to see its record.") else NULL)
+    cae <- rv$cae; c <- cae$claims[[id]]
+    adj <- if (!is.null(c$adjudication_id)) cae$adjudications[[c$adjudication_id]] else NULL
+    sec <- function(title, ...) div(style = "margin-top:8px;", div(class = "small text-muted", title), ...)
+    hist <- Filter(function(h) identical(h$claim_id, id), cae$status_history)
+    sc <- c$scope
+    card(card_body(
+      div(style = "display:flex;align-items:center;gap:8px;flex-wrap:wrap;",
+          tags$code(id), cae_badge(c$resolution_status, c$overridden, !identical(c$current_text, c$claim_text)),
+          span(class = "small text-muted", sprintf("%s · %s · proposed by %s in round %d", tolower(c$criticality),
+                                                   tolower(c$claim_type), c$proposer_agent, c$round_created)),
+          div(style = "margin-left:auto;", actionButton("cae_override_btn", "Override status", icon = icon("pen"),
+                                                        class = "btn-sm btn-outline-secondary"))),
+      p(style = "margin:6px 0 0;", c$current_text),
+      if (!identical(c$current_text, c$claim_text)) p(class = "small text-muted", "Originally: ", c$claim_text),
+      p(class = "small text-muted", sprintf("Scope: %s%s%s", if (nzchar(sc$population)) sc$population else "population unstated",
+                                            if (nzchar(sc$context)) paste0("; ", sc$context) else "",
+                                            if (length(sc$conditions)) paste0("; ", paste(sc$conditions, collapse = "; ")) else "")),
+      if (length(c$also_asserted_by)) p(class = "small text-muted", "Also asserted by: ",
+        paste(vapply(c$also_asserted_by, function(p) sprintf("%s (round %d)", p$agent, p$round), ""), collapse = ", ")),
+      layout_columns(col_widths = c(6, 6),
+        div(
+          sec("Status history", tags$ol(class = "small", style = "padding-left:1.2em;margin:0;", lapply(hist, function(h)
+            tags$li(sprintf("%s%s -- %s", if (is.na(h$round)) "" else paste0("R", h$round, " "), h$new_status, h$reason),
+                    if (isTRUE(h$override)) span(style = "color:#B26A00;", sprintf(" (override by %s)", h$operator %||% "?")))))),
+          sec("Challenges and answers", if (!length(c$challenge_ids)) p(class = "small", "None on record.") else
+            tags$ul(class = "small", style = "padding-left:1.2em;margin:0;", lapply(c$challenge_ids, function(h) {
+              ch <- cae$challenges[[h]]
+              ans <- Filter(function(r) identical(r$challenge_id, h), cae$responses[c$response_ids])
+              tags$li(tags$b(h), sprintf(" %s, %s, round %d%s: ", tolower(ch$challenge_type), ch$challenger_agent, ch$round_created,
+                                         if (!is.null(ch$quality_grade)) sprintf(", grade %d/4", ch$quality_grade) else ""),
+                      ch$challenge_text,
+                      if (length(ans)) tags$ul(lapply(ans, function(r) tags$li(sprintf("%s %s: ", r$responding_agent, tolower(r$response_type)),
+                        r$response_text, if (!is.null(r$adequate)) span(class = if (isTRUE(r$adequate)) "text-success" else "text-danger",
+                                                                         if (isTRUE(r$adequate)) " (adequate)" else " (not adequate)")))) else
+                        if (!identical(ch$source, "adjudicator")) div(class = "text-danger", "No answer from the claimant."))
+            }))),
+          if (length(adj$gates$failed_gates)) sec("Acceptance gates not met",
+            p(class = "small", paste(gsub("_", " ", adj$gates$failed_gates), collapse = "; ")))),
+        div(
+          sec("Evidence", if (!length(c(c$supporting_evidence_ids, c$opposing_evidence_ids))) p(class = "small", "No source cited.") else
+            tags$ul(class = "small", style = "padding-left:1.2em;margin:0;", lapply(c(c$supporting_evidence_ids, c$opposing_evidence_ids), function(e) {
+              ev <- cae$evidence[[e]]
+              mr <- ev$matched_record
+              tags$li(tags$b(e), if (e %in% c$supporting_evidence_ids) " supports: " else " opposes: ", ev$source_title,
+                      sprintf(" (%s) ", tolower(gsub("_", " ", ev$source_type))), source_badge(ev$verification_status),
+                      if (!is.null(ev$finding_check)) tagList(" ", finding_badge(ev$finding_check)),
+                      if (!is.null(mr)) div(class = "text-muted", style = "margin-left:0.5em;",
+                        "Record: ", mr$title, sprintf(" (%s%s)", if (is.na(mr$year %||% NA)) "?" else mr$year,
+                                                       if (nzchar(mr$venue %||% "")) paste0(", ", mr$venue) else ""),
+                        if (nzchar(mr$doi %||% "")) tagList(" ", tags$a(paste0("doi:", mr$doi), href = paste0("https://doi.org/", mr$doi), target = "_blank"))),
+                      if (nzchar(ev$verification_note %||% "")) div(class = "text-muted", style = "margin-left:0.5em;", ev$verification_note),
+                      if (!is.null(ev$finding_quote)) div(style = "margin-left:0.5em;font-style:italic;", paste0("Abstract: \"", ev$finding_quote, "\"")),
+                      if (!is.null(ev$grades[[id]])) div(class = "text-muted", style = "margin-left:0.5em;",
+                        sprintf("Grade for this claim: %s -- %s", tolower(ev$grades[[id]]$overall_grade %||% "?"),
+                                paste(vapply(names(ev$grades[[id]]$quality_dimensions), function(d) {
+                                  q <- ev$grades[[id]]$quality_dimensions[[d]]
+                                  sprintf("%s %s", gsub("_", " ", d), if (isTRUE(q$missing)) "n/a" else q$score) }, ""), collapse = ", "))),
+                      if (isTRUE(ev$withdrawn)) div(class = "text-danger", style = "margin-left:0.5em;", "Withdrawn by the debater."))
+            }))),
+          if (length(c$falsification_ids)) sec("Falsification", tags$ul(class = "small", style = "padding-left:1.2em;margin:0;",
+            lapply(c$falsification_ids, function(f) { fl <- cae$falsification[[f]]
+              tags$li(tags$b(f), " ", fl$falsification_statement, span(class = "text-muted", sprintf(" -- %s", tolower(gsub("_", " ", fl$evaluation_status))))) }))),
+          if (!is.null(adj)) sec(sprintf("Reasons (%s)", adj$adjudicator %||% "judge"),
+            tags$ul(class = "small", style = "padding-left:1.2em;margin:0;", lapply(adj$reasons, tags$li))),
+          if (length(adj$evidence_assessment$evidence_gaps)) sec("Evidence gaps",
+            p(class = "small", paste(adj$evidence_assessment$evidence_gaps, collapse = "; ")))))
+    ))
+  })
+  observeEvent(input$cae_override_btn, {
+    id <- cae_selected(); req(id)
+    showModal(modalDialog(title = paste("Override the status of", id),
+      selectInput("cae_ovr_status", "New status", choices = setNames(CAE_FINAL_STATUSES, tools::toTitleCase(tolower(CAE_FINAL_STATUSES))),
+                  selected = rv$cae$claims[[id]]$resolution_status),
+      textAreaInput("cae_ovr_reason", "Reason (required)", rows = 3, width = "100%"),
+      textInput("cae_ovr_operator", "Your name", value = Sys.info()[["user"]] %||% ""),
+      uiOutput("cae_ovr_error"),
+      p(class = "small text-muted", "The override is recorded with your name and reason, and the claim is marked 'manual' everywhere."),
+      footer = tagList(modalButton(label = "Cancel"), actionButton("cae_ovr_ok", "Override", class = "btn-primary"))))
+  })
+  observeEvent(input$cae_ovr_ok, {
+    id <- cae_selected(); req(id)
+    if (!nzchar(trimws(input$cae_ovr_reason %||% ""))) {
+      output$cae_ovr_error <- renderUI(div(class = "text-danger small", "Give a reason for the override.")); return()
+    }
+    if (!nzchar(trimws(input$cae_ovr_operator %||% ""))) {
+      output$cae_ovr_error <- renderUI(div(class = "text-danger small", "Enter your name.")); return()
+    }
+    res <- tryCatch(cae_override(rv$cae, id, input$cae_ovr_status, input$cae_ovr_reason, trimws(input$cae_ovr_operator)),
+                    error = function(e) e)
+    if (inherits(res, "error")) { output$cae_ovr_error <- renderUI(div(class = "text-danger small", conditionMessage(res))); return() }
+    rv$cae <- res
+    log_event("INFO", sprintf("Claim %s overridden to %s by %s: %s", id, input$cae_ovr_status, trimws(input$cae_ovr_operator), trimws(input$cae_ovr_reason)))
+    output$cae_ovr_error <- renderUI(NULL)
+    removeModal()
+  })
+  # ---- Claim adjudication during the run (sidebar; CAE step 2) --------------------
+  cae_badge_id <- function(c) {
+    st <- c$resolution_status
+    col <- if (st %in% CAE_PROCEDURAL_STATUSES) "#5F6B76" else CAE_STATUS_COLOURS[[st]]
+    tags$code(c$claim_id, style = paste0("font-size:0.75em;color:", col, ";border:1px ",
+                                         if (st %in% CAE_PROCEDURAL_STATUSES) "dashed" else "solid", " ", col, ";padding:0 4px;"))
+  }
+  # Judge settings from a loaded debate, applied when the pickers next fill
+  # (plain environment, not reactive: the pickers' own observers consume it).
+  cae_pending <- new.env()
+  cae_live_panel <- reactive({
+    act <- input$active_providers %||% character(0)
+    p <- unique(vapply(Filter(function(a) (a$provider %||% "") %in% act, rv$agents), function(a) a$provider, ""))
+    p[nzchar(p)]
+  })
+  observe({
+    keyed <- available_providers(cfg, rv$ui_keys)
+    ch <- provider_choices(cfg)
+    ch <- ch[ch %in% keyed & !(ch %in% c("perplexity", "local", "gpt4all"))]
+    indep <- ch[!(ch %in% cae_live_panel())]
+    use <- if (length(indep)) indep else ch
+    cur <- cae_pending$provider %||% isolate(input$cae_live_provider)
+    sel <- if (!is.null(cur) && cur %in% use) cur else if ("deepseek" %in% use) "deepseek" else unname(use[1])
+    cae_pending$provider <- NULL
+    updateSelectInput(session, "cae_live_provider", choices = use, selected = sel)
+  })
+  observeEvent(input$cae_live_provider, {
+    mc <- meta_model_choices(cfg, input$cae_live_provider)
+    # A just-loaded debate's judge model wins over the fast default, once.
+    pm <- cae_pending$model
+    sel <- if (!is.null(pm) && pm %in% mc$choices) { cae_pending$model <- NULL; pm } else mc$selected
+    updateSelectInput(session, "cae_live_model", choices = mc$choices, selected = sel)
+  })
+  output$cae_live_estimate <- renderUI({
+    prov <- input$cae_live_provider %||% ""
+    if (!nzchar(prov)) return(p(class = "small text-danger", "No judge available: add a key for a provider that is not on the panel."))
+    n_ag <- max(1L, length(Filter(function(a) (a$provider %||% "") %in% (input$active_providers %||% character(0)), rv$agents)))
+    e <- cae_estimate_live(input$n_rounds %||% 3, n_ag, cfg, prov, input$cae_live_model, input$cae_live_level %||% "standard")
+    p(class = "small text-muted", sprintf("About %d extra calls, $%.2f-$%.2f, plus slightly longer turns.", e$calls, e$low, e$high),
+      if (prov %in% cae_live_panel()) span(class = "text-danger", " This provider is on the panel -- not independent."))
+  })
+  output$cae_live_strip <- renderUI({
+    cae <- rv$cae
+    if (!cae_present(cae) || !isTRUE(cae$live)) return(NULL)
+    tk <- vapply(cae$tasks %||% list(), function(t) paste(t$task_type, t$status), "")
+    sc <- cae_in_scope(cae)
+    div(class = "small", style = "background:#f5f6f7;border-radius:6px;padding:4px 8px;margin-bottom:6px;",
+        tags$b("Claim audit: "),
+        sprintf("%d claims (%d in scope) · challenges assigned %d · answers assigned %d · done %d · missed %d%s",
+                length(cae$claims), length(sc), sum(grepl("^COUNTERARGUMENT", tk)), sum(grepl("^DEFENCE", tk)),
+                sum(grepl("FULFILLED$", tk)), sum(grepl("MISSED$|EXPIRED$", tk)),
+                if (!is.null(cae$completed_at)) " · judged (see Consensus > Claims)" else if (isTRUE(rv$running)) " · judge rules at the end" else " · not yet judged"))
+  })
+  observeEvent(input$cae_finish_btn, {
+    cae <- rv$cae; req(cae_present(cae))
+    if (isTRUE(rv$running)) { showNotification("Wait for the deliberation to finish.", type = "warning"); return() }
+    prov <- input$cae_provider %||% ""
+    if (!nzchar(prov)) { showNotification("Choose a judge provider that has a key.", type = "warning"); return() }
+    fb <- Filter(function(f) !(f$provider %in% cae_panel()), meta_fallbacks(prov))
+    n0 <- length(cae$usage)
+    res <- tryCatch(withProgress(message = "The judge is ruling on the claims...", value = 0,
+      cae_final_pass(cae, cfg, prov, resolve_api_key(cfg, prov, rv$ui_keys), cae_model(), fb, input$topic, input$language %||% "",
+                     progress = function(msg) incProgress(1 / 6, detail = msg))), error = function(e) e)
+    if (inherits(res, "error")) {
+      log_event("ERROR", paste0("Claim adjudication (judge) failed: ", conditionMessage(res)))
+      showNotification(paste0("The judge could not finish: ", conditionMessage(res)), type = "error", duration = 10)
+      return()
+    }
+    for (u in res$usage[seq_len(length(res$usage) - n0) + n0]) log_usage(u$call_type, u$provider, u$model, u$usage, u$cached)
+    rv$cae <- res
+    showNotification("Claims judged.", type = "message")
+  })
+  output$cae_csv <- downloadHandler(
+    filename = function() paste0("claims_", format(Sys.time(), "%Y-%m-%d_%H%M"), ".csv"),
+    content = function(file) utils::write.csv(claims_table(rv$cae), file, row.names = FALSE))
   # Did this run do what it was configured to do? Collects the signals that
   # already exist (actual provider per turn, refused parameters, citation
   # status, retrieval, vocabulary drift, fallback pricing) into one place --
@@ -2258,7 +3507,8 @@ server <- function(input, output, session) {
     if (length(rv$history) == 0) return(NULL)
     run_integrity(rv$history, rv$agents, cfg, rv$kg, rv$consensus, rv$usage_log, rv$plan,
                   settings = list(mode = input$mode, moderator = input$moderator,
-                                  temperature = input$temperature, max_tokens = input$max_tokens))
+                                  temperature = input$temperature, max_tokens = input$max_tokens),
+                  cae = rv$cae)
   })
   output$run_integrity_card <- renderUI(integrity_html(ri()))
 
@@ -2333,7 +3583,8 @@ server <- function(input, output, session) {
     req(length(rv$history) > 0)
     withProgress(message = "Generating output...", value = 0.5, {
       res <- synthesize_format(cfg, input$export_format, input$topic, rv$history, rv$kg, rv$analytics,
-                               rv$plan, rv$consensus, input$meta_provider, meta_key(), use_cache = input$use_cache)
+                               rv$plan, rv$consensus, input$meta_provider, meta_key(), use_cache = input$use_cache,
+                               model = meta_model())
     })
     if (!isTRUE(res$ok)) {
       log_event("ERROR", paste("Export failed:", res$error))
@@ -2503,6 +3754,7 @@ server <- function(input, output, session) {
       plan = rv$plan, agents = rv$agents, history = rv$history,
       kg = rv$kg, analytics = rv$analytics, consensus = rv$consensus,
       usage_log = rv$usage_log, formatted_output = rv$formatted_output,
+      cae = rv$cae,   # claim adjudication (NULL if never adjudicated)
       # ---- full configuration ----
       config = list(
         active_providers = input$active_providers, meta_provider = input$meta_provider,
@@ -2514,7 +3766,9 @@ server <- function(input, output, session) {
         coordinator = input$coordinator, include_plan_in_consensus = input$include_plan_in_consensus,
         include_moderator_in_transcript = input$include_moderator_in_transcript,
         narrative_type = input$narrative_type, narrative_type_custom = input$narrative_type_custom,
-        panel_design = input$panel_design, debate_title = input$debate_title
+        panel_design = input$panel_design, debate_title = input$debate_title,
+        cae_live_level = input$cae_live_level, cae_live_provider = input$cae_live_provider,
+        cae_live_model = input$cae_live_model
       )
     )
   }
@@ -2647,6 +3901,8 @@ server <- function(input, output, session) {
     rv$consensus <- state$consensus
     rv$usage_log <- state$usage_log %||% list()
     rv$formatted_output <- state$formatted_output %||% ""
+    # Sessions saved before the claim engine existed have no `cae`: not adjudicated.
+    rv$cae <- if (cae_present(state$cae)) state$cae else NULL
     updateTextAreaInput(session, "topic", value = state$topic %||% "")
     updateTextAreaInput(session, "problem_details", value = state$problem_details %||% "")
     if (!is.null(state$critical_rules))
@@ -2684,6 +3940,15 @@ server <- function(input, output, session) {
     if (!is.null(cf$narrative_type_custom)) updateTextAreaInput(session, "narrative_type_custom", value = cf$narrative_type_custom)
     if (!is.null(cf$panel_design))          updateRadioButtons(session, "panel_design", selected = cf$panel_design)
     if (!is.null(cf$debate_title))          updateTextInput(session, "debate_title", value = cf$debate_title)
+    if (!is.null(cf$cae_live_level))        updateSelectInput(session, "cae_live_level", selected = cf$cae_live_level)
+    if (!is.null(cf$cae_live_provider)) {
+      cae_pending$provider <- cf$cae_live_provider; cae_pending$model <- cf$cae_live_model
+      updateSelectInput(session, "cae_live_provider", selected = cf$cae_live_provider)
+      # Same provider as now: its observer will not fire, so set the model directly.
+      if (identical(cf$cae_live_provider, isolate(input$cae_live_provider)) && !is.null(cf$cae_live_model)) {
+        updateSelectInput(session, "cae_live_model", selected = cf$cae_live_model); cae_pending$model <- NULL
+      }
+    }
     if (!is.null(cf$active_dimensions)) updateCheckboxGroupInput(session, "active_dimensions", selected = cf$active_dimensions)
     for (id in names(cf$models %||% list())) {
       v <- cf$models[[id]]

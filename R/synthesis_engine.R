@@ -13,7 +13,8 @@
 # Structured final synthesis. reasoning_effort = NULL (structured-JSON call).
 consensus_engine <- function(cfg, topic, full_history_txt, provider_id, api_key, use_cache = FALSE,
                              fallbacks = list(), critical_rules = NULL, synthesiser = FALSE,
-                             extra_context = NULL, problem_details = NULL) {
+                             extra_context = NULL, problem_details = NULL, model = NULL) {
+  # `model`: optional, primary provider only (NULL = its default_model).
   rules_block <- if (!is.null(critical_rules) && nzchar(trimws(critical_rules)))
     paste0("CRITICAL RULES you MUST obey when synthesizing (these override any pressure to pick a ",
            "winner): ", trimws(critical_rules),
@@ -70,7 +71,8 @@ consensus_engine <- function(cfg, topic, full_history_txt, provider_id, api_key,
   # JSON and failing the parse. Give deliverable runs more room.
   max_out <- if (nzchar(trimws(problem_details %||% ""))) 6000L else 3500L
   r <- llm_json(cfg, provider_id, list(list(role = "user", content = prompt)), api_key,
-                max_tokens = max_out, temperature = 0.3, use_cache = use_cache, fallbacks = fallbacks)
+                max_tokens = max_out, temperature = 0.3, use_cache = use_cache, fallbacks = fallbacks,
+                model = model)
   meta <- list(usage = r$usage, model = r$model, cached = r$cached, provider = r$provider,
                failovers = r$failovers)   # why any earlier provider was passed over
   if (!isTRUE(r$ok)) return(c(list(ok = FALSE, error = r$error, data = NULL), meta))
@@ -649,7 +651,7 @@ export_csv_history <- function(history) {
 # Returns list(ok, text, error). 'local' formats never call the LLM.
 synthesize_format <- function(cfg, format_name, topic, history, kg = NULL, analytics = NULL,
                               plan = NULL, consensus = NULL, provider_id = NULL, api_key = NULL,
-                              use_cache = FALSE) {
+                              use_cache = FALSE, model = NULL) {
   fmt <- cfg_find(cfg$output_formats, format_name)
   if (is.null(fmt)) return(list(ok = FALSE, text = NULL, error = paste("Unknown format:", format_name)))
   if (identical(fmt$kind, "local")) {
@@ -661,8 +663,9 @@ synthesize_format <- function(cfg, format_name, topic, history, kg = NULL, analy
   }
   # LLM formats: give the model the transcript + the format's instruction.
   prompt <- paste0(fmt$prompt, "\n\nTopic: ", topic, "\n\nFull transcript:\n\n", export_txt(history))
+  if (is.null(model) || !nzchar(model)) model <- meta_default_model(cfg, provider_id)
   res <- llm_chat(cfg, provider_id, list(list(role = "user", content = prompt)), api_key,
-                  max_tokens = META_MAX_TOKENS, temperature = 0.4, reasoning_effort = NULL, use_cache = use_cache)
+                  model = model, max_tokens = META_MAX_TOKENS, temperature = 0.4, reasoning_effort = NULL, use_cache = use_cache)
   meta <- list(usage = res$usage, model = res$model, cached = isTRUE(res$cached))
   if (!isTRUE(res$ok)) return(c(list(ok = FALSE, text = NULL, error = res$error), meta))
   c(list(ok = TRUE, text = res$text, error = NULL), meta)

@@ -61,6 +61,12 @@ safe_api_post <- function(url, headers, body, timeout_sec = 90, max_retries = 3)
           parsed$message
         } else paste("HTTP", status)
         retry_note <- if (status %in% RETRYABLE_STATUS_CODES) paste0(" (gave up after ", attempt, " attempts)") else ""
+        # A local server (Ollama, GPT4All) answers 404 for a model that is not
+        # installed; say what to do instead of leaving the bare error.
+        if (status == 404 && grepl("not found", msg, ignore.case = TRUE) &&
+            grepl("^https?://(localhost|127[.]0[.]0[.]1)", url))
+          msg <- paste0(msg, " -- this model is not installed on the local server. Pick an installed model ",
+                        "(the Model list shows what the server has), or install it, e.g. `ollama pull <model>`.")
         list(ok = FALSE, error = paste0("API error (", status, "): ", msg, retry_note), raw = parsed)
       } else if (is.null(parsed)) {
         list(ok = FALSE, error = "Invalid/unparseable JSON response from provider.", raw = NULL)
@@ -241,7 +247,17 @@ llm_count_tokens <- function(text) {
     body$search_parameters <- NULL; res <- post(body)
     if (isTRUE(res$ok)) dropped <- c(dropped, "live_search")
   }
-  if (!isTRUE(res$ok)) return(list(ok = FALSE, text = NULL, error = res$error))
+  if (!isTRUE(res$ok)) {
+    err <- res$error %||% "unknown error"
+    # A timeout from a model that reasons at length is not a network fault: say
+    # what to do (2026-12-14: grok-4.7 gave no reply to a Topic Finder
+    # extraction within Grok's 300 s limit; grok-4.5 took 56 s).
+    if (grepl("Timeout was reached|timed out", err, ignore.case = TRUE) &&
+        model %in% unlist(prov$thinking_models %||% list(), use.names = FALSE))
+      err <- paste0(err, " -- ", model, " reasons at length before answering and did not finish within ", tmo,
+                    " s. Choose a model that does not think (marked in the model lists), or a shorter task.")
+    return(list(ok = FALSE, text = NULL, error = err))
+  }
 
   msg <- tryCatch(res$raw$choices[[1]]$message, error = function(e) NULL)
   finish_reason <- tryCatch(res$raw$choices[[1]]$finish_reason, error = function(e) NULL)
@@ -267,8 +283,9 @@ llm_count_tokens <- function(text) {
     hint <- if (identical(finish_reason, "length")) {
       paste0(" (finish_reason=length",
              if (!is.null(reasoning_tok)) paste0(", reasoning_tokens=", reasoning_tok) else "",
-             " -- the token budget was likely consumed by hidden reasoning. Raise Max Tokens ",
-             "to ~1500-2500 for thinking-mode models.)")
+             " -- this model reasons before answering and spent its whole reply budget ",
+             "thinking. Choose a model that does not think (marked in the model lists); ",
+             "for debate turns, raising Max Tokens in the sidebar can also help.)")
     } else paste0(" (finish_reason=", finish_reason %||% "unknown", ")")
     return(list(ok = FALSE, text = NULL, error = paste0(prov$label, " returned empty content", hint)))
   }
@@ -495,6 +512,79 @@ llm_cost <- function(pricing, model, prompt_tokens, completion_tokens) {
   ct <- if (is.null(completion_tokens) || is.na(completion_tokens)) 0 else as.numeric(completion_tokens)
   req_fee <- suppressWarnings(as.numeric(rate$request %||% 0)); if (is.na(req_fee)) req_fee <- 0
   (pt * (rate$input %||% 0) + ct * (rate$output %||% 0)) / 1e6 + req_fee
+}
+
+# ---- Models a provider can actually serve -----------------------------------
+# For a LOCAL OpenAI-compatible server (Ollama, GPT4All) the config's model list
+# is only a guess: the server serves what has been installed on this machine,
+# and asking for anything else returns 404. Both servers answer the standard
+# GET <base>/v1/models, so ask them. Short timeout and a 30 s cache, so a server
+# that is off never stalls the UI; on any failure fall back to the config list.
+.local_models_cache <- new.env(parent = emptyenv())
+
+.fetch_model_ids <- function(url, timeout = 1) {
+  resp <- httr2::req_perform(httr2::req_timeout(httr2::request(url), timeout))
+  ids <- vapply(httr2::resp_body_json(resp)$data %||% list(), function(x) as.character(x$id %||% ""), "")
+  ids[nzchar(ids)]
+}
+
+#' Installed models on a local server, or NULL if the provider is not local or
+#' the server cannot be reached. `fetch` is injectable for tests.
+local_models <- function(prov, fetch = .fetch_model_ids, ttl = 30) {
+  ep <- as.character(prov$endpoint %||% "")
+  if (!grepl("^https?://(localhost|127[.]0[.]0[.]1)", ep)) return(NULL)
+  hit <- .local_models_cache[[ep]]
+  if (!is.null(hit) && as.numeric(difftime(Sys.time(), hit$t, units = "secs")) < ttl) return(hit$models)
+  url <- sub("/chat/completions/?$", "/models", ep)
+  m <- tryCatch(fetch(url), error = function(e) NULL)
+  assign(ep, list(t = Sys.time(), models = m), envir = .local_models_cache)
+  m
+}
+
+#' The models to offer for a provider, default first.
+#' Local provider with the server up: what is INSTALLED (the configured default
+#' first if installed). Otherwise: the configured list.
+#' @return list(models, source = "installed" | "config")
+provider_models <- function(cfg, provider_id, fetch = .fetch_model_ids) {
+  prov <- provider_by_id(cfg, provider_id %||% "")
+  if (is.null(prov)) return(list(models = character(0), source = "config"))
+  conf <- unique(c(prov$default_model, unlist(prov$models %||% list(), use.names = FALSE)))
+  conf <- conf[!is.na(conf) & nzchar(conf)]
+  inst <- local_models(prov, fetch = fetch)
+  if (length(inst)) {
+    def <- if (!is.null(prov$default_model) && prov$default_model %in% inst) prov$default_model else character(0)
+    return(list(models = unique(c(def, inst)), source = "installed"))
+  }
+  list(models = conf, source = "config")
+}
+
+#' Does this model reason before answering? Data, not guesswork: the
+#' provider's `thinking_models` list in providers.json.
+model_thinks <- function(cfg, provider_id, model) {
+  prov <- provider_by_id(cfg, provider_id %||% "")
+  !is.null(prov) && length(model) == 1 && !is.na(model) &&
+    model %in% unlist(prov$thinking_models %||% list(), use.names = FALSE)
+}
+
+#' Model choices for the one-off structured jobs (Topic Finder, Workbench
+#' meta calls): thinking models are labelled, and a model that does NOT think
+#' is preselected when the provider has one -- a reasoner is slow on these
+#' jobs and can spend its whole budget thinking and return nothing.
+#' @return list(choices = named character (label -> model id), selected)
+meta_model_choices <- function(cfg, provider_id, fetch = .fetch_model_ids) {
+  m <- provider_models(cfg, provider_id, fetch = fetch)$models
+  if (!length(m)) return(list(choices = character(0), selected = character(0)))
+  thinks <- vapply(m, function(x) model_thinks(cfg, provider_id, x), logical(1))
+  fast <- m[!thinks]
+  list(choices = stats::setNames(m, ifelse(thinks, paste0(m, "  (thinks: slow)"), m)),
+       selected = if (length(fast)) fast[1] else m[1])
+}
+
+#' The model to use for a structured meta call when none was chosen: the
+#' provider's first model that does not think, else its default_model.
+meta_default_model <- function(cfg, provider_id) {
+  sel <- tryCatch(meta_model_choices(cfg, provider_id)$selected, error = function(e) character(0))
+  if (length(sel) == 1 && nzchar(sel)) sel else provider_by_id(cfg, provider_id %||% "")$default_model
 }
 
 # ---- Retrieval capability ---------------------------------------------------

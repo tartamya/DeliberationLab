@@ -47,6 +47,8 @@ caching, and **Run Deliberation** / **Stop**. The tabs, in working order:
 | Tab | What you do there |
 |---|---|
 | **Home** | Save, load and delete debates (selecting a saved debate loads it) |
+| **Topic Finder** | Upload a PDF, Word (`.docx`) or text file; get up to 5–20 debatable issues ranked by importance, as a list or a **dependency map**; save issues as debate topics, or save the map for the Workbench |
+| **Workbench** | Run a saved dependency map bottom-up: one debate per question, in resolution order, each verdict fed to the debates that depend on it |
 | **Planner** | Topic, problem details, debate title, panel design, critical rules; **Run Planner**, then **Build participants from plan** and **Apply recommended mode/moderator** |
 | **Participants** | Edit agents, their providers and per-participant rules; manage the role library |
 | **Dimensions** | Review the aspects of the question the debate must weigh |
@@ -61,6 +63,102 @@ caching, and **Run Deliberation** / **Stop**. The tabs, in working order:
 **Build participants from plan assigns providers round-robin.** Check every
 seat on the Participants tab afterwards — a Source Auditor on a provider that
 cannot browse audits from memory.
+
+### Topic Finder
+
+- **Reads** PDF (text PDFs; scanned ones need OCR first), `.docx`, `.txt` and
+  `.md`. Legacy `.doc` is refused with a message — save it as `.docx` first.
+- **Provider and model are chosen on the tab** (any provider with a usable
+  key). They start at the sidebar's Planner/Moderator/Synthesis provider and
+  its default model, but are independent of it. Prefer a non-reasoning model
+  such as `deepseek-chat` or `gemini-2.0-flash`. Other providers are tried
+  only if you tick **If this provider fails, try other providers**, and the
+  notification then names the one that actually served.
+- **How many issues:** choose 5, 10 (default), 15 or 20. It is a ceiling,
+  not a quota — the model is told to return fewer rather than pad the list
+  with weak or overlapping issues, and the tab says "7 found (up to 10
+  requested)". Above 10 the work is batched (the most important ten, then
+  further issues distinct from those), so no reply outgrows its budget.
+- **Long documents:** over ~40,000 characters, the default read samples eight
+  evenly spaced excerpts (a 188-page report is about 8% read), and the tab
+  says how much. Tick **Deep Read** to read all of it: the document is split
+  into 40,000-character sections at paragraph breaks, each section yields a
+  few candidate issues, and a final call merges near-duplicates and ranks the
+  top N for the document as a whole. One call per section plus one (13 + 1
+  for a 188-page report: about $0.05 on `deepseek-chat`, $0.60–0.90 on
+  Claude or GPT). Each issue records the sections it came from; a failed
+  section or merge is reported, never hidden. Map mode then works from the
+  issues' own sections. Pages with no extractable text (charts or scans as
+  images) are counted and reported, since their content is never read.
+- **Ranking:** the model returns a rank and a 0–100 importance score per issue
+  (stakes, breadth, centrality, how live the disagreement is, decision
+  relevance). Its ranks are used when consistent; otherwise issues are ordered
+  by importance.
+- **Grounding check:** every issue carries a verbatim passage, which the app
+  looks for in the document; **Quote found: NO** means the model may have
+  invented its support.
+- **Suggested debate structure per issue:** a second call (same provider and
+  model) picks a panel design, mode, moderator, objective, rounds and 3–5
+  perspectives for each issue, from this app's own configuration — each mode
+  is described to the model by its `suited_to` text. The app then validates
+  every suggestion: unknown names are replaced, a five-role panel always runs
+  Adversarial Scrutiny, and staged modes get one round per stage (Six
+  Thinking Hats → 6). Each change is shown as "Adjusted by the app". If the
+  call fails, issues get the app default, marked as such; **Suggest
+  structures again** retries.
+- **PDF report:** **Save PDF report** writes `debate_issues_report.pdf` into
+  its own dated folder under `reports/` (with a manifest and a row in
+  `reports/index.csv`); **Download PDF report** gives you a copy. It covers the
+  overview table, then for each issue the question, why it matters, both
+  cases, the source passage and whether it was found, and the suggested
+  structure with each mode's and moderator's description and the rationale.
+- **Dependency map** (Output: Dependency map): up to 10 top issues, each with
+  up to 3 **prerequisite questions** (factual ones included — they are the
+  leaves of the map), every node classified as factual, causal, value,
+  forecast or design, and the issues that must be settled before others.
+  Shown as an interactive map (prerequisites at the bottom) with a
+  **resolution order** table; cycles are broken and noted. Prerequisites get
+  a lighter structure by kind — factual → Scientific Conference, 2 rounds;
+  causal → Adversarial Scrutiny; forecast → Delphi; value → Consensus
+  Workshop; design → Round Table. **Save map** keeps it in `topics/maps/` for
+  the Workbench. The PDF report then includes the map, the order and the
+  prerequisites.
+- **Saved topics** live in `topics/topic_bank.json`, kept across sessions,
+  structure included. **Use as debate topic** replaces the Planner's topic
+  *and* problem details (issue, both sides, source passage, suggested
+  perspectives) and applies the structure to the panel design, mode,
+  moderator, objective and rounds.
+
+### Workbench
+
+- **What it does:** runs a saved map **bottom-up**. Each question becomes a
+  real debate with its own structure and a panel built from its suggested
+  perspectives. The per-node debate mirrors the main run loop exactly: blind
+  first round, the Source Auditor's audit window, one moderator record per
+  round, then synthesis.
+- **Verdicts propagate:** after each debate one small call classifies it as
+  **settled**, **contested** or **unknown** (strictly: an unrefuted objection
+  means contested), with a conclusion, confidence and the strongest remaining
+  objection. Every debate that depends on it receives those findings —
+  settled ones as its working basis, open ones to be argued conditionally.
+- **Seats:** debater providers are dealt round-robin for model diversity; the
+  Source Auditor (and the first expert on a factual question) goes on
+  Perplexity when you include it. Celeris is left out of the default seats
+  because its context window overflows on long debates. Max tokens,
+  temperature, reasoning effort and language follow the sidebar. Moderator,
+  synthesis and verdicts use the provider and model chosen on the tab.
+- **Runs in the background** (a separate R process), so the app stays usable;
+  progress updates every few seconds. State is saved after every question in
+  `topics/workbench/<run>/`, so **Stop** and **Resume last run** pick up where
+  it left off, and failed questions are retried on resume. API keys reach the
+  background process as environment variables only — never written to disk.
+- **Before:** a rough cost range. **After:** a summary of where the decision
+  stands, what it hinges on and what would reduce the uncertainty; the map
+  coloured by verdict; and a PDF report (**Save PDF report** →
+  `reports/…/workbench_report.pdf`).
+- **Caution:** a wrong "settled" verdict propagates to everything built on
+  it — check the settled findings your key issues rest on. And model panels
+  tend towards the middle position; treat a confident compromise with care.
 
 ### Panel designs
 
@@ -123,10 +221,92 @@ coarse: in controlled experiments its critical-engagement dimension scored
 Low for almost every debate, however much argument there was
 (`Debate_Mode_Comparison.docx`, section 8).
 
+### Claim adjudication (Consensus → Claims)
+
+A debate's synthesis tells you where the panel ended up; the **Claims** page
+tells you which individual claims actually survived. It is the first step of
+the Claim Adjudication Engine (specification: CAE v1.0; design and mapping
+onto this code: `docs/CAE_Architecture_Mapping.md`). It works on the
+**current** debate — one just run, or a saved one loaded from Sessions.
+
+1. **Register** — one AI call per round reads the turns and records every
+   material claim with a permanent id (`CLM-000001`…), who made it, its type,
+   criticality and scope; the objections raised against it, the proponent's
+   answers, and the sources cited. Restatements keep the original id; a claim
+   and its negation are never merged.
+2. **Judge** — an independent judge (a provider that was **not** on the panel;
+   the picker leaves panel providers out) grades each claim's record in
+   batches: how strong each objection is (0–4), whether each answer actually
+   addresses it, how strong the evidence is on each side, and what observation
+   would falsify it. Where nobody challenged a claim, the judge looks for the
+   strongest objection itself, or records that it found none.
+3. **Decide** — fixed rules, not the AI, set the status: *Supported* only if
+   every acceptance gate is met (scope stated, independent challenge examined,
+   proponent answered, evidence traceable, falsification condition defined, no
+   decisive objection left standing); *Contradicted* when strong opposing
+   evidence or a decisive unanswered logical objection is on record, with or
+   without a defence; otherwise *Contested*, *Unresolved*, *Modified* or
+   *Withdrawn*. The judge may make a verdict more cautious than the rules allow,
+   never less. A claim never independently challenged stays *Not adjudicated*.
+
+**Source checks** (Settings → *Source checks*, on by default). Every source a
+debater cites is looked up in open scholarly databases: **Crossref** (no key),
+**Semantic Scholar** (works without a key; a free key is faster) and
+**OpenAlex** (only with a free key — required since February 2026; put
+`openalex=...` and `semantic_scholar=...` in `.secrets/keys.txt`). A source is
+*Found* (title, year and any named author agree with a real record), a
+*Mismatch* (the DOI or details belong to a different paper), *Check this* (a
+likely record the app will not confirm on its own), *Not in databases*, or *Not
+checkable* (reports, guidelines and other sources these databases do not
+index). For vague citations ("the VITAL trial") the judge may suggest the exact
+paper — only a database record can confirm it. For found sources the abstract
+is fetched and the judge says whether it supports what the debater attributed
+to it, quoting the abstract (the quote is checked). The judge then grades each
+source on six dimensions for each claim. Sources not in the databases do not
+count as evidence, a contradiction needs an opposing source that exists, and
+— switchable in Settings — a critical claim can be *Supported* only if at least
+one of its sources was found. During a debate, a debater whose citation cannot
+be found is asked in the next turn to give the exact reference or withdraw it.
+Lookups are free, cached in `cache/sources/`, limited to three minutes per run,
+and no email is sent unless you enter one for Crossref.
+
+Every status change is kept in an append-only history; select a claim to see
+it, with the challenges, answers, sources, falsification conditions and the
+reasons. **Override status** records your name and reason and marks the claim
+*manual*. The adjudication is saved with the debate; older sessions load as not
+adjudicated.
+
+**During the debate** (sidebar → *Claim adjudication*, off by default). Choose
+a level and a judge (again: not a provider on the panel; while this is on, no
+seat can fail over onto the judge's provider either). After each round the
+claims are recorded (one call), and the next round's turns are given
+**assignments**: an independent seat must challenge each in-scope claim
+nobody has challenged yet — or say honestly that it finds no credible
+objection — and a claim's proponent must answer the open objections to it.
+At most two challenges and three answers per seat per round, so the audit
+never takes over a turn; a missed assignment is re-issued once. Agents are
+also reminded of concessions they have made. The turn header shows each
+seat's assignments, the Live Debate tab shows a running "Claim audit" line,
+and *Show claim ids in the transcript* adds coloured claim chips. When the
+last round ends the judge rules once on every claim (Consensus → Claims). If
+you stop a run early, *Run the judge* there finishes it. A real 3-seat,
+3-round debate on deepseek-chat with a mistral-small judge cost about
+$0.05 in all, of which about $0.016 was the claim engine.
+
+First real run, on the saved insulin debate (16 turns, 4 seats): 32 claims,
+10 calls on deepseek-chat, about **$0.05** and **2 minutes**. The general
+"insulin secretion is constant" claim came out *Contradicted*; the
+diabetic-saturation hypothesis *Unresolved*. Known limits: the register
+differs somewhat from run to run (paraphrased restatements are not always
+merged); most claims end *Unresolved* in a finished debate, because the
+judge's own objections can never be answered after the fact (adjudicating
+during the debate avoids this); and the synthesis does not yet use the
+statuses (step 4).
+
 ## Layout
 
 ```
-app.R                   Integration layer: UI (bslib navbar, 11 tabs) + server wiring + round loop
+app.R                   Integration layer: UI (bslib navbar, 13 tabs; Consensus has Synthesis + Claims pages) + server wiring + round loop
 R/
   config_loader.R       Loads config/ into CONFIG; keys.txt reader; accessors
   llm_api.R             Provider abstraction (openai_chat / anthropic / gemini), token clamp, cache
@@ -139,6 +319,12 @@ R/
   synthesis_engine.R    Consensus engine + rendering (PDF via headless Chrome, HTML, MD, JSON)
   integrity.R           Run Integrity report
   reports.R             Report bundles under reports/
+  topic_finder.R        Topic Finder: document reading, issue extraction and ranking, topic bank
+  issue_map.R           Dependency map: prerequisites, kinds, dependencies, resolution order
+  workbench.R           Workbench: bottom-up debates, verdicts, background runner
+  claim_registry.R      Claim adjudication 1/3: claim register, ids, duplicates, extraction per round
+  evidence_grader.R     Claim adjudication 2/3: evidence records, verification status, coverage
+  claim_adjudicator.R   Claim adjudication 3/3: status machine, gates, judge, rules, override, metrics
   memory.R              Agent memory + session save/load (keys never persisted)
   ui_helpers.R          bslib theme + small UI building blocks
 config/
@@ -153,6 +339,7 @@ config/
 tests/testthat/         test suite (see below)
 packaging/              portable Windows build (BUILD.md)
 sessions/  reports/     saved debates and exported bundles (git-ignored)
+topics/                 saved debate topics, maps (maps/) and workbench runs (workbench/) -- git-ignored
 ```
 
 ## Extending — config only, no R changes

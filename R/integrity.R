@@ -280,9 +280,25 @@
 #' Returns list(findings, n_ok, n_warn, turns, clean). Safe on an empty debate
 #' and on sessions saved before any of these fields existed -- those checks
 #' report "info / not recorded" rather than a false pass.
+# Cited sources exist (claim adjudication, step 3). A different test from
+# .check_citations: that one flags citation MARKERS with nothing behind them;
+# this one reports whether the sources the debaters named are real records.
+.check_sources <- function(cae) {
+  if (!is.list(cae) || is.null(cae$evidence) || !length(cae$evidence)) return(NULL)
+  ss <- source_summary(cae)
+  if (!isTRUE(ss$checked)) return(.finding("Cited sources exist", "info",
+    sprintf("%d cited source(s) were not checked against Crossref / Semantic Scholar / OpenAlex.", ss$total)))
+  b <- ss$by_status
+  bad <- b[["NOT_FOUND"]] + b[["MISMATCH"]]
+  .finding("Cited sources exist", if (bad > 0) "warn" else "ok",
+           sprintf("%d of %d found; %d not found; %d mismatch; %d to check by hand; %d not checkable (reports, guidelines).%s",
+                   b[["FOUND"]], ss$total, b[["NOT_FOUND"]], b[["MISMATCH"]], b[["POSSIBLE_MATCH"]], b[["NOT_CHECKABLE"]],
+                   if (ss$abstract_contradicts > 0) sprintf(" %d abstract(s) contradict what was attributed to them.", ss$abstract_contradicts) else ""))
+}
+
 run_integrity <- function(history, agents = list(), cfg = NULL, kg = NULL,
                           consensus = NULL, usage_log = NULL, plan = NULL,
-                          settings = list()) {
+                          settings = list(), cae = NULL) {
   history <- history %||% list()
   f <- list(
     .check_seats(history, agents),
@@ -295,7 +311,8 @@ run_integrity <- function(history, agents = list(), cfg = NULL, kg = NULL,
     .check_vocabulary(kg),
     .check_extraction(history),
     .check_cost(usage_log, cfg),
-    .check_errors(history))
+    .check_errors(history),
+    .check_sources(cae))
   f <- Filter(Negate(is.null), f)
   st <- vapply(f, function(x) x$status, character(1))
   list(findings = f, n_ok = sum(st == "ok"), n_warn = sum(st == "warn"),

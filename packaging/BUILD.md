@@ -26,7 +26,7 @@ DeliberationLab\                       <- ZIP this whole folder
     ├─ shiny\  bslib\  DT\  plotly\  ...
 ```
 
-`sessions\` and `reports\` are created at runtime when the recipient first
+`sessions\`, `reports\` and `topics\` are created at runtime when the recipient first
 saves or exports a debate.
 
 ## Steps
@@ -42,7 +42,7 @@ Command Prompt:
 
 ```bat
 robocopy "C:\R Projects\Debate Simulator" "C:\...\DeliberationLab\app" /E ^
-  /XD .secrets .git .claude .Rproj.user renv sessions reports outputs tests packaging ^
+  /XD .secrets .git .claude .Rproj.user renv sessions reports topics outputs tests packaging ^
   /XF keys.txt secrets.R *.rds *.lnk *.docx *.pdf *.jpg roles.backup-*.json ~$* .Rhistory .RData
 ```
 
@@ -51,7 +51,7 @@ What each exclusion keeps out:
 | Excluded | Why |
 |---|---|
 | `.secrets\`, `keys.txt`, `secrets.R` | your real API keys (`secrets.R` is the legacy location) |
-| `sessions\`, `reports\`, `outputs\`, `*.rds` | your saved debates and exported reports — private |
+| `sessions\`, `reports\`, `topics\`, `outputs\`, `*.rds` | your saved debates, exported reports, saved debate topics, dependency maps and workbench runs — private |
 | `.git\`, `.claude\`, `.Rproj.user\` | version history and tool settings |
 | `renv\` | the project package cache — `library\` (step 3) replaces it |
 | `tests\`, `packaging\` | not needed to run |
@@ -80,7 +80,7 @@ Copy `launch.R`, `Start Deliberation Lab.bat`, and `README.txt` from this
 
 ### 5. Check that no keys or private data were copied — must print NOTHING
 ```bat
-dir /s /b /a "C:\...\DeliberationLab\app" | findstr /i /l /c:".secrets" /c:"keys.txt" /c:"\secrets.R" /c:"\sessions\" /c:".rds"
+dir /s /b /a "C:\...\DeliberationLab\app" | findstr /i /l /c:".secrets" /c:"keys.txt" /c:"\secrets.R" /c:"\sessions\" /c:"\topics\" /c:".rds"
 ```
 If anything is listed, delete it and run the check again before going on.
 

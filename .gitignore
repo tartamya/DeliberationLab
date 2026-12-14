@@ -7,6 +7,9 @@ sessions/
 # Saved report bundles + index (generated output artifacts)
 reports/
 
+# Topic Finder's saved debate topics -- derived from the user's own documents
+topics/
+
 # R artifacts
 .Rproj.user/
 .Rhistory
@@ -32,3 +35,6 @@ config/roles.backup-*.json
 /Multi_AI_Debate_*.pdf
 /img-*.jpg
 /preview-*.jpg
+
+# Claim adjudication: scholarly-database lookup cache (step 3)
+cache/
