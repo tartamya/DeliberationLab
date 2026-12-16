@@ -943,19 +943,32 @@ build_method_adversarial_messages <- function(e, claims, mat, first, language = 
          if (full) paste0("\n    How it works: ", substr(i$mechanism, 1, 500),
                           if (nzchar(i$novel_element %||% "")) paste0("\n    New element: ", substr(i$novel_element, 1, 300)) else "") else "")
 
+#' With no problem typed but documents given, the judge first FRAMES the problem
+#' from the documents (returned as "problem"; its quotes are checked against them).
 build_inv_brief_messages <- function(profile, problem, doc_text = "", truncated = FALSE, language = "") {
   fields <- paste(vapply(profile$brief_fields, function(f) sprintf('    "%s": string  // %s%s', f$name, f$label,
                                                                     if (nzchar(f$hint)) paste0(" -- ", f$hint) else ""), ""), collapse = ",\n")
+  frame <- !nzchar(trimws(problem %||% "")) && nzchar(doc_text)
   sys <- paste0(
     "INVENTION BRIEF. You prepare the brief for an invention effort of this kind: ", profile$name,
     if (nzchar(profile$description)) paste0(" (", profile$description, ")"), ".\n",
+    if (frame) paste0(
+      "NO PROBLEM STATEMENT WAS GIVEN. First FRAME the problem from the documents: in 2 to 4 sentences, what needs ",
+      "solving, for whom, and why today's answers fall short -- the need, not a solution. Choose the problem the ",
+      "documents treat as most important (most emphasis, most consequence, or most often raised), and frame it as an ",
+      "opportunity for an invention of this kind. Give 'quotes': 1 to 3 short passages copied EXACTLY from the documents ",
+      "that show this problem. If the documents raise other distinct problems, list each in one sentence in ",
+      "'other_problems' (up to 4; an empty list if none). The brief fields and opportunities below must serve the ",
+      "problem you framed.\n") else "",
     "From the problem statement and any documents, fill each brief field with what they actually say or clearly imply. ",
     "Describe the NEED, not a solution: do not propose inventions here. Leave a field empty rather than invent facts.\n",
     "Then list the opportunities an inventor could attack: unmet NEEDs; TRADEOFFs (improving one property worsens another -- ",
     "give both); FAILED_ATTEMPTs (what was tried and why it failed); LIMITs (hard constraints). Up to 10, the most important first. ",
     "When an opportunity comes from a document, give 'quote': a short passage copied EXACTLY from it; otherwise leave quote empty.\n",
     .inv_lang_line(language), "\n",
-    "Reply with JSON only:\n{\n  \"fields\": {\n", fields, "\n  },\n",
+    "Reply with JSON only:\n{\n",
+    if (frame) '  "problem": { "statement": string, "quotes": [string], "other_problems": [string] },\n' else "",
+    "  \"fields\": {\n", fields, "\n  },\n",
     '  "opportunities": [ { "kind": "NEED|TRADEOFF|FAILED_ATTEMPT|LIMIT", "text": string, "improve": string, "worsens": string, "quote": string } ]\n}')
   usr <- paste0("PROBLEM STATEMENT:\n", if (nzchar(trimws(problem %||% ""))) problem else "(none given -- use the documents)",
                 if (nzchar(doc_text)) paste0("\n\nDOCUMENTS", if (truncated) " (excerpts from across a long text)" else "", ":\n", doc_text) else "")
@@ -964,10 +977,14 @@ build_inv_brief_messages <- function(profile, problem, doc_text = "", truncated 
 
 build_inv_generate_messages <- function(profile, brief_text, seat, n = 3, language = "") {
   meth <- paste(vapply(seat$methods, function(m) paste0("- ", m, " (", INV_METHODS[[m]]$label, "): ", INV_METHODS[[m]]$how), ""), collapse = "\n")
+  # TRIZ: the 40 principles only for a seat that uses them (each method's extra
+  # reply fields are added below, from INV_METHOD_FIELDS).
+  if ("TRIZ_PRINCIPLES" %in% seat$methods) meth <- paste0(meth, "\nTHE 40 TRIZ INVENTIVE PRINCIPLES:\n",
+                           paste(sprintf("%d. %s", seq_along(INV_TRIZ_PRINCIPLES), INV_TRIZ_PRINCIPLES), collapse = "\n"))
   ex <- profile$idea_extra
   sys <- paste0(
     "GENERATE IDEAS. You are the ", seat$label, " on an invention team. ", seat$persona, "\n",
-    "Produce ", n, " DIFFERENT inventions that answer the brief. Use these methods (at least one idea per method):\n", meth, "\n",
+    "Produce ", n, " DIFFERENT inventions that answer the brief. Use these methods (", if (n >= length(seat$methods)) "at least one idea per method" else "you have fewer ideas than methods: use the most promising ones", "):\n", meth, "\n",
     "Rules: each idea must say concretely HOW it works (mechanism), not just what it achieves. Prefer ideas that are not ",
     "the obvious first answer an expert would give; an idea that already exists as a standard product or textbook method is ",
     "worth nothing. Make the ideas different from one another in principle, not variations of one. Say which needs or ",
@@ -975,7 +992,10 @@ build_inv_generate_messages <- function(profile, brief_text, seat, n = 3, langua
     "or proven; others will check.\n", .inv_lang_line(language), "\n",
     'Reply with JSON only: { "ideas": [ { "title": string (short), "summary": string (one or two sentences), ',
     '"mechanism": string (how it works), "', ex$name, '": string (', ex$label, if (nzchar(ex$hint)) paste0(": ", ex$hint), '), ',
-    '"novel_element": string, "addresses": [ids], "method": "', paste(seat$methods, collapse = "|"), '" } ] }')
+    '"novel_element": string, "addresses": [ids], "method": "', paste(seat$methods, collapse = "|"), '"',
+    # what this seat's methods ask each idea to record (TRIZ principles, SIT template, ...)
+    paste0(vapply(intersect(seat$methods, names(INV_METHOD_FIELDS)), function(m) paste0(", ", INV_METHOD_FIELDS[[m]]), ""), collapse = ""),
+    ' } ] }')
   list(list(role = "system", content = sys), list(role = "user", content = brief_text))
 }
 
@@ -1122,14 +1142,16 @@ build_inv_profile_messages <- function(description, language = "") {
     "- brief_fields: 4-6 fields (name in snake_case, label, hint) describing the need, setting, constraints, how success is ",
     "measured, and what exists today -- adapted to this kind.\n",
     "- idea_extra: the one kind-specific detail every idea must give (name, label, hint).\n",
-    "- method_weights: 0-1 for each of TRADEOFF, ANALOGY, MORPHOLOGICAL, RELAXATION, COMBINATION, SUBTRACTION -- how well ",
-    "each idea-generation method suits this kind.\n",
-    "- seats: 4-6 of ANALOGIST, COMBINER, BREAKER, ENGINEER, USER, ECONOMIST, each optionally with a label suited to the kind.\n",
+    "- method_weights: 0-1 for each of ", paste(names(INV_METHODS), collapse = ", "), " -- how well ",
+    "each idea-generation method suits this kind (0 = never use it).\n",
+    "- seats: 4-6 of ANALOGIST, COMBINER, BREAKER, ENGINEER, USER, ECONOMIST, each optionally with a label suited to the kind, ",
+    "and optionally 'methods': the two or three methods that seat should use for this kind (else its usual ones; STRONG_INFERENCE suits ",
+    "research questions).\n",
     "- prior_art_note: where prior art for this kind mostly lives, and what a search of scientific literature would miss.\n",
     "- feasibility_dimensions: 5-7 UPPER_SNAKE_CASE lenses for judging whether such an invention would work.\n",
     .inv_lang_line(language), "\n",
     'Reply with JSON only: { "profile": { "name": string, "description": string, "brief_fields": [ { "name", "label", "hint" } ], ',
-    '"idea_extra": { "name", "label", "hint" }, "method_weights": { ... }, "seats": [ { "seat", "label" } ], ',
+    '"idea_extra": { "name", "label", "hint" }, "method_weights": { ... }, "seats": [ { "seat", "label", "methods" } ], ',
     '"prior_art_note": string, "feasibility_dimensions": [string], "claim_types": ["PROBLEM","MECHANISM","NOVELTY","FEASIBILITY","BENEFIT"], ',
     '"report_template": "concept_note" } }')
   list(list(role = "system", content = sys), list(role = "user", content = description))

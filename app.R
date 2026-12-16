@@ -32,6 +32,15 @@ library(digest)
 
 options(shiny.maxRequestSize = 30 * 1024^2)
 options(shiny.launch.browser = TRUE)
+
+# Notifications stay up longer than Shiny's 5 s, which was too short to read
+# the larger messages (www/custom.css): 7 s, and 10 s for warnings and errors.
+# A call that sets its own duration -- including NULL, "until closed" -- keeps it.
+showNotification <- function(ui, ..., duration, type = c("default", "message", "warning", "error")) {
+  type <- match.arg(type)
+  if (missing(duration)) duration <- if (type %in% c("warning", "error")) 10 else 7
+  shiny::showNotification(ui, ..., duration = duration, type = type)
+}
 # ---- Source modules (order matters: config -> utils -> engines) -------------
 APP_DIR    <- tryCatch(dirname(normalizePath(sys.frame(1)$ofile)), error = function(e) getwd())
 if (!dir.exists(file.path(APP_DIR, "R"))) APP_DIR <- getwd()
@@ -366,7 +375,8 @@ ui <- page_navbar(
             actionButton("inv_custom_draft", "Draft a profile", class = "btn-sm"),
             uiOutput("inv_custom_view")),
           textAreaInput("inv_problem", "The problem", rows = 4, width = "100%",
-                        placeholder = "What needs solving, for whom, and why today's answers fall short"),
+                        placeholder = paste("What needs solving, for whom, and why today's answers fall short.",
+                                            "Or leave it empty and attach documents: Draft the brief then frames the problem from them.")),
           fileInput("inv_docs", "Documents (optional): papers, complaints, field notes", multiple = TRUE,
                     accept = c(".pdf", ".docx", ".txt", ".md")),
           uiOutput("inv_docs_info"),
@@ -374,6 +384,7 @@ ui <- page_navbar(
             selectInput("inv_provider", "Judge (brief, merging, prior art)", choices = NULL),
             selectInput("inv_model", "Judge model", choices = NULL)),
           actionButton("inv_brief_btn", "Draft the brief", class = "btn-primary"),
+          uiOutput("inv_brief_status"),
           helpText("Or fill in the brief yourself and go straight to step 3.")
         )
       ),
@@ -395,6 +406,9 @@ ui <- page_navbar(
         checkboxInput("inv_online", "Search the literature for prior art (sends search terms to Crossref, Semantic Scholar and, with a key, OpenAlex)",
                       value = TRUE, width = "100%"),
         uiOutput("inv_seats_view"),
+        div(style = "margin:4px 0 8px 0;",
+            actionButton("inv_shuffle", "Shuffle providers", icon = icon("shuffle"), class = "btn-sm btn-outline-secondary",
+                         title = "Deal the ticked providers to different seats; each provider keeps its number of seats")),
         div(actionButton("inv_run", "Generate and check ideas", class = "btn-primary"), uiOutput("inv_estimate", inline = TRUE)),
         uiOutput("inv_job_status"),
         helpText("Your problem and the ideas go to the AI providers chosen here, and search terms go to the literature services. ",
@@ -425,7 +439,8 @@ ui <- page_navbar(
             selectInput("inv_comb_seat", "Combined by", choices = c("Automatic (a seat that wrote none of them)" = ""), width = "100%"),
             textInput("inv_comb_note", "Direction (optional)", width = "100%",
                       placeholder = "e.g. use the sensor of the first with the pricing of the second")),
-          actionButton("inv_combine", "Combine selected ideas", class = "btn-sm btn-primary")),
+          actionButton("inv_combine", "Combine selected ideas", class = "btn-sm btn-primary"),
+          uiOutput("inv_comb_status")),
         uiOutput("inv_detail")
       )
     )
@@ -836,7 +851,12 @@ ui <- page_navbar(
         uiOutput("debate_quality_card"),
         uiOutput("consensus_view")
       ),
-      nav_panel("Claims",
+      # The page sits in a fillable card (navset_card_underline). Left as fill
+      # items, its parts -- the claims table above all -- were squeezed to the
+      # height they had before adjudication, and once the claims arrived the table
+      # overflowed onto the methodology audit below. A plain div takes its natural
+      # height, and the card scrolls.
+      nav_panel("Claims", div(class = "claims-page",
         p(class = "text-muted small",
           "Adjudicates the current debate claim by claim: extracts what was asserted, challenged, answered and cited ",
           "(one AI call per round), then an independent judge -- a provider that was NOT on the panel -- grades each ",
@@ -878,7 +898,7 @@ ui <- page_navbar(
         uiOutput("mth_attach_ui"),
         div(actionButton("mth_run", "Audit key evidence", class = "btn-primary"), uiOutput("mth_estimate", inline = TRUE)),
         uiOutput("mth_view")
-      )
+      ))
     )
   ),
 
@@ -1019,10 +1039,22 @@ server <- function(input, output, session) {
     if (!job_running(kind)) return(NULL)
     label <- jobs$list[[kind]]$label %||% label
     st <- jobs$progress[[kind]] %||% list(progress = "", elapsed = 0)
-    div(class = "small", style = "background:#EEF4FA;border-left:3px solid #2C5F8A;padding:6px 10px;margin:6px 0;",
-        tags$b(label, ": "), if (nzchar(st$progress %||% "")) st$progress else "starting...",
-        span(class = "text-muted", sprintf(" (%d s; the app stays usable)", as.integer(st$elapsed %||% 0))),
-        actionButton(paste0("cancel_job_", kind), "Cancel", class = "btn-sm btn-outline-secondary", style = "margin-left:8px;"))
+    msg <- st$progress %||% ""
+    div(class = "job-status",
+        tags$b(label, ": "), if (nzchar(msg)) msg else "starting...",
+        span(class = "job-status-elapsed", sprintf(" (%d s; the app stays usable)", as.integer(st$elapsed %||% 0))),
+        actionButton(paste0("cancel_job_", kind), "Cancel", class = "btn-sm btn-outline-secondary", style = "margin-left:8px;"),
+        job_progress_bar(msg))
+  }
+  # The bar under a job's status line: the fraction when the step says "k of n"
+  # ("seat 2 of 6", "idea 7 of 18"), else a moving striped bar for a single step
+  # (drafting a brief) -- so the user can see the job is alive either way.
+  job_progress_bar <- function(msg) {
+    m <- regmatches(msg, regexec("([0-9]+) of ([0-9]+)", msg))[[1]]
+    frac <- if (length(m) == 3 && as.numeric(m[3]) > 0) min(1, as.numeric(m[2]) / as.numeric(m[3])) else NA
+    div(class = "progress job-progress", role = "progressbar",
+        div(class = if (is.na(frac)) "progress-bar progress-bar-striped progress-bar-animated" else "progress-bar",
+            style = sprintf("width:%d%%;", if (is.na(frac)) 100L else max(3L, as.integer(round(100 * frac))))))
   }
   observeEvent(input$cancel_job_tf,  { job_cancel("tf");  showNotification("Topic Finder stopped.", type = "message") })
   observeEvent(input$cancel_job_cae, {
@@ -3728,7 +3760,16 @@ server <- function(input, output, session) {
     showNotification("Claims judged -- see Consensus > Claims.", type = "message")
   }
   # ---- Invention (R/invention_engine.R) ------------------------------------------
-  output$inv_job_status <- renderUI(job_status_ui("inv", "Invention"))
+  # One invention job at a time; its status line shows beside the button that
+  # started it -- the brief (and custom-kind) drafting in card 1, runs in card 3,
+  # manual combinations in card 4 -- not always in card 3, out of sight.
+  inv_status_place <- function() {
+    lab <- jobs$list[["inv"]]$label %||% ""
+    if (lab %in% c("Brief drafting", "Profile drafting")) "brief" else if (identical(lab, "Manual combination")) "comb" else "run"
+  }
+  output$inv_job_status   <- renderUI(if (identical(inv_status_place(), "run"))   job_status_ui("inv", "Invention"))
+  output$inv_brief_status <- renderUI(if (identical(inv_status_place(), "brief")) job_status_ui("inv", "Invention"))
+  output$inv_comb_status  <- renderUI(if (identical(inv_status_place(), "comb"))  job_status_ui("inv", "Invention"))
   observeEvent(input$cancel_job_inv, {
     lab <- isolate(jobs$list[["inv"]])$label %||% "Invention run"
     job_cancel("inv"); showNotification(paste(lab, "stopped."), type = "message") })
@@ -3853,12 +3894,29 @@ server <- function(input, output, session) {
     j <- inv_judge(); if (is.null(j)) { showNotification("Choose a judge provider.", type = "warning"); return() }
     inv <- inv_ensure(); jb <- inv_judge_bg(j)
     token <- rv$inv_token; n_usage <- length(inv$usage); n_notes <- length(inv$notes)
-    job_start("inv", "inv_job_brief", list(inv = inv, cfg = cfg, judge = jb$judge, problem = input$inv_problem %||% "",
+    problem_typed <- input$inv_problem %||% ""
+    prev_framed <- inv$brief$framed
+    job_start("inv", "inv_job_brief", list(inv = inv, cfg = cfg, judge = jb$judge, problem = problem_typed,
                                            docs = rv$inv_docs, language = input$language %||% ""),
               jb$secrets, label = "Brief drafting", on_done = function(js) {
       res <- inv_job_result(js, token, n_usage, n_notes, "Brief drafting"); if (is.null(res)) return(invisible())
+      # Redrafted with the framed statement still in the box: it is still the
+      # framed problem (edits to it are detected later by comparing the text).
+      if (!is.null(res$brief) && is.null(res$brief$framed) && !is.null(prev_framed) &&
+          identical(trimws(problem_typed), trimws(prev_framed$statement))) res$brief$framed <- prev_framed
       rv$inv <- res; rv$inv_brief_rev <- rv$inv_brief_rev + 1
       if (is.null(res$brief)) showNotification("The brief could not be drafted (see the log); fill it in by hand.", type = "error")
+      # A problem framed from the documents goes into the problem box -- unless the
+      # user typed one meanwhile -- where they read it and may edit it.
+      fr <- res$brief$framed
+      if (!is.null(fr) && !nzchar(trimws(isolate(input$inv_problem) %||% ""))) {
+        updateTextAreaInput(session, "inv_problem", value = fr$statement)
+        showNotification(paste0("The problem was framed from your documents and put in 'The problem' (card 1). Read it and edit it if needed",
+                                if (length(fr$other_problems)) sprintf("; the documents raise %d other problem%s, listed in card 2.",
+                                                                        length(fr$other_problems), if (length(fr$other_problems) > 1) "s" else "") else ".")
+                         , type = "message", duration = 12)
+      } else if (!is.null(res$brief) && is.null(fr) && !nzchar(trimws(problem_typed)))
+        showNotification("No problem statement could be framed from the documents; write the problem yourself.", type = "warning")
     })
   })
   # The brief editor is redrawn only when the brief itself is replaced, so
@@ -3871,6 +3929,18 @@ server <- function(input, output, session) {
     opps <- Filter(function(o) !identical(o$source, "user"), b$opportunities %||% list())
     tagList(
       if (!is.null(b$drafted_by)) p(class = "small text-muted", "Drafted by ", b$drafted_by, ". Edit anything: the seats see exactly this."),
+      if (!is.null(b$framed)) { fr <- b$framed
+        div(class = "small", style = "background:#EEF4FA;border-left:4px solid #2C5F8A;border-radius:4px;padding:8px 10px;margin-bottom:10px;",
+          tags$b("Problem framed from your documents"), " -- it is in 'The problem' in card 1; edit it there.",
+          if (length(fr$quotes)) tags$ul(style = "margin:4px 0;", lapply(fr$quotes, function(q) tags$li(tags$em(paste0("\"", q$text, "\"")),
+            span(class = if (isTRUE(q$found)) "text-muted" else "text-danger",
+                 if (isTRUE(q$found)) " [found in the documents]" else " [NOT found in the documents]")))),
+          if (length(fr$other_problems)) div(style = "margin-top:4px;", tags$b("The documents also raise:"),
+            tags$ul(style = "margin:4px 0;", lapply(seq_along(fr$other_problems), function(k) tags$li(fr$other_problems[k], " ",
+              tags$a(href = "#", onclick = sprintf("Shiny.setInputValue('inv_use_alt', %d, {priority: 'event'}); return false;", k),
+                     "use this instead")))),
+            span(class = "text-muted", "Choosing one puts it in 'The problem'; then click Draft the brief again so the brief fits it.")))
+      },
       lapply(p$brief_fields, function(f) textAreaInput(paste0("inv_bf_", f$name), f$label, value = b$fields[[f$name]] %||% "",
                                                        rows = 2, width = "100%", placeholder = f$hint)),
       if (length(opps)) checkboxGroupInput("inv_opps", "Needs, trade-offs and limits to attack (untick to drop)", width = "100%",
@@ -3880,6 +3950,13 @@ server <- function(input, output, session) {
         choiceValues = vapply(opps, `[[`, "", "id"), selected = vapply(Filter(function(o) isTRUE(o$include), opps), `[[`, "", "id")),
       textAreaInput("inv_opps_extra", "Add needs or trade-offs (one per line; a trade-off as 'improve this / without worsening that')",
                     value = b$extra %||% "", rows = 2, width = "100%"))
+  })
+  # Another problem the documents raise, chosen in place of the framed one.
+  observeEvent(input$inv_use_alt, {
+    alt <- rv$inv$brief$framed$other_problems %||% character(0); k <- as.integer(input$inv_use_alt)
+    if (is.na(k) || k < 1 || k > length(alt)) return()
+    updateTextAreaInput(session, "inv_problem", value = alt[k])
+    showNotification("Problem replaced in card 1. Click Draft the brief again so the brief fits it.", type = "message", duration = 10)
   })
   # The brief as edited on screen, written into the record.
   inv_brief_inputs <- function(inv) {
@@ -3895,8 +3972,20 @@ server <- function(input, output, session) {
   inv_seats_now <- function() {
     p <- inv_cur_profile(); provs <- intersect(input$inv_providers %||% character(0), inv_keyed())
     if (is.null(p) || !length(provs)) return(list())
-    inv_seat_plan(p, provs)
+    inv_seat_plan(p, provs, perm = rv$inv_perm)
   }
+  # Shuffle: the ticked providers dealt to different seats, each keeping its
+  # number of seats (inv_shuffle_perm). It applies to the next run; the run
+  # record keeps the seats as run. Reset with the link, or by changing the kind.
+  observeEvent(input$inv_shuffle, {
+    p <- inv_cur_profile(); provs <- intersect(input$inv_providers %||% character(0), inv_keyed())
+    if (is.null(p)) { showNotification("Choose a kind of invention first.", type = "warning"); return() }
+    perm <- inv_shuffle_perm(length(p$seats), provs, rv$inv_perm)
+    if (is.null(perm)) { showNotification("Tick at least two providers for the seats to shuffle them.", type = "warning"); return() }
+    rv$inv_perm <- perm
+  })
+  observeEvent(input$inv_shuffle_reset, rv$inv_perm <- NULL)
+  observeEvent(input$inv_type, rv$inv_perm <- NULL, ignoreInit = TRUE)
   output$inv_seats_view <- renderUI({
     sp <- inv_seats_now(); if (!length(sp)) return(helpText("Choose at least one provider for the seats."))
     # Round 2 runs each seat on another seat's provider (inv_swap_providers), so it is
@@ -3905,7 +3994,8 @@ server <- function(input, output, session) {
     div(class = "small text-muted", "Seats: ", paste(vapply(seq_along(sp), function(k) { s <- sp[[k]]
         sprintf("%s on %s%s (%s)", s$label, s$provider,
                 if (!identical(r2[[k]]$provider, s$provider)) paste0(", round 2 on ", r2[[k]]$provider) else "",
-                paste(tolower(vapply(s$methods, function(m) INV_METHODS[[m]]$label, "")), collapse = ", ")) }, ""), collapse = "; "), ".")
+                paste(inv_method_text(vapply(s$methods, function(m) INV_METHODS[[m]]$label, "")), collapse = ", ")) }, ""), collapse = "; "), ".",
+        if (!is.null(rv$inv_perm) && length(unique(vapply(sp, `[[`, "", "provider"))) > 1) span(" Providers shuffled; ", actionLink("inv_shuffle_reset", "back to the default order"), "."))
   })
   output$inv_estimate <- renderUI({
     sp <- inv_seats_now(); j <- input$inv_provider %||% ""
@@ -3922,7 +4012,7 @@ server <- function(input, output, session) {
       showModal(modalDialog(title = "Replace the ideas?",
         sprintf("A new run replaces all the ideas of this run, including your %d manual combination%s. Download the report first if you want to keep %s.",
                 nm, if (nm > 1) "s" else "", if (nm > 1) "them" else "it"),
-        footer = tagList(modalButton("Cancel"), actionButton("inv_run_confirm", "Run anyway", class = "btn-danger"))))
+        footer = tagList(modalButton(label = "Cancel"), actionButton("inv_run_confirm", "Run anyway", class = "btn-danger"))))
       return()
     }
     inv_start_run()
@@ -3975,7 +4065,7 @@ server <- function(input, output, session) {
   output$inv_table <- renderDT({
     d <- inv_df(); req(d)
     show <- data.frame(Id = d$id, Rank = ifelse(d$manual, "manual", as.character(d$rank)), Shortlist = ifelse(d$shortlisted, "yes", ""), Idea = d$title, Seats = d$seats,
-                       Method = tolower(gsub("_", " ", d$method)), `Prior art` = tolower(gsub("_", " ", d$prior_art)),
+                       Method = inv_method_text(d$method), `Prior art` = tolower(gsub("_", " ", d$prior_art)),
                        `Judge knows it` = tolower(gsub("_", " ", sub("NOT_KNOWN_TO_JUDGE", "", d$known))),
                        Votes = ifelse(d$manual, "", format(d$votes)), `Merged into` = d$merged_into, check.names = FALSE)
     datatable(show, selection = "multiple", rownames = FALSE, options = list(pageLength = 15, dom = "tip"))
@@ -3992,10 +4082,11 @@ server <- function(input, output, session) {
       p(tags$b("How it works: "), i$mechanism),
       if (nzchar(i$extra)) p(tags$b(pr$idea_extra$label, ": "), i$extra),
       if (nzchar(i$novel_element)) p(tags$b("Claimed new element: "), i$novel_element),
+      { mn <- inv_method_notes(i); lapply(names(mn), function(k) p(tags$b(k, ": "), mn[[k]])) },
       if (length(i$addresses)) p(tags$b("Addresses: "), paste(i$addresses, collapse = ", ")),
       p(class = "text-muted", sprintf("From %s; %s%s%s. %s / %s.", paste(inv_seat_labels(pr, i$seats), collapse = ", "),
         if (isTRUE(i$manual)) paste0("manual combination of the ideas you chose", if (nzchar(i$direction %||% "")) paste0(" (direction: \"", i$direction, "\")") else "")
-        else sprintf("%s; round %d", tolower(gsub("_", " ", i$method)), i$round), if (length(i$parents)) paste0("; builds on ", paste(i$parents, collapse = ", "),
+        else sprintf("%s; round %d", inv_method_text(i$method), i$round), if (length(i$parents)) paste0("; builds on ", paste(i$parents, collapse = ", "),
                                                                                     if (isTRUE(i$assigned_pair)) " (its assigned pair)" else "") else "",
         if (length(i$merged_from)) paste0("; merged with ", paste(i$merged_from, collapse = ", ")) else "", i$provider, i$model)),
       if (!is.null(i$merged_into)) p(class = "text-muted", "Merged into ", i$merged_into, "."),

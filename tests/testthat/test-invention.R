@@ -14,7 +14,10 @@ idea_reply <- function(tag, n = 3, parents = NULL) list(ideas = lapply(seq_len(n
   if (!is.null(parents)) list(parents = parents, method = "CROSS_POLLINATION"))))
 
 script_inv <- function(env = parent.frame(), fail = character(0), merge_groups = list(), compare = NULL, votes = NULL,
-                       follow_pairs = FALSE, same_as = "") {
+                       follow_pairs = FALSE, same_as = "",
+                       framed = list(statement = "Rural clinics lose vaccines when the power fails for days; kerosene fridges are unreliable.",
+                                     quotes = list("Clinics lose power for days at a time", "a quote the documents never contain"),
+                                     other_problems = list("Staff are not trained to read fridge thermometers", ""))) {
   calls <- new.env(); calls$n <- list(); calls$msgs <- list()
   orig <- get("llm_json", envir = globalenv())
   fake <- function(cfg, provider_id, messages, api_key, ...) {
@@ -25,13 +28,14 @@ script_inv <- function(env = parent.frame(), fail = character(0), merge_groups =
     if (task %in% fail) return(list(ok = FALSE, error = "down", provider = provider_id))
     usr <- messages[[2]]$content
     switch(task,
-      "INVENTION BRIEF" = ok(list(fields = list("function" = "Keep vaccines at 2-8 C", environment = "rural clinics",
+      "INVENTION BRIEF" = ok(c(if (grepl("NO PROBLEM STATEMENT WAS GIVEN", sys)) list(problem = framed),
+                               list(fields = list("function" = "Keep vaccines at 2-8 C", environment = "rural clinics",
                                                 constraints = "no grid power", success = "30 days", current = "kerosene fridges"),
         opportunities = list(list(kind = "TRADEOFF", text = "Insulation vs access", improve = "insulation", worsens = "access",
                                   quote = "Clinics lose power for days at a time"),
                              list(kind = "NEED", text = "Cheap cold storage", quote = "a sentence that is not in the document at all"),
                              list(kind = "WHATEVER", text = "Unknown kind becomes a need"),
-                             list(kind = "LIMIT", text = "")))),
+                             list(kind = "LIMIT", text = ""))))),
       "GENERATE IDEAS" = ok(idea_reply(sub("^GENERATE IDEAS. You are the ([^ ]+).*$", "\\1", sys))),
       "CROSS-POLLINATE" = {
         pr <- regmatches(usr, regexpr("YOUR ASSIGNED PAIR: \\[IDEA-[0-9]{6}\\] and \\[IDEA-[0-9]{6}\\]", usr))
@@ -104,11 +108,14 @@ test_that("all shipped kinds of invention load and validate cleanly", {
 
 test_that("a broken profile is repaired, not fatal", {
   v <- inv_validate_profile(list(name = "", brief_fields = list(list(name = "Dish!", label = "Dish")),
-                                 method_weights = list(ANALOGY = 0, TRADEOFF = 0, MORPHOLOGICAL = 0, RELAXATION = 0, COMBINATION = 0, SUBTRACTION = 0),
+                                 method_weights = stats::setNames(as.list(rep(0, length(INV_METHODS))), names(INV_METHODS)),   # every method off
                                  seats = list(list(seat = "NOBODY"))))
   expect_false(v$ok)
   expect_equal(v$profile$brief_fields[[1]]$name, "dish_")
   expect_true(all(unlist(v$profile$method_weights) == 0.5))
+  # a profile written before the TRIZ methods existed keeps its weights; the new ones get the default
+  old <- inv_validate_profile(list(name = "Old", method_weights = list(ANALOGY = 0, TRADEOFF = 1)))$profile$method_weights
+  expect_equal(c(old$ANALOGY, old$TRADEOFF, old$TRIZ_PRINCIPLES, old$IFR), c(0, 1, 0.5, 0.5))
   expect_length(v$profile$seats, length(INV_SEATS))
   expect_equal(v$profile$idea_extra$name, "details")
 })
@@ -723,4 +730,274 @@ test_that("the Invention tab: combine selected ideas, unranked; a new run asks b
     session$setInputs(inv_run_confirm = 1)                                        # confirmed: a fresh run
     expect_length(inv_manual(rv$inv), 0)
   })
+})
+
+# ---- shuffling the seats' providers (2026-12-16) -----------------------------------------------------------
+test_that("a shuffle deals the same providers to different seats; personas, methods and counts stay", {
+  p <- iprof(); n <- length(p$seats); provs <- c("grok", "mistral", "deepseek")
+  base <- inv_seat_plan(p, provs)
+  set.seed(7)
+  for (k in 1:20) {
+    perm <- inv_shuffle_perm(n, provs)
+    sh <- inv_seat_plan(p, provs, perm = perm)
+    expect_false(identical(vapply(sh, `[[`, "", "provider"), vapply(base, `[[`, "", "provider")))
+    expect_equal(table(vapply(sh, `[[`, "", "provider")), table(vapply(base, `[[`, "", "provider")))
+    expect_equal(lapply(sh, function(s) s[c("seat", "label", "persona", "methods")]),
+                 lapply(base, function(s) s[c("seat", "label", "persona", "methods")]))
+    again <- inv_shuffle_perm(n, provs, current = perm)                              # a second shuffle changes it again
+    expect_false(identical(vapply(inv_seat_plan(p, provs, perm = again), `[[`, "", "provider"), vapply(sh, `[[`, "", "provider")))
+  }
+  expect_null(inv_shuffle_perm(n, "deepseek"))                                         # nothing to shuffle
+  expect_null(inv_shuffle_perm(1, provs))
+  # a shuffle that no longer fits (another kind, another seat count) is ignored
+  expect_equal(inv_seat_plan(p, provs, perm = c(2L, 1L)), base)
+  expect_equal(inv_seat_plan(p, provs, perm = rep(1L, n)), base)
+  # with two seats on two providers the only other deal is the swap
+  expect_equal(inv_shuffle_perm(2, c("a", "b")), c(2L, 1L))
+  # round 2 still moves every seat to another model
+  sh <- inv_seat_plan(p, provs, perm = inv_shuffle_perm(n, provs))
+  r2 <- inv_swap_providers(sh)
+  expect_true(all(vapply(seq_along(sh), function(k) sh[[k]]$provider != r2[[k]]$provider, logical(1))))
+})
+
+test_that("the Invention tab: Shuffle providers changes the next run's seats; reset and a new kind undo it (testServer)", {
+  e <- load_app_env()
+  shiny::testServer(e$server, {
+    keyed <- inv_keyed()
+    skip_if(length(keyed) < 2, "needs two keyed providers in this environment")
+    two <- head(keyed, 2)
+    session$setInputs(inv_type = DEV, inv_providers = two, inv_n2 = 2)
+    base <- vapply(inv_seats_now(), `[[`, "", "provider")
+    session$setInputs(inv_providers = two[1], inv_shuffle = 1)                      # one provider: nothing to shuffle
+    expect_null(rv$inv_perm)
+    session$setInputs(inv_providers = two, inv_shuffle = 2)
+    sh <- vapply(inv_seats_now(), `[[`, "", "provider")
+    expect_false(identical(sh, base)); expect_equal(sort(sh), sort(base))
+    expect_match(paste(as.character(output$inv_seats_view$html)), "Providers shuffled")
+    session$setInputs(inv_shuffle_reset = 1)
+    expect_equal(vapply(inv_seats_now(), `[[`, "", "provider"), base)
+    session$setInputs(inv_shuffle = 3); expect_false(is.null(rv$inv_perm))
+    other <- setdiff(inv_type_names(cfg), DEV)[1]
+    session$setInputs(inv_type = other); expect_null(rv$inv_perm)
+  })
+})
+
+# ---- framing the problem from the documents (2026-12-16) ---------------------------------------------------
+DOCS <- list(list(name = "notes.txt", text = "Field notes. Clinics lose power for days at a time, so vaccines spoil."))
+
+test_that("with no problem typed, the brief frames one from the documents, with quotes checked and other problems kept", {
+  calls <- script_inv()
+  inv <- inv_draft_brief(inv_new(DEV, iprof()), CFG, JUDGE, "", docs = DOCS)
+  sys <- calls$msgs[[1]]$messages[[1]]$content
+  expect_match(sys, "NO PROBLEM STATEMENT WAS GIVEN. First FRAME the problem", fixed = TRUE)
+  expect_match(sys, '"problem": { "statement"', fixed = TRUE)
+  b <- inv$brief
+  expect_equal(b$problem, "Rural clinics lose vaccines when the power fails for days; kerosene fridges are unreliable.")
+  expect_equal(b$framed$statement, b$problem)
+  expect_equal(vapply(b$framed$quotes, function(q) q$found, logical(1)), c(TRUE, FALSE))       # checked against the documents
+  expect_equal(b$framed$other_problems, "Staff are not trained to read fridge thermometers")   # blanks dropped
+  expect_equal(b$fields[["function"]], "Keep vaccines at 2-8 C")                              # the brief is still drafted
+  expect_match(inv_brief_text(inv), "PROBLEM: Rural clinics lose vaccines", fixed = TRUE)     # and the seats see the framed problem
+  md <- inv_report_md(inv)
+  expect_match(md, "*(framed from the documents)*", fixed = TRUE)
+  expect_match(md, "\"a quote the documents never contain\" (quote NOT found in the documents)", fixed = TRUE)
+  # the user edits the framed problem: the report says so
+  inv$brief$problem <- "Rural clinics lose vaccines in long power cuts."
+  expect_match(inv_report_md(inv), "framed from the documents, then edited by the user", fixed = TRUE)
+})
+
+test_that("a typed problem is never reframed; without documents nothing is framed; a reply without one is noted", {
+  calls <- script_inv()
+  typed <- inv_draft_brief(inv_new(DEV, iprof()), CFG, JUDGE, "Vaccines spoil in rural clinics", docs = DOCS)
+  expect_false(grepl("NO PROBLEM STATEMENT", calls$msgs[[1]]$messages[[1]]$content))
+  expect_null(typed$brief$framed); expect_equal(typed$brief$problem, "Vaccines spoil in rural clinics")
+  expect_false(grepl("framed from the documents", inv_report_md(typed)))
+  calls2 <- script_inv(framed = list(statement = ""))
+  none <- inv_draft_brief(inv_new(DEV, iprof()), CFG, JUDGE, "", docs = DOCS)
+  expect_null(none$brief$framed); expect_match(tail(none$notes, 1), "No problem statement could be framed")
+  calls3 <- script_inv(framed = "Vaccines spoil when clinics lose power.")             # a bare string is accepted too
+  s <- inv_draft_brief(inv_new(DEV, iprof()), CFG, JUDGE, "", docs = DOCS)
+  expect_equal(s$brief$problem, "Vaccines spoil when clinics lose power."); expect_length(s$brief$framed$quotes, 0)
+})
+
+test_that("the Invention tab: Draft the brief with only documents fills the problem box; another problem can be chosen (testServer)", {
+  e <- load_app_env()
+  orig <- get("llm_json", envir = e)
+  calls <- script_inv()
+  assign("llm_json", get("llm_json", envir = globalenv()), envir = e)
+  withr::defer(assign("llm_json", orig, envir = e))
+  shiny::testServer(e$server, {
+    session$setInputs(inv_type = DEV, inv_provider = "deepseek", inv_model = "", inv_providers = c("deepseek"),
+                      inv_problem = "", language = "")
+    rv$inv_docs <- DOCS
+    session$setInputs(inv_brief_btn = 1)
+    expect_false(is.null(rv$inv$brief$framed))
+    expect_equal(rv$inv$brief$problem, "Rural clinics lose vaccines when the power fails for days; kerosene fridges are unreliable.")
+    ui <- paste(as.character(output$inv_brief_ui$html))
+    expect_match(ui, "Problem framed from your documents"); expect_match(ui, "NOT found in the documents")
+    expect_match(ui, "use this instead")
+    # the box is filled on the client (updateTextAreaInput); mirror it, then redraft: still the framed problem
+    session$setInputs(inv_problem = rv$inv$brief$problem, inv_brief_btn = 2)
+    expect_false(is.null(rv$inv$brief$framed))
+    session$setInputs(inv_use_alt = 1)                                                  # picks another problem (fills the box)
+    session$setInputs(inv_problem = "Staff are not trained to read fridge thermometers", inv_brief_btn = 3)
+    expect_null(rv$inv$brief$framed)                                                    # a different, chosen problem
+    expect_equal(rv$inv$brief$problem, "Staff are not trained to read fridge thermometers")
+  })
+})
+
+# ---- job progress beside the button that started it (2026-12-16) ----------------------------------------------
+test_that("a running invention job shows its status and a progress bar beside its own button (testServer)", {
+  e <- load_app_env()
+  assign("bg_status", function(job) list(state = "running", progress = job$msg, elapsed = 4), envir = e)   # no real process
+  shiny::testServer(e$server, {
+    html <- function(o) paste(as.character(o$html), collapse = "")
+    show <- function(label, msg) {                       # a job "running" in the background, as the poller would see it
+      l <- jobs$list; l$inv <- list(label = label, msg = msg); jobs$list <- l
+      p <- jobs$progress; p$inv <- list(progress = msg, elapsed = 4); jobs$progress <- p
+      session$flushReact()
+    }
+    show("Brief drafting", "Drafting the brief...")
+    expect_match(html(output$inv_brief_status), "Brief drafting")
+    expect_match(html(output$inv_brief_status), "progress-bar-striped progress-bar-animated")   # one step: a moving bar
+    expect_false(grepl("job-status", html(output$inv_job_status) %||% ""))
+    expect_false(grepl("job-status", html(output$inv_comb_status) %||% ""))
+    show("Invention run", "Prior art: searching for idea 7 of 20 (IDEA-000007)...")
+    expect_match(html(output$inv_job_status), "width:35%", fixed = TRUE)                   # 7 of 20 -> 35%
+    expect_false(grepl("job-status", html(output$inv_brief_status) %||% ""))
+    show("Manual combination", "Combining IDEA-000001 + IDEA-000004 (Engineer on grok)...")
+    expect_match(html(output$inv_comb_status), "Manual combination")
+    show("Profile drafting", "Drafting a profile for this kind of invention...")
+    expect_match(html(output$inv_brief_status), "Profile drafting")
+    l <- jobs$list; l$inv <- NULL; jobs$list <- l; session$flushReact()
+    expect_false(grepl("job-status", paste(html(output$inv_brief_status), html(output$inv_job_status), html(output$inv_comb_status))))
+  })
+})
+
+# ---- TRIZ: the 40 inventive principles and the Ideal Final Result (2026-12-16) -------------------------------
+test_that("the TRIZ methods exist, the Engineer and the Constraint-breaker carry them, and every shipped kind can use them", {
+  expect_length(INV_TRIZ_PRINCIPLES, 40)
+  expect_equal(inv_triz_label(13), "13 The other way round"); expect_equal(inv_triz_label(1), "1 Segmentation")
+  expect_true(all(c("TRIZ_PRINCIPLES", "IFR") %in% names(INV_METHODS)))
+  expect_equal(INV_SEATS$ENGINEER$methods, c("TRADEOFF", "TRIZ_PRINCIPLES"))
+  expect_equal(INV_SEATS$BREAKER$methods, c("RELAXATION", "IFR"))
+  for (k in c(DEV, "Process or method")) {
+    sp <- inv_seat_plan(iprof(k), "deepseek"); m <- unlist(lapply(sp, `[[`, "methods"))
+    expect_true(all(c("TRIZ_PRINCIPLES", "IFR") %in% m), info = k)
+  }
+  # the service and policy kinds seat no Engineer: the Ideal Final Result, but not the 40 principles
+  m <- unlist(lapply(inv_seat_plan(iprof("Social or policy intervention"), "deepseek"), `[[`, "methods"))
+  expect_true("IFR" %in% m); expect_false("TRIZ_PRINCIPLES" %in% m)
+  # a kind that switches TRIZ off: the Engineer is topped up with that kind's favoured methods instead
+  p <- iprof(); p$method_weights$TRIZ_PRINCIPLES <- 0
+  eng <- Filter(function(s) s$seat == "ENGINEER", inv_seat_plan(p, "deepseek"))[[1]]
+  expect_false("TRIZ_PRINCIPLES" %in% eng$methods); expect_length(eng$methods, 2)
+})
+
+test_that("round 1: the TRIZ seat sees the 40 principles and cites them; the IFR seat states its ideal; others see neither", {
+  sp <- inv_seat_plan(iprof(), "deepseek"); by <- function(code) Filter(function(s) s$seat == code, sp)[[1]]
+  eng <- build_inv_generate_messages(iprof(), "BRIEF", by("ENGINEER"))[[1]]$content
+  expect_match(eng, "THE 40 TRIZ INVENTIVE PRINCIPLES:", fixed = TRUE)
+  expect_match(eng, "13. The other way round", fixed = TRUE); expect_match(eng, "40. Composite materials", fixed = TRUE)
+  expect_match(eng, '"principles": [principle numbers', fixed = TRUE); expect_false(grepl("ideal_final_result", eng))
+  brk <- build_inv_generate_messages(iprof(), "BRIEF", by("BREAKER"))[[1]]$content
+  expect_match(brk, "Ideal Final Result", fixed = TRUE); expect_match(brk, '"ideal_final_result": string', fixed = TRUE)
+  expect_false(grepl("THE 40 TRIZ", brk))
+  ana <- build_inv_generate_messages(iprof(), "BRIEF", by("ANALOGIST"))[[1]]$content
+  expect_false(grepl("THE 40 TRIZ|ideal_final_result|\"principles\"", ana))
+})
+
+test_that("cited principles are kept only if valid; the ideal is recorded; both reach the detail, report and CSV", {
+  s <- list(seat = "ENGINEER", label = "Engineer", provider = "deepseek")
+  x <- list(title = "Self-cooling box", mechanism = "Evaporative walls", method = "TRIZ_PRINCIPLES",
+            principles = list(13, "35", "Principle 36 (phase transitions)", 0, 41, "x", 13),
+            ideal_final_result = "The vaccine keeps itself cold")
+  i <- .inv_idea(x, s, list(), 1L, c("TRADEOFF", "TRIZ_PRINCIPLES"), character(0))
+  expect_equal(i$principles, c(13L, 35L, 36L)); expect_equal(i$ideal, "The vaccine keeps itself cold")
+  expect_equal(i$method, "TRIZ_PRINCIPLES")
+  plain <- .inv_idea(list(title = "t", mechanism = "m"), s, list(), 1L, "TRADEOFF", character(0))
+  expect_length(plain$principles, 0); expect_equal(plain$ideal, "")
+  inv <- with_brief(); inv <- .inv_add_idea(inv, i); id <- names(inv$ideas)[1]
+  inv$ideas[[id]]$shortlisted <- TRUE; inv$ideas[[id]]$rank <- 1L
+  md <- inv_report_md(inv)
+  expect_match(md, "**TRIZ principles:** 13 The other way round; 35 Parameter changes; 36 Phase transitions", fixed = TRUE)
+  expect_match(md, "**Ideal final result:** The vaccine keeps itself cold", fixed = TRUE)
+  d <- inv_ideas_df(inv)
+  expect_equal(d$triz_principles, "13 The other way round; 35 Parameter changes; 36 Phase transitions")
+  expect_equal(d$ideal_final_result, "The vaccine keeps itself cold")
+})
+
+# ---- SIT, biomimicry, SCAMPER and strong inference (2026-12-16) ----------------------------------------------
+test_that("the new methods sit on the right seats, and each kind gets the ones that suit it", {
+  expect_true(all(c("SIT", "BIOMIMICRY", "SCAMPER", "STRONG_INFERENCE") %in% names(INV_METHODS)))
+  expect_equal(INV_SEATS$ANALOGIST$methods, c("ANALOGY", "COMBINATION", "BIOMIMICRY"))
+  expect_equal(INV_SEATS$USER$methods, c("SCAMPER", "TRADEOFF"))
+  expect_equal(INV_SEATS$ECONOMIST$methods, c("SUBTRACTION", "RELAXATION", "SIT"))
+  meth <- function(k) { sp <- inv_seat_plan(iprof(k), "deepseek"); stats::setNames(lapply(sp, `[[`, "methods"), vapply(sp, `[[`, "", "seat")) }
+  dev <- meth(DEV)
+  expect_true(all(c("SIT", "BIOMIMICRY", "SCAMPER") %in% unlist(dev))); expect_false("STRONG_INFERENCE" %in% unlist(dev))
+  # research hypotheses: the kind gives two of its seats strong inference
+  h <- meth("Research hypothesis or experiment")
+  expect_equal(h$ENGINEER, c("STRONG_INFERENCE", "TRADEOFF")); expect_equal(h$BREAKER, c("RELAXATION", "STRONG_INFERENCE"))
+  expect_equal(inv_seat_labels(iprof("Research hypothesis or experiment"), "ENGINEER"), "Experimentalist")
+  # services and policy: no biomimicry, so their Analogist keeps analogy and combination
+  pol <- meth("Social or policy intervention")
+  expect_false("BIOMIMICRY" %in% unlist(pol)); expect_equal(pol$ANALOGIST, c("ANALOGY", "COMBINATION")); expect_true("SCAMPER" %in% unlist(pol))
+  # combination and constraint relaxation keep two seats each, as before the new methods
+  n <- table(unlist(dev)); expect_equal(unname(n[["COMBINATION"]]), 2L); expect_equal(unname(n[["RELAXATION"]]), 2L)
+  # a seat with three methods and only two ideas is told to choose
+  eco <- Filter(function(s) s$seat == "ECONOMIST", inv_seat_plan(iprof(), "deepseek"))[[1]]
+  expect_match(build_inv_generate_messages(iprof(), "B", eco, n = 2)[[1]]$content, "fewer ideas than methods: use the most promising ones", fixed = TRUE)
+  expect_match(build_inv_generate_messages(iprof(), "B", eco, n = 3)[[1]]$content, "at least one idea per method", fixed = TRUE)
+})
+
+test_that("a kind's own seat methods are validated: unknown ones dropped, at most three, else the seat's defaults", {
+  v <- inv_validate_profile(list(name = "K", seats = list(
+    list(seat = "ENGINEER", methods = list("strong_inference", "NOPE", "SCAMPER", "SIT", "IFR")),   # a fourth is dropped
+    list(seat = "USER", methods = list("NOPE")), list(seat = "ANALOGIST"))))$profile
+  expect_equal(v$seats[[1]]$methods, c("STRONG_INFERENCE", "SCAMPER", "SIT"))
+  expect_null(v$seats[[2]]$methods); expect_null(v$seats[[3]]$methods)
+  sp <- inv_seat_plan(v, "deepseek")
+  expect_equal(sp[[1]]$methods, c("STRONG_INFERENCE", "SCAMPER", "SIT")); expect_equal(sp[[2]]$methods, INV_SEATS$USER$methods)
+})
+
+test_that("each seat's prompt asks for exactly what its methods record", {
+  sp <- inv_seat_plan(iprof(), "deepseek"); by <- function(code) Filter(function(s) s$seat == code, sp)[[1]]
+  msg <- function(code, prof = iprof()) build_inv_generate_messages(prof, "BRIEF", by(code))[[1]]$content
+  eco <- msg("ECONOMIST"); expect_match(eco, "CLOSED WORLD", fixed = TRUE)
+  expect_match(eco, '"template": "MULTIPLICATION|DIVISION|TASK_UNIFICATION|ATTRIBUTE_DEPENDENCY"', fixed = TRUE)
+  usr <- msg("USER"); expect_match(usr, '"scamper": "SUBSTITUTE|COMBINE|ADAPT|MODIFY|PUT_TO_OTHER_USE|ELIMINATE|REVERSE"', fixed = TRUE)
+  ana <- msg("ANALOGIST"); expect_match(ana, "Biologise the question", fixed = TRUE); expect_match(ana, '"biological_model": string', fixed = TRUE)
+  expect_false(grepl('"template"|"scamper"|"rival_hypotheses"', ana))
+  hp <- iprof("Research hypothesis or experiment"); hsp <- inv_seat_plan(hp, "deepseek")
+  exp <- build_inv_generate_messages(hp, "BRIEF", Filter(function(s) s$seat == "ENGINEER", hsp)[[1]])[[1]]$content
+  expect_match(exp, "Strong inference (Platt)", fixed = TRUE)
+  expect_match(exp, '"rival_hypotheses": [string], "crucial_experiment": string', fixed = TRUE)
+})
+
+test_that("SIT templates and SCAMPER operators come only from their lists; all method notes reach the detail, report and CSV", {
+  s <- list(seat = "ECONOMIST", label = "Cost and scale", provider = "deepseek")
+  mk <- function(...) .inv_idea(c(list(title = "t", mechanism = "m"), list(...)), s, list(), 1L, c("SIT", "SUBTRACTION"), character(0))
+  expect_equal(mk(template = "task unification")$template, "TASK_UNIFICATION")
+  expect_equal(mk(template = "Attribute-dependency")$template, "ATTRIBUTE_DEPENDENCY")
+  expect_equal(mk(template = "teleportation")$template, "")
+  expect_equal(mk(scamper = "Put to other use")$scamper, "PUT_TO_OTHER_USE")
+  expect_equal(mk(scamper = "Modify / magnify")$scamper, "MODIFY")
+  expect_equal(mk(scamper = "reverse")$scamper, "REVERSE"); expect_equal(mk(scamper = "")$scamper, "")
+  i <- mk(template = "division", scamper = "eliminate", biological_model = "Termite mound: passive ventilation",
+          rival_hypotheses = list("Incretin saturation", "Assay drift", ""), crucial_experiment = "Clamp glucose, vary meal size")
+  expect_equal(i$rivals, c("Incretin saturation", "Assay drift"))
+  notes <- inv_method_notes(i)
+  expect_equal(names(notes), c("SIT template", "SCAMPER", "Biological model", "Rival hypotheses", "Crucial experiment"))
+  expect_equal(unname(notes[["SIT template"]]), "division")
+  inv <- with_brief(); inv <- .inv_add_idea(inv, i); id <- names(inv$ideas)[1]
+  inv$ideas[[id]]$shortlisted <- TRUE; inv$ideas[[id]]$rank <- 1L
+  md <- inv_report_md(inv)
+  for (k in c("**SIT template:** division", "**SCAMPER:** eliminate", "**Biological model:** Termite mound: passive ventilation",
+              "**Rival hypotheses:** Incretin saturation; Assay drift", "**Crucial experiment:** Clamp glucose, vary meal size"))
+    expect_match(md, k, fixed = TRUE)
+  d <- inv_ideas_df(inv)
+  expect_equal(c(d$sit_template, d$scamper, d$biological_model, d$rival_hypotheses),
+               c("division", "eliminate", "Termite mound: passive ventilation", "Incretin saturation | Assay drift"))
+  expect_equal(inv_method_text(c("SIT", "SCAMPER", "STRONG_INFERENCE", "BIOMIMICRY")), c("SIT", "SCAMPER", "strong inference", "biomimicry"))
 })

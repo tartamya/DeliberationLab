@@ -44,20 +44,140 @@ INV_METHODS <- list(
                 "so that each covers the other's weakness.")),
   SUBTRACTION = list(label = "Subtraction",
     how = paste("Take the usual solution and remove a component everyone assumes is essential. Find how what",
-                "remains can still do the job -- perhaps better.")))
+                "remains can still do the job -- perhaps better.")),
+  # TRIZ (Altshuller). TRADEOFF above carries TRIZ's separation principles; these
+  # two add the 40 inventive principles and the Ideal Final Result.
+  TRIZ_PRINCIPLES = list(label = "TRIZ inventive principles",
+    how = paste("Pick one trade-off (a contradiction) from the brief: improving A worsens B. From the 40 TRIZ inventive",
+                "principles listed below, choose the 2 or 3 that best attack this contradiction and apply them",
+                "concretely -- for a non-physical invention, by analogy (segmenting a service, feedback in a policy,",
+                "an intermediary in a process). Name the principles you used, by number, in 'principles'.")),
+  IFR = list(label = "Ideal Final Result",
+    how = paste("First state the Ideal Final Result: the needed function is delivered by the system ITSELF, with no",
+                "added cost, no added complexity and no harm ('the window cleans itself'). List the resources",
+                "already present that could do the work: materials, energy, time, space, information, the user,",
+                "by-products, the surroundings. Then work back from the ideal to the nearest achievable invention that",
+                "uses those resources. Give the ideal in 'ideal_final_result'.")),
+  # Added 2026-12-16 with TRIZ: the rest of SIT (SUBTRACTION above is its fifth
+  # template), biomimicry, SCAMPER, and Platt's strong inference for hypotheses.
+  SIT = list(label = "Systematic Inventive Thinking",
+    how = paste("Work in the CLOSED WORLD: use only components already in the product, process or service, or in its",
+                "immediate surroundings. Apply one SIT template per idea: MULTIPLICATION (copy a component and change",
+                "the copy so it does something new), DIVISION (split the product or a component and rearrange the",
+                "parts in space or time), TASK_UNIFICATION (give an existing component an extra job, ideally one now",
+                "done by something else), ATTRIBUTE_DEPENDENCY (make one attribute change with another where today",
+                "they are independent, e.g. colour with temperature). Name the template in 'template'.")),
+  BIOMIMICRY = list(label = "Biomimicry",
+    how = paste("Biologise the question: restate the function as 'how does nature ...?' (e.g. 'how does nature stick",
+                "to a surface without glue?'). Find one or two organisms or ecosystems that do it well, state their",
+                "strategy and the mechanism behind it, then translate that strategy into a design principle for",
+                "this problem. Name the organism and strategy in 'biological_model'.")),
+  SCAMPER = list(label = "SCAMPER",
+    how = paste("Take the usual solution, or the closest existing one, and apply ONE SCAMPER operator per idea:",
+                "SUBSTITUTE (a part, material, actor or step), COMBINE (with another function or offer), ADAPT",
+                "(borrow from a similar context), MODIFY (magnify, minify or reshape), PUT_TO_OTHER_USE, ELIMINATE,",
+                "REVERSE (or rearrange). Name the operator in 'scamper'.")),
+  STRONG_INFERENCE = list(label = "Strong inference",
+    how = paste("Strong inference (Platt): for the question in the brief, set out your hypothesis AND the two or",
+                "three strongest rival hypotheses that could explain the same observations. Then design the crucial",
+                "experiment whose outcome would rule out one or more of them, with the result each hypothesis",
+                "predicts. Give the rivals in 'rival_hypotheses' and the experiment in 'crucial_experiment'.")))
 
+INV_SIT_TEMPLATES <- c("MULTIPLICATION", "DIVISION", "TASK_UNIFICATION", "ATTRIBUTE_DEPENDENCY")
+INV_SCAMPER_OPS <- c("SUBSTITUTE", "COMBINE", "ADAPT", "MODIFY", "PUT_TO_OTHER_USE", "ELIMINATE", "REVERSE")
+
+# What each method asks an idea to record, as it appears in the reply schema.
+INV_METHOD_FIELDS <- list(
+  TRIZ_PRINCIPLES  = '"principles": [principle numbers, for TRIZ_PRINCIPLES ideas]',
+  IFR              = '"ideal_final_result": string (for IFR ideas)',
+  SIT              = paste0('"template": "', paste(INV_SIT_TEMPLATES, collapse = "|"), '" (for SIT ideas)'),
+  BIOMIMICRY       = '"biological_model": string (organism and strategy, for BIOMIMICRY ideas)',
+  SCAMPER          = paste0('"scamper": "', paste(INV_SCAMPER_OPS, collapse = "|"), '" (for SCAMPER ideas)'),
+  STRONG_INFERENCE = '"rival_hypotheses": [string], "crucial_experiment": string (for STRONG_INFERENCE ideas)')
+
+#' The 40 TRIZ inventive principles (Altshuller), each with a one-line reminder
+#' in our own words. Ideas made with TRIZ_PRINCIPLES cite them by number.
+INV_TRIZ_PRINCIPLES <- c(
+  "Segmentation -- divide into independent or easily separated parts",
+  "Taking out -- separate the troublesome part or property, or keep only the needed one",
+  "Local quality -- let each part have the structure or conditions that suit its own job",
+  "Asymmetry -- replace a symmetrical form or arrangement with an asymmetrical one",
+  "Merging -- bring identical or related objects or operations together in space or time",
+  "Universality -- let one part perform several functions",
+  "Nested doll -- place one object inside another, or pass one through a cavity in another",
+  "Anti-weight -- offset a weight or load with lift, buoyancy or other forces",
+  "Preliminary anti-action -- apply a counter-action in advance to cancel a harmful effect",
+  "Preliminary action -- carry out the required change, fully or partly, in advance",
+  "Beforehand cushioning -- prepare emergency measures in advance for what may fail",
+  "Equipotentiality -- change the conditions so the object need not be raised, lowered or pushed",
+  "The other way round -- invert the action; make the moving part fixed and the fixed part move",
+  "Spheroidality -- use curves, rollers, spheres and rotary motion instead of straight lines",
+  "Dynamics -- let characteristics change to be optimal at each stage; make rigid things movable",
+  "Partial or excessive action -- if exactly 100% is hard, do a little less or a little more",
+  "Another dimension -- move into two or three dimensions, use layers, tilt, or use the other side",
+  "Mechanical vibration -- use oscillation, higher frequency or resonance",
+  "Periodic action -- replace continuous action with pulses; use the pauses for something else",
+  "Continuity of useful action -- keep every part working usefully all the time; remove idle runs",
+  "Skipping -- carry out harmful or hazardous stages very quickly",
+  "Blessing in disguise -- turn a harmful factor or by-product into a benefit",
+  "Feedback -- introduce feedback, or change the existing feedback",
+  "Intermediary -- use an intermediate carrier, object or process",
+  "Self-service -- let the object serve, maintain or repair itself; use waste resources",
+  "Copying -- use a cheap copy, image or model instead of the fragile or costly original",
+  "Cheap short-living objects -- replace a costly durable object with cheap disposable ones",
+  "Mechanics substitution -- replace a mechanical means with an optical, acoustic, thermal, electric or magnetic field",
+  "Pneumatics and hydraulics -- use gas or liquid parts instead of solid ones",
+  "Flexible shells and thin films -- use flexible membranes or thin films",
+  "Porous materials -- make the object porous, or add porous elements",
+  "Colour changes -- change colour or transparency to reveal or hide a state",
+  "Homogeneity -- make interacting objects of the same material",
+  "Discarding and recovering -- let parts that have done their job go away, or restore them in use",
+  "Parameter changes -- change physical state, concentration, flexibility or temperature",
+  "Phase transitions -- use the effects of phase changes (volume change, heat absorbed or released)",
+  "Thermal expansion -- use the expansion or contraction of materials with heat",
+  "Strong oxidants -- use more reactive agents or an enriched atmosphere",
+  "Inert atmosphere -- replace the normal environment with an inert one",
+  "Composite materials -- replace a uniform material with a composite")
+inv_triz_label <- function(k) paste0(k, " ", sub(" -- .*$", "", INV_TRIZ_PRINCIPLES[k]))
+#' What an idea's method made it record, as labelled lines for the detail panel
+#' and the report (empty fields left out). @return named character vector
+inv_method_notes <- function(i) {
+  v <- c("TRIZ principles" = paste(vapply(i$principles %||% integer(0), inv_triz_label, ""), collapse = "; "),
+         "Ideal final result" = i$ideal %||% "",
+         "SIT template" = inv_method_text(i$template %||% ""),
+         "SCAMPER" = inv_method_text(i$scamper %||% ""),
+         "Biological model" = i$bio_model %||% "",
+         "Rival hypotheses" = paste(i$rivals %||% character(0), collapse = "; "),
+         "Crucial experiment" = i$crucial_experiment %||% "")
+  v[nzchar(v)]
+}
+#' A method code or label for display in lower case -- "TRIZ" kept as written.
+inv_method_text <- function(m) {
+  x <- gsub("^ifr$", "ideal final result", tolower(gsub("_", " ", m)))
+  x <- gsub("\\btriz\\b", "TRIZ", x); x <- gsub("^sit$", "SIT", x); gsub("^scamper$", "SCAMPER", x)
+}
+
+# Each seat's default methods (two or three). A kind may set a seat's own methods
+# in its profile (seats: [{ "seat", "label", "methods" }]) -- the
+# research-hypothesis kind does, to give strong inference to its Experimentalist
+# and its Assumption challenger. History, 2026-12-16: the Engineer took TRIZ's
+# contradiction tools (it had the morphological matrix, which the Combiner keeps),
+# the Constraint-breaker the Ideal Final Result (it had subtraction, which the
+# User advocate gave up for SCAMPER). The Analogist added biomimicry and Cost and
+# scale SIT, as third methods, so that combination and constraint relaxation --
+# too useful to lose -- stay on two seats each, as before.
 INV_SEATS <- list(
-  ANALOGIST = list(label = "Analogist", methods = c("ANALOGY", "COMBINATION"),
+  ANALOGIST = list(label = "Analogist", methods = c("ANALOGY", "COMBINATION", "BIOMIMICRY"),
     persona = "You find solutions that other fields, other industries and nature already use for the same underlying function."),
   COMBINER = list(label = "Combiner", methods = c("COMBINATION", "MORPHOLOGICAL"),
     persona = "You know a great many existing technologies and methods, and you join existing pieces in new ways."),
-  BREAKER = list(label = "Constraint-breaker", methods = c("RELAXATION", "SUBTRACTION"),
+  BREAKER = list(label = "Constraint-breaker", methods = c("RELAXATION", "IFR"),
     persona = "You question every assumption and constraint, and ask what would work if the opposite were true."),
-  ENGINEER = list(label = "Engineer", methods = c("TRADEOFF", "MORPHOLOGICAL"),
+  ENGINEER = list(label = "Engineer", methods = c("TRADEOFF", "TRIZ_PRINCIPLES"),
     persona = "You think about how things actually work and get made, and you resolve conflicts between requirements."),
-  USER = list(label = "User advocate", methods = c("SUBTRACTION", "TRADEOFF"),
+  USER = list(label = "User advocate", methods = c("SCAMPER", "TRADEOFF"),
     persona = "You think from the point of view of the people who will use or be affected by the invention: their real circumstances and unmet needs."),
-  ECONOMIST = list(label = "Cost and scale", methods = c("SUBTRACTION", "RELAXATION"),
+  ECONOMIST = list(label = "Cost and scale", methods = c("SUBTRACTION", "RELAXATION", "SIT"),
     persona = "You think about cost, scale, supply and adoption, and look for the version that can be made or run cheaply at scale."))
 
 INV_OPP_KINDS <- c("NEED", "TRADEOFF", "FAILED_ATTEMPT", "LIMIT")
@@ -123,8 +243,12 @@ inv_validate_profile <- function(p) {
   if (all(w == 0)) { probs <- c(probs, "all method weights were zero"); w[] <- 0.5 }
   p$method_weights <- as.list(w)
   seats <- Filter(function(x) x$seat %in% names(INV_SEATS),
-                  lapply(p$seats %||% list(), function(x) list(seat = toupper(s(if (is.list(x)) x$seat else x)),
-                                                                label = s(if (is.list(x)) x$label else ""))))
+                  lapply(p$seats %||% list(), function(x) {
+                    o <- list(seat = toupper(s(if (is.list(x)) x$seat else x)), label = s(if (is.list(x)) x$label else ""))
+                    # a seat's own methods for this kind: known ones only, at most three
+                    m <- if (is.list(x)) unique(intersect(toupper(.cae_chr(x$methods)), names(INV_METHODS))) else character(0)
+                    if (length(m)) o$methods <- head(m, 3)
+                    o }))
   seats <- seats[!duplicated(vapply(seats, `[[`, "", "seat"))]
   if (length(seats) < 2) { if (length(p$seats)) probs <- c(probs, "fewer than two valid seats; all seats used")
                            seats <- lapply(names(INV_SEATS), function(k) list(seat = k, label = "")) }
@@ -193,7 +317,21 @@ inv_draft_brief <- function(inv, cfg, judge, problem = "", docs = list(), langua
          source = if (nzchar(q)) "document" else "problem", include = TRUE)
   }))
   for (k in seq_along(opps)) opps[[k]]$id <- paste0("OPP-", k)
-  inv$brief <- list(problem = problem, fields = fields, opportunities = opps,
+  # No problem typed: the judge framed one from the documents (see the prompt).
+  # It becomes the brief's problem, marked as framed, with its quotes checked.
+  framed <- NULL
+  if (!nzchar(trimws(problem %||% "")) && nzchar(doc_text)) {
+    pr <- p$problem
+    st <- if (is.character(pr)) .cae_str(pr) else .cae_str(.inv_get(pr, "statement"))
+    if (nzchar(st)) {
+      qs <- .cae_chr(.inv_get(pr, "quotes")); qs <- head(qs[nzchar(qs)], 3)
+      alt <- .cae_chr(.inv_get(pr, "other_problems")); alt <- head(alt[nzchar(alt)], 4)
+      framed <- list(statement = st, quotes = lapply(qs, function(q) list(text = q, found = quote_in_document(q, doc_text))),
+                     other_problems = alt)
+      problem <- st
+    } else inv$notes <- c(inv$notes, "No problem statement could be framed from the documents; write the problem yourself.")
+  }
+  inv$brief <- list(problem = problem, framed = framed, fields = fields, opportunities = opps,
                     docs = vapply(docs, `[[`, "", "name"), drafted_by = paste0(r$provider %||% judge$provider, " / ", r$model %||% "?"))
   inv
 }
@@ -239,17 +377,43 @@ inv_brief_text <- function(inv) {
 #' Who generates: the profile's seats, spread round-robin over the chosen
 #' providers (different models give more different ideas).
 #' @param providers character provider ids; models: named list provider -> model
-inv_seat_plan <- function(profile, providers, models = list()) {
+#' @param perm a shuffle from inv_shuffle_perm(): the round-robin provider slots
+#'   are dealt to the seats in this order. Ignored unless it fits the seats.
+inv_seat_plan <- function(profile, providers, models = list(), perm = NULL) {
   if (!length(providers)) return(list())
   w <- unlist(profile$method_weights)
+  slots <- .inv_slots(length(profile$seats), providers, perm)
   lapply(seq_along(profile$seats), function(i) {
     s <- profile$seats[[i]]; base <- INV_SEATS[[s$seat]]
-    m <- base$methods[w[base$methods] > 0]
+    own <- s$methods %||% base$methods                         # the kind's choice for this seat, else the default
+    m <- own[!is.na(w[own]) & w[own] > 0]
     if (length(m) < 2) m <- unique(c(m, names(sort(w[w > 0], decreasing = TRUE))))[1:min(2, sum(w > 0))]
-    prov <- providers[(i - 1) %% length(providers) + 1]
+    prov <- slots[i]
     list(seat = s$seat, label = if (nzchar(s$label %||% "")) s$label else base$label, persona = base$persona,
          methods = m, provider = prov, model = models[[prov]] %||% NULL)
   })
+}
+
+# Each seat's provider: round-robin over the providers, then -- if a valid
+# shuffle is given -- the same slots dealt in that order, so every provider
+# keeps as many seats as before.
+.inv_valid_perm <- function(perm, n) length(perm) == n && n > 0 && setequal(perm, seq_len(n)) && !anyDuplicated(perm)
+.inv_slots <- function(n, providers, perm = NULL) {
+  slots <- providers[(seq_len(n) - 1) %% length(providers) + 1]
+  if (.inv_valid_perm(perm, n)) slots[perm] else slots
+}
+
+#' A new shuffle of the seats' providers: the same providers, each with as
+#' many seats as before, but on different seats than `current`. Personas and
+#' methods stay with the seats; only the model behind each one changes.
+#' @return an integer permutation for inv_seat_plan(perm = ), or NULL when
+#'   there is nothing to shuffle (fewer than two providers or seats).
+inv_shuffle_perm <- function(n, providers, current = NULL, tries = 100) {
+  if (n < 2 || length(unique(providers)) < 2) return(NULL)
+  cur <- .inv_slots(n, providers, current)
+  base <- .inv_slots(n, providers)
+  for (k in seq_len(tries)) { p <- sample.int(n); if (!identical(base[p], cur)) return(p) }
+  NULL
 }
 
 # ---- 3. generation ------------------------------------------------------------------------------------
@@ -259,7 +423,19 @@ inv_seat_plan <- function(profile, providers, models = list()) {
   if (!nzchar(title) || !nzchar(mech)) return(NULL)
   # round 2 is cross-pollination by definition; round 1 must name one of the seat's methods
   meth <- if (round == 2) "CROSS_POLLINATION" else { m <- .cae_vocab(x$method, names(INV_METHODS)); if (is.na(m) || !m %in% methods) methods[1] else m }
+  # TRIZ: principles cited by number (only 1-40 kept, in order, once each) and an
+  # Ideal Final Result. Recorded whenever given, whatever the method.
+  pr <- suppressWarnings(as.integer(sub("^\\D*(\\d+).*$", "\\1", .cae_chr(x$principles))))
+  pr <- unique(pr[!is.na(pr) & pr >= 1 & pr <= length(INV_TRIZ_PRINCIPLES)])
+  # SIT template and SCAMPER operator: from their fixed lists only (lenient on
+  # case, spaces and hyphens); the rest are free text.
+  pick <- function(v, set) { v <- gsub("[^A-Z]+", "_", toupper(.cae_str(v))); v <- gsub("^_|_$", "", v)
+                             hit <- set[nzchar(v) & (startsWith(set, v) | startsWith(v, set))]; if (length(hit)) hit[1] else "" }
   list(title = substr(title, 1, 160), summary = .cae_str(x$summary), mechanism = mech,
+       principles = pr, ideal = .cae_str(x$ideal_final_result),
+       template = pick(x$template, INV_SIT_TEMPLATES), scamper = pick(x$scamper, INV_SCAMPER_OPS),
+       bio_model = .cae_str(x$biological_model), rivals = head(.cae_chr(x$rival_hypotheses), 5),
+       crucial_experiment = .cae_str(x$crucial_experiment),
        novel_element = .cae_str(x$novel_element), extra = .cae_str(x[[extra_name]] %||% x$extra),
        addresses = intersect(.cae_chr(x$addresses), opp_ids), method = meth,
        parents = intersect(.cae_chr(x$parents), parents_ok), round = as.integer(round),
@@ -773,6 +949,13 @@ inv_ideas_df <- function(inv) {
     title = g(function(i) i$title), seats = g(function(i) paste(inv_seat_labels(inv$profile, i$seats), collapse = ", ")),
     method = g(function(i) i$method), round = vapply(inv$ideas, function(i) as.integer(i$round), integer(1)),
     manual = vapply(inv$ideas, function(i) isTRUE(i$manual), logical(1)),
+    triz_principles = g(function(i) paste(vapply(i$principles %||% integer(0), inv_triz_label, ""), collapse = "; ")),
+    ideal_final_result = g(function(i) i$ideal %||% ""),
+    sit_template = g(function(i) inv_method_text(i$template %||% "")),
+    scamper = g(function(i) inv_method_text(i$scamper %||% "")),
+    biological_model = g(function(i) i$bio_model %||% ""),
+    rival_hypotheses = g(function(i) paste(i$rivals %||% character(0), collapse = " | ")),
+    crucial_experiment = g(function(i) i$crucial_experiment %||% ""),
     parents = g(function(i) paste(i$parents %||% character(0), collapse = " ")),
     prior_art = g(function(i) i$prior_art$verdict %||% ""),
     known = g(function(i) i$prior_art$known$status %||% ""),
@@ -792,7 +975,11 @@ inv_report_md <- function(inv, usage_cost = NA) {
   line <- function(...) paste0(...)
   out <- c(line("# Invention run: ", p$name), "",
            line("*", format(inv$run$finished %||% Sys.time(), "%Y-%m-%d %H:%M"), "*"), "",
-           "## Brief", "", if (nzchar(.cae_str(b$problem))) c(line("**Problem.** ", b$problem), ""),
+           "## Brief", "", if (nzchar(.cae_str(b$problem))) c(line("**Problem.** ", b$problem,
+             if (!is.null(b$framed)) line(" *(framed from the documents",
+               if (!identical(trimws(b$problem), trimws(b$framed$statement))) ", then edited by the user" else "", ")*") else ""), "",
+             if (!is.null(b$framed) && length(b$framed$quotes)) c(vapply(b$framed$quotes, function(q) line("> \"", q$text, "\"",
+               if (isFALSE(q$found)) " (quote NOT found in the documents)" else ""), ""), "")),
            unlist(lapply(p$brief_fields, function(f) { v <- .cae_str(b$fields[[f$name]]); if (nzchar(v)) line("- **", f$label, ":** ", v) })), "")
   opp <- .inv_opps(inv)
   if (length(opp)) out <- c(out, "**Needs, trade-offs and limits**", "",
@@ -807,9 +994,10 @@ inv_report_md <- function(inv, usage_cost = NA) {
              line("- **How it works:** ", i$mechanism),
              if (nzchar(i$extra)) line("- **", p$idea_extra$label, ":** ", i$extra),
              if (nzchar(i$novel_element)) line("- **Claimed new element:** ", i$novel_element),
+             { mn <- inv_method_notes(i); if (length(mn)) line("- **", names(mn), ":** ", mn) },
              if (length(i$addresses)) line("- **Addresses:** ", paste(i$addresses, collapse = ", ")),
              line("- **From:** ", paste(inv_seat_labels(p, i$seats), collapse = ", "),
-                  if (isTRUE(i$manual)) " (manual combination, chosen by the user" else line(" (", tolower(gsub("_", " ", i$method)), ", round ", i$round),
+                  if (isTRUE(i$manual)) " (manual combination, chosen by the user" else line(" (", inv_method_text(i$method), ", round ", i$round),
                   ")",
                   if (length(i$parents)) line("; builds on ", paste(i$parents, collapse = ", "),
                                               if (isTRUE(i$assigned_pair)) " (its assigned pair)" else "") else "",
@@ -828,7 +1016,8 @@ inv_report_md <- function(inv, usage_cost = NA) {
   }
   df <- inv_ideas_df(inv)
   out <- c(out, "## All ideas", "", "| Id | Idea | Seats | Prior art | Judge knows it? | Votes | Status |", "|---|---|---|---|---|---|---|",
-           apply(df, 1, function(r) line("| ", r[["id"]], " | ", gsub("\\|", "/", r[["title"]]), " | ", r[["seats"]], " | ",
+           # no ideas yet (a report downloaded after drafting the brief): no rows
+           if (nrow(df)) apply(df, 1, function(r) line("| ", r[["id"]], " | ", gsub("\\|", "/", r[["title"]]), " | ", r[["seats"]], " | ",
                                          tolower(gsub("_", " ", r[["prior_art"]])), " | ", tolower(gsub("_", " ", sub("NOT_KNOWN_TO_JUDGE", "", r[["known"]]))), " | ", trimws(r[["votes"]]), " | ",
                                          if (nzchar(r[["merged_into"]])) line("merged into ", r[["merged_into"]])
                                          else paste(c(if (identical(trimws(r[["shortlisted"]]), "TRUE")) "shortlisted",

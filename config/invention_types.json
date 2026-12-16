@@ -1,5 +1,5 @@
 {
-  "_comment": "KINDS OF INVENTION for the Invention tab (R/invention_engine.R). The code knows nothing about devices or drugs: everything specific to a kind lives in its profile here. brief_fields = what the problem brief must state; idea_extra = the kind-specific detail every idea must give; method_weights = how much each idea-generation method suits this kind (0 = never used; methods: TRADEOFF, ANALOGY, MORPHOLOGICAL, RELAXATION, COMBINATION, SUBTRACTION); seats = which built-in seats generate ideas (ANALOGIST, COMBINER, BREAKER, ENGINEER, USER, ECONOMIST), optionally renamed with 'label'; prior_art_note = what a literature-only search misses for this kind. claim_types, feasibility_dimensions and report_template are read by phases 2 and 3 (not yet built). Add a kind by adding an object, or use 'Custom' on the Invention tab.",
+  "_comment": "KINDS OF INVENTION for the Invention tab (R/invention_engine.R). The code knows nothing about devices or drugs: everything specific to a kind lives in its profile here. brief_fields = what the problem brief must state; idea_extra = the kind-specific detail every idea must give; method_weights = how much each idea-generation method suits this kind (0 = never used; methods: TRADEOFF, ANALOGY, MORPHOLOGICAL, RELAXATION, COMBINATION, SUBTRACTION, TRIZ_PRINCIPLES, IFR, SIT, BIOMIMICRY, SCAMPER, STRONG_INFERENCE; a method missing here gets 0.5); seats = which built-in seats generate ideas (ANALOGIST, COMBINER, BREAKER, ENGINEER, USER, ECONOMIST), optionally renamed with 'label' and given its own two 'methods' for this kind; prior_art_note = what a literature-only search misses for this kind. claim_types, feasibility_dimensions and report_template are read by phases 2 and 3 (not yet built). Add a kind by adding an object, or use 'Custom' on the Invention tab.",
   "invention_types": [
     {
       "name": "Physical product or device",
@@ -42,7 +42,13 @@
         "MORPHOLOGICAL": 0.9,
         "RELAXATION": 0.6,
         "COMBINATION": 0.7,
-        "SUBTRACTION": 0.7
+        "SUBTRACTION": 0.7,
+        "TRIZ_PRINCIPLES": 1,
+        "IFR": 0.8,
+        "SIT": 0.9,
+        "BIOMIMICRY": 0.9,
+        "SCAMPER": 0.7,
+        "STRONG_INFERENCE": 0
       },
       "seats": [
         {
@@ -125,7 +131,13 @@
         "MORPHOLOGICAL": 0.8,
         "RELAXATION": 0.7,
         "COMBINATION": 0.8,
-        "SUBTRACTION": 0.9
+        "SUBTRACTION": 0.9,
+        "TRIZ_PRINCIPLES": 0.9,
+        "IFR": 0.8,
+        "SIT": 0.9,
+        "BIOMIMICRY": 0.7,
+        "SCAMPER": 0.8,
+        "STRONG_INFERENCE": 0
       },
       "seats": [
         {
@@ -209,7 +221,13 @@
         "MORPHOLOGICAL": 0.8,
         "RELAXATION": 0.5,
         "COMBINATION": 0.9,
-        "SUBTRACTION": 0.5
+        "SUBTRACTION": 0.5,
+        "TRIZ_PRINCIPLES": 0.9,
+        "IFR": 0.7,
+        "SIT": 0.7,
+        "BIOMIMICRY": 1,
+        "SCAMPER": 0.5,
+        "STRONG_INFERENCE": 0
       },
       "seats": [
         {
@@ -290,7 +308,13 @@
         "MORPHOLOGICAL": 0.8,
         "RELAXATION": 0.8,
         "COMBINATION": 0.9,
-        "SUBTRACTION": 0.6
+        "SUBTRACTION": 0.6,
+        "TRIZ_PRINCIPLES": 0.6,
+        "IFR": 0.7,
+        "SIT": 0.7,
+        "BIOMIMICRY": 0.4,
+        "SCAMPER": 0.8,
+        "STRONG_INFERENCE": 0
       },
       "seats": [
         {
@@ -374,7 +398,13 @@
         "MORPHOLOGICAL": 0.5,
         "RELAXATION": 0.9,
         "COMBINATION": 0.8,
-        "SUBTRACTION": 0.5
+        "SUBTRACTION": 0.5,
+        "TRIZ_PRINCIPLES": 0.4,
+        "IFR": 0.5,
+        "SIT": 0.3,
+        "BIOMIMICRY": 0.6,
+        "SCAMPER": 0.3,
+        "STRONG_INFERENCE": 1
       },
       "seats": [
         {
@@ -383,7 +413,11 @@
         },
         {
           "seat": "BREAKER",
-          "label": "Assumption challenger"
+          "label": "Assumption challenger",
+          "methods": [
+            "RELAXATION",
+            "STRONG_INFERENCE"
+          ]
         },
         {
           "seat": "COMBINER",
@@ -391,7 +425,11 @@
         },
         {
           "seat": "ENGINEER",
-          "label": "Experimentalist"
+          "label": "Experimentalist",
+          "methods": [
+            "STRONG_INFERENCE",
+            "TRADEOFF"
+          ]
         },
         {
           "seat": "USER",
@@ -458,7 +496,13 @@
         "MORPHOLOGICAL": 0.7,
         "RELAXATION": 0.9,
         "COMBINATION": 0.8,
-        "SUBTRACTION": 0.8
+        "SUBTRACTION": 0.8,
+        "TRIZ_PRINCIPLES": 0.5,
+        "IFR": 0.8,
+        "SIT": 0.7,
+        "BIOMIMICRY": 0,
+        "SCAMPER": 1,
+        "STRONG_INFERENCE": 0
       },
       "seats": [
         {
@@ -539,7 +583,13 @@
         "MORPHOLOGICAL": 0.6,
         "RELAXATION": 0.8,
         "COMBINATION": 0.8,
-        "SUBTRACTION": 0.7
+        "SUBTRACTION": 0.7,
+        "TRIZ_PRINCIPLES": 0.4,
+        "IFR": 0.8,
+        "SIT": 0.6,
+        "BIOMIMICRY": 0,
+        "SCAMPER": 1,
+        "STRONG_INFERENCE": 0
       },
       "seats": [
         {
@@ -654,8 +704,22 @@
         }
       ],
       "prior_art_note": "Prior art for this kind mostly lives in wearable-device patents, mobile health apps, remote patient monitoring systems, sports and occupational safety products, emergency alert services, FDA or medical-device filings, app-store products, insurance wellness programs, school safety systems, and proprietary consumer-device algorithms. A search of scientific literature would miss unpublished product features, real-world alert workflows, commercial sensor-fusion methods, user-engagement tactics, platform integrations, and patent claims around emergency escalation and device design.",
-      "feasibility_dimensions": ["CLINICAL_VALIDITY", "SENSOR_RELIABILITY", "FALSE_ALARM_BURDEN", "YOUTH_ADOPTION", "PRIVACY_AND_CONSENT", "EMERGENCY_RESPONSE_INTEGRATION", "REGULATORY_AND_LIABILITY"],
-      "claim_types": ["PROBLEM", "MECHANISM", "NOVELTY", "FEASIBILITY", "BENEFIT"],
+      "feasibility_dimensions": [
+        "CLINICAL_VALIDITY",
+        "SENSOR_RELIABILITY",
+        "FALSE_ALARM_BURDEN",
+        "YOUTH_ADOPTION",
+        "PRIVACY_AND_CONSENT",
+        "EMERGENCY_RESPONSE_INTEGRATION",
+        "REGULATORY_AND_LIABILITY"
+      ],
+      "claim_types": [
+        "PROBLEM",
+        "MECHANISM",
+        "NOVELTY",
+        "FEASIBILITY",
+        "BENEFIT"
+      ],
       "report_template": "concept_note"
     }
   ]

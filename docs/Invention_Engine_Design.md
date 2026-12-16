@@ -300,6 +300,64 @@ Differences from the design, decided while building:
   table, report and CSV, and the user shortlists it or not. A new run replaces
   every idea, manual ones included, so the tab asks before starting one. Cost: 1
   seat call + 1 judge call + (with search) 1 query call and 1 comparison.
+* **Problem framed from the documents (2026-12-16).** With no problem typed and
+  documents attached, the brief call (`build_inv_brief_messages`) first frames the
+  problem: a 2-4 sentence statement of the need (not a solution), the problem the
+  documents treat as most important, 1-3 exact quotes (checked with
+  `quote_in_document`) and up to 4 other problems they raise. Same call, no extra
+  cost. `inv$brief$framed` keeps statement, quotes (with `found`) and alternatives;
+  the statement becomes `brief$problem` and fills the tab's problem box, where the
+  user edits it. The report marks it "framed from the documents" or "..., then
+  edited by the user" (text compared with the framed statement). A typed problem
+  is never reframed; redrafting with the framed text unchanged keeps the marker.
+  Card 2 offers "use this instead" for each alternative (fills the box; the user
+  redrafts).
+* **TRIZ: the 40 principles and the Ideal Final Result (2026-12-16).** Two methods
+  join the six. `TRIZ_PRINCIPLES`: take a trade-off from the brief (already a
+  contradiction, improve A / worsens B) and apply the 2-3 most fitting of the 40
+  inventive principles (`INV_TRIZ_PRINCIPLES`, names with one-line reminders in
+  our own words, sent only to a seat that has the method), citing them by number.
+  `IFR`: state the Ideal Final Result, list the resources already present, work
+  back to the nearest achievable idea. Ideas keep `principles` (integers 1-40,
+  others dropped) and `ideal`; shown in the detail, report and CSV. The Engineer
+  now has TRADEOFF (the separation principles) + TRIZ_PRINCIPLES, the
+  Constraint-breaker RELAXATION + IFR (they had MORPHOLOGICAL and SUBTRACTION,
+  which the Combiner, User advocate and Cost-and-scale seats still use). Shipped
+  kinds carry weights for both; a profile without them gets 0.5. The service and
+  policy kinds seat no Engineer, so they get the IFR but not the 40 principles.
+  Not used: the contradiction matrix (risky to reproduce from memory), Su-Field,
+  trends of evolution, ARIZ.
+* **SIT, biomimicry, SCAMPER, strong inference (2026-12-16).** Four more methods
+  (twelve in all). `SIT`: the four SIT templates other than subtraction
+  (multiplication, division, task unification, attribute dependency) in the closed
+  world; the idea names its `template` (from `INV_SIT_TEMPLATES` only).
+  `BIOMIMICRY`: biologise the function, transfer an organism's strategy; records
+  `bio_model`. `SCAMPER`: one operator per idea, `scamper` from `INV_SCAMPER_OPS`.
+  `STRONG_INFERENCE` (Platt): rival hypotheses and the crucial experiment; records
+  `rivals` and `crucial_experiment`. `INV_METHOD_FIELDS` adds each method's reply
+  fields to the round-1 prompt of a seat that has it; `inv_method_notes()` shows
+  them in the detail and report; the CSV has a column for each. Seats now:
+  Analogist analogy + combination + biomimicry; User advocate SCAMPER + trade-off;
+  Cost and scale subtraction + relaxation + SIT (Engineer and Constraint-breaker as
+  above, Combiner unchanged). Two seats have three methods so that combination and
+  constraint relaxation -- judged too useful to lose -- keep two seats each, as
+  before; with fewer ideas than methods the round-1 prompt tells the seat to use
+  its most promising ones. A kind's own seat methods may also number up to three.
+  A kind can give a seat its own methods (`seats[].methods`, validated); the
+  research-hypothesis kind gives strong inference to its Experimentalist and its
+  Assumption challenger. Weights: strong inference 0 outside that kind;
+  biomimicry 0 for services and policy (the Analogist is topped up instead).
+* **Shuffle providers (2026-12-16).** By default seats take the ticked providers
+  round-robin in list order. The button deals the same round-robin slots to the
+  seats in a random order (`inv_shuffle_perm()`, applied by
+  `inv_seat_plan(perm = )`): every provider keeps its number of seats, personas
+  and methods stay with the seats, and a new deal always differs from the current
+  one. It needs two or more providers, applies to the next run, resets on a new
+  kind or with the "back to the default order" link, and is not saved with the
+  session (the run record keeps each seat's provider). Round 2's swap works on any
+  deal. A shuffle changes the model behind each persona, not the persona's angle;
+  judging whether one deal beats another needs repeat runs, since round 1 runs at
+  temperature 0.9.
 
 Real runs (seats on deepseek-chat, mistral-medium-3.5, grok-4.5; judge deepseek-chat):
 
