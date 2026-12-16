@@ -3886,8 +3886,13 @@ server <- function(input, output, session) {
   }
   output$inv_seats_view <- renderUI({
     sp <- inv_seats_now(); if (!length(sp)) return(helpText("Choose at least one provider for the seats."))
-    div(class = "small text-muted", "Seats: ", paste(vapply(sp, function(s) sprintf("%s on %s (%s)", s$label, s$provider,
-        paste(tolower(vapply(s$methods, function(m) INV_METHODS[[m]]$label, "")), collapse = ", ")), ""), collapse = "; "), ".")
+    # Round 2 runs each seat on another seat's provider (inv_swap_providers), so it is
+    # shown here before the run, not discovered in the report afterwards.
+    r2 <- if (inv_n(input$inv_n2, 0, 3, 2) > 0) inv_swap_providers(sp) else sp
+    div(class = "small text-muted", "Seats: ", paste(vapply(seq_along(sp), function(k) { s <- sp[[k]]
+        sprintf("%s on %s%s (%s)", s$label, s$provider,
+                if (!identical(r2[[k]]$provider, s$provider)) paste0(", round 2 on ", r2[[k]]$provider) else "",
+                paste(tolower(vapply(s$methods, function(m) INV_METHODS[[m]]$label, "")), collapse = ", ")) }, ""), collapse = "; "), ".")
   })
   output$inv_estimate <- renderUI({
     sp <- inv_seats_now(); j <- input$inv_provider %||% ""
@@ -3958,7 +3963,8 @@ server <- function(input, output, session) {
       if (nzchar(i$novel_element)) p(tags$b("Claimed new element: "), i$novel_element),
       if (length(i$addresses)) p(tags$b("Addresses: "), paste(i$addresses, collapse = ", ")),
       p(class = "text-muted", sprintf("From %s; %s; round %d%s%s. %s / %s.", paste(inv_seat_labels(pr, i$seats), collapse = ", "),
-        tolower(gsub("_", " ", i$method)), i$round, if (length(i$parents)) paste0("; builds on ", paste(i$parents, collapse = ", ")) else "",
+        tolower(gsub("_", " ", i$method)), i$round, if (length(i$parents)) paste0("; builds on ", paste(i$parents, collapse = ", "),
+                                                                                    if (isTRUE(i$assigned_pair)) " (its assigned pair)" else "") else "",
         if (length(i$merged_from)) paste0("; merged with ", paste(i$merged_from, collapse = ", ")) else "", i$provider, i$model)),
       if (!is.null(i$merged_into)) p(class = "text-muted", "Merged into ", i$merged_into, "."),
       if (!is.null(i$note)) p(class = "text-muted", i$note),

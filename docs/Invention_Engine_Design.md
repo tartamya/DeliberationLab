@@ -261,6 +261,29 @@ Differences from the design, decided while building:
   both" is applied at the vote: `inv_contributors()` (authors + merge credit +
   the authors of its parents and of its merged duplicates' parents) can't vote
   for it. A combination built only on the seat's own ideas is flagged.
+* **What the 14-15 Dec runs showed, and the changes (2026-12-16).** Four real
+  6-seat runs (Downloads/invention_2026121*.md): (a) *every* round-2 combination
+  came back "search failed" -- the 300 s search budget was wall-clock and the
+  judge's per-idea comparison calls ran between searches, so slow judges
+  (gpt-5.5, claude-sonnet-5) spent it before the combinations, last in id order,
+  were reached; (b) in one run 7 of 12 combinations were merged away, 6 into
+  round-1 ideas, i.e. rewordings; (c) where it worked, combinations led (one run:
+  6 of 10 shortlisted, 5.3 vs 2.9 mean vote points). Changes:
+  - `inv_prior_art()` runs every search first, then every comparison; the budget
+    starts after the query-writing calls and covers searching only; ideas are
+    searched alternately by round (`.inv_interleave_rounds`).
+  - `inv_assign_pairs()`: each seat's first round-2 idea must combine an assigned
+    pair -- two ideas by two other seats, spread over the pool (load first), then
+    least alike (token Jaccard of title + mechanism). Honoured pairs are marked
+    `assigned_pair`; an ignored pair is noted. Other round-2 ideas stay free.
+  - `.inv_uncovered()`: needs/trade-offs no round-1 idea `addresses` are listed in
+    the round-2 prompt as targets for the free-choice ideas.
+  - `inv_swap_providers()`: in round 2 each seat takes the next differing seat's
+    provider, model, key and fallbacks (`swap_providers = TRUE`); shown on the tab
+    before the run, recorded as `run$seats[[k]]$provider_r2`, priced in the estimate.
+  - Not done yet: a "did cross-pollination pay?" section in the report; merging
+    the pool before round 2; checking round-1 prior art before round 2; more
+    generations.
 
 Real runs (seats on deepseek-chat, mistral-medium-3.5, grok-4.5; judge deepseek-chat):
 

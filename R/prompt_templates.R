@@ -979,8 +979,21 @@ build_inv_generate_messages <- function(profile, brief_text, seat, n = 3, langua
   list(list(role = "system", content = sys), list(role = "user", content = brief_text))
 }
 
-build_inv_crosspoll_messages <- function(profile, brief_text, seat, pool, n = 2, language = "") {
+#' @param pair two idea ids the seat's FIRST idea must combine (chosen by the
+#'   code to be unlike each other), or NULL for a free choice throughout.
+#' @param gaps the brief's opportunities no round-1 idea addresses yet.
+build_inv_crosspoll_messages <- function(profile, brief_text, seat, pool, n = 2, language = "", pair = NULL, gaps = list()) {
   ex <- profile$idea_extra
+  has_pair <- length(pair) == 2
+  pair_txt <- if (has_pair) paste0(
+    "ASSIGNED PAIR: your ", if (n > 1) "FIRST idea" else "idea", " must combine [", pair[1], "] and [", pair[2], "] -- two ",
+    "ideas chosen for you because they are unlike each other, which is where genuinely new inventions come from. Find ",
+    "how the principle of one can cover the weakness of the other, or what new working principle the two suggest ",
+    "together, and name both in its 'parents'. Do not simply restate either of them.",
+    if (n > 1) " Your other ideas are your own choice." else "", "\n") else ""
+  gap_txt <- if (length(gaps)) paste0(
+    "Some needs and trade-offs of the brief are not addressed by any idea yet (listed after the ideas). Aim your ",
+    if (has_pair) "free-choice " else "", "ideas at them where you can, and cite their ids in 'addresses'.\n") else ""
   sys <- paste0(
     "CROSS-POLLINATE. You are the ", seat$label, " on an invention team. ", seat$persona, "\n",
     "Below are the team's first ideas. Produce ", n, " NEW ideas, each built from them: combine two ideas so each covers ",
@@ -988,6 +1001,7 @@ build_inv_crosspoll_messages <- function(profile, brief_text, seat, pool, n = 2,
     "marked '(your own idea)' are the ones you proposed earlier; build mostly on OTHER members' ideas, and when you ",
     "combine, prefer joining another member's idea with yours or with a third member's. Name the ideas you build on in ",
     "'parents' (their ids). A new idea must differ in principle from every parent, and say concretely how it works.\n",
+    pair_txt, gap_txt,
     .inv_lang_line(language), "\n",
     'Reply with JSON only: { "ideas": [ { "title": string, "summary": string, "mechanism": string, "', ex$name, '": string, ',
     '"novel_element": string, "addresses": [ids], "parents": [idea ids], "method": "CROSS_POLLINATION" } ] }')
@@ -997,7 +1011,10 @@ build_inv_crosspoll_messages <- function(profile, brief_text, seat, pool, n = 2,
     l <- .inv_idea_line(i, full = TRUE)
     if (seat$seat %in% (i$seats %||% character(0))) sub("^(\\[[^]]+\\])", "\\1 (your own idea)", l) else l
   }, "")
-  usr <- paste0(brief_text, "\nTHE TEAM'S IDEAS SO FAR:\n", paste(lines, collapse = "\n"))
+  gap_lines <- if (length(gaps)) paste0("\nNOT ADDRESSED BY ANY IDEA YET:\n", paste(vapply(gaps, function(o)
+    paste0("[", o$id, "] ", tolower(gsub("_", " ", o$kind)), ": ", o$text), ""), collapse = "\n"), "\n") else ""
+  usr <- paste0(brief_text, "\nTHE TEAM'S IDEAS SO FAR:\n", paste(lines, collapse = "\n"), "\n", gap_lines,
+                if (has_pair) paste0("\nYOUR ASSIGNED PAIR: [", pair[1], "] and [", pair[2], "]\n") else "")
   list(list(role = "system", content = sys), list(role = "user", content = usr))
 }
 
