@@ -186,6 +186,18 @@ inv_job_phase1 <- function(inv, cfg, seats, judge, n1 = 3, n2 = 2, shortlist_n =
   ctx <- if (isTRUE(online)) source_context(mailto = mailto, budget_secs = INV_PRIOR_SECS) else NULL
   inv_run_phase1(inv, cfg, seats, judge, n1, n2, shortlist_n, online, ctx, language, progress)
 }
+#' A manual combination: one seat combines the chosen ideas, then the new idea
+#' is checked (duplicate of an existing one? prior art). Never voted on.
+inv_job_combine <- function(inv, cfg, seat, ids, judge, direction = "", online = TRUE, mailto = "", language = "",
+                            progress = function(msg) NULL) {
+  progress(sprintf("Combining %s (%s on %s)...", paste(ids, collapse = " + "), seat$label, seat$provider))
+  before <- names(inv$ideas)
+  inv <- inv_combine(inv, cfg, seat, ids, direction, language)
+  new <- setdiff(names(inv$ideas), before)
+  if (!length(new)) return(inv)
+  ctx <- if (isTRUE(online)) source_context(mailto = mailto, budget_secs = INV_PRIOR_SECS) else NULL
+  inv_check_new_idea(inv, cfg, judge, new, ctx, online, language, progress)
+}
 #' Draft a profile for a custom kind of invention.
 inv_job_profile <- function(cfg, judge, description, language = "", progress = function(msg) NULL) {
   progress("Drafting a profile for this kind of invention...")

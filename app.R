@@ -413,6 +413,19 @@ ui <- page_navbar(
             downloadButton("inv_md", "Report (Markdown)", class = "btn-sm"),
             downloadButton("inv_csv", "Ideas (CSV)", class = "btn-sm"),
             actionButton("inv_reset", "New invention run", class = "btn-sm btn-outline-secondary")),
+        # Manual cross-pollination after a run (inv_combine): checked like the run's
+        # ideas, but never voted on -- so unranked; the user shortlists it or not.
+        div(style = "margin-top:10px;padding:8px 10px;border:1px solid #e3e3e3;border-radius:4px;",
+          tags$b("Combine ideas yourself"),
+          helpText("Select 2 to 4 ideas in the table (Ctrl-click or Shift-click) and combine them into one new idea. ",
+                   "It is checked for duplicates and, when the literature search is ticked in step 3, for prior art -- but it is ",
+                   "not voted on, so it stays unranked: shortlist it yourself if you want it. About 3-5 AI calls, a few cents, ",
+                   "1-3 minutes with the search."),
+          layout_columns(col_widths = c(4, 8),
+            selectInput("inv_comb_seat", "Combined by", choices = c("Automatic (a seat that wrote none of them)" = ""), width = "100%"),
+            textInput("inv_comb_note", "Direction (optional)", width = "100%",
+                      placeholder = "e.g. use the sensor of the first with the pricing of the second")),
+          actionButton("inv_combine", "Combine selected ideas", class = "btn-sm btn-primary")),
         uiOutput("inv_detail")
       )
     )
@@ -3902,7 +3915,20 @@ server <- function(input, output, session) {
     span(class = "small text-muted", sprintf(" About %d AI calls for ~%d ideas, $%.2f-$%.2f, roughly %d min. Runs in the background.",
                                              e$calls, e$ideas, e$low, e$high, max(1, e$minutes)))
   })
+  # A new run replaces every idea -- manual combinations too -- so ask first.
   observeEvent(input$inv_run, {
+    nm <- if (inv_present(rv$inv)) length(inv_manual(rv$inv)) else 0L
+    if (nm > 0 && !job_running("inv")) {
+      showModal(modalDialog(title = "Replace the ideas?",
+        sprintf("A new run replaces all the ideas of this run, including your %d manual combination%s. Download the report first if you want to keep %s.",
+                nm, if (nm > 1) "s" else "", if (nm > 1) "them" else "it"),
+        footer = tagList(modalButton("Cancel"), actionButton("inv_run_confirm", "Run anyway", class = "btn-danger"))))
+      return()
+    }
+    inv_start_run()
+  })
+  observeEvent(input$inv_run_confirm, { removeModal(); inv_start_run() })
+  inv_start_run <- function() {
     p <- inv_cur_profile()
     if (is.null(p)) { showNotification("Choose a kind of invention (or draft a custom profile) first.", type = "warning"); return() }
     if (job_running("inv")) { showNotification("Wait for the running invention job, or cancel it.", type = "warning"); return() }
@@ -3927,15 +3953,17 @@ server <- function(input, output, session) {
       showNotification(sprintf("%d ideas, %d after merging duplicates; %d shortlisted.", length(res$ideas), length(a),
                                sum(vapply(a, function(i) isTRUE(i$shortlisted), logical(1)))), type = "message", duration = 8)
     })
-  })
+  }
   output$inv_summary <- renderUI({
     inv <- rv$inv
     if (!inv_present(inv) || !length(inv$ideas)) return(helpText("No ideas yet."))
     a <- inv_active(inv)
     v <- table(factor(vapply(a, function(i) i$prior_art$verdict %||% "UNKNOWN", ""), levels = INV_VERDICTS))
     tagList(
-      p(tags$b(inv$type), sprintf(": %d ideas generated, %d after merging duplicates; %d shortlisted. Cost about $%.3f.",
-                                  length(inv$ideas), length(a), sum(vapply(a, function(i) isTRUE(i$shortlisted), logical(1))), inv_cost(inv, cfg$pricing))),
+      p(tags$b(inv$type), sprintf(": %d ideas generated, %d after merging duplicates; %d shortlisted%s. Cost about $%.3f.",
+                                  length(inv$ideas), length(a), sum(vapply(a, function(i) isTRUE(i$shortlisted), logical(1))),
+                                  { nm <- length(inv_manual(inv)); if (nm) sprintf("; %d manual combination%s (unranked)", nm, if (nm > 1) "s" else "") else "" },
+                                  inv_cost(inv, cfg$pricing))),
       p(class = "small text-muted", "Prior art: ", paste(sprintf("%s %d", .inv_verdict_text[names(v)], v)[v > 0], collapse = "; "), ". ",
         inv$profile$prior_art_note),
       if (length(inv$notes)) p(class = "small", style = "color:#B26A00;", paste(inv$notes, collapse = " ")))
@@ -3946,13 +3974,16 @@ server <- function(input, output, session) {
   })
   output$inv_table <- renderDT({
     d <- inv_df(); req(d)
-    show <- data.frame(Id = d$id, Rank = d$rank, Shortlist = ifelse(d$shortlisted, "yes", ""), Idea = d$title, Seats = d$seats,
+    show <- data.frame(Id = d$id, Rank = ifelse(d$manual, "manual", as.character(d$rank)), Shortlist = ifelse(d$shortlisted, "yes", ""), Idea = d$title, Seats = d$seats,
                        Method = tolower(gsub("_", " ", d$method)), `Prior art` = tolower(gsub("_", " ", d$prior_art)),
                        `Judge knows it` = tolower(gsub("_", " ", sub("NOT_KNOWN_TO_JUDGE", "", d$known))),
-                       Votes = d$votes, `Merged into` = d$merged_into, check.names = FALSE)
-    datatable(show, selection = "single", rownames = FALSE, options = list(pageLength = 15, dom = "tip"))
+                       Votes = ifelse(d$manual, "", format(d$votes)), `Merged into` = d$merged_into, check.names = FALSE)
+    datatable(show, selection = "multiple", rownames = FALSE, options = list(pageLength = 15, dom = "tip"))
   })
-  inv_selected <- function() { d <- inv_df(); s <- input$inv_table_rows_selected; if (is.null(d) || !length(s)) NULL else d$id[s] }
+  # Several rows can be selected (to combine them); the detail shows the last one clicked.
+  inv_selected_all <- function() { d <- inv_df(); s <- input$inv_table_rows_selected
+    if (is.null(d) || !length(s)) character(0) else d$id[s[s >= 1 & s <= nrow(d)]] }
+  inv_selected <- function() { ids <- inv_selected_all(); if (length(ids)) ids[length(ids)] else NULL }
   output$inv_detail <- renderUI({
     id <- inv_selected(); if (is.null(id)) return(NULL)
     inv <- rv$inv; i <- inv$ideas[[id]]; pr <- inv$profile; pa <- i$prior_art %||% list()
@@ -3962,11 +3993,13 @@ server <- function(input, output, session) {
       if (nzchar(i$extra)) p(tags$b(pr$idea_extra$label, ": "), i$extra),
       if (nzchar(i$novel_element)) p(tags$b("Claimed new element: "), i$novel_element),
       if (length(i$addresses)) p(tags$b("Addresses: "), paste(i$addresses, collapse = ", ")),
-      p(class = "text-muted", sprintf("From %s; %s; round %d%s%s. %s / %s.", paste(inv_seat_labels(pr, i$seats), collapse = ", "),
-        tolower(gsub("_", " ", i$method)), i$round, if (length(i$parents)) paste0("; builds on ", paste(i$parents, collapse = ", "),
+      p(class = "text-muted", sprintf("From %s; %s%s%s. %s / %s.", paste(inv_seat_labels(pr, i$seats), collapse = ", "),
+        if (isTRUE(i$manual)) paste0("manual combination of the ideas you chose", if (nzchar(i$direction %||% "")) paste0(" (direction: \"", i$direction, "\")") else "")
+        else sprintf("%s; round %d", tolower(gsub("_", " ", i$method)), i$round), if (length(i$parents)) paste0("; builds on ", paste(i$parents, collapse = ", "),
                                                                                     if (isTRUE(i$assigned_pair)) " (its assigned pair)" else "") else "",
         if (length(i$merged_from)) paste0("; merged with ", paste(i$merged_from, collapse = ", ")) else "", i$provider, i$model)),
       if (!is.null(i$merged_into)) p(class = "text-muted", "Merged into ", i$merged_into, "."),
+      if (isTRUE(i$manual) && is.null(i$merged_into)) p(style = "color:#B26A00;", "Added after the vote, so not voted on and unranked. Shortlist it yourself if you want it in the report's shortlist."),
       if (!is.null(i$note)) p(class = "text-muted", i$note),
       p(tags$b("Prior art: "), .inv_verdict_text[[pa$verdict %||% "UNKNOWN"]],
         if (nzchar(pa$difference %||% "")) paste0(". Difference: ", pa$difference) else "",
@@ -3987,12 +4020,58 @@ server <- function(input, output, session) {
       if (length(i$votes)) p(tags$b(sprintf("Votes (%s points): ", i$vote_points %||% 0)),
         paste(vapply(i$votes, function(v) sprintf("%s (%d): %s", v$seat_label, as.integer(v$points), v$reason), ""), collapse = " | ")))
   })
+  # Every selected idea flips; merged ones are skipped.
   observeEvent(input$inv_toggle, {
-    id <- inv_selected()
-    if (is.null(id)) { showNotification("Select an idea in the table first.", type = "warning"); return() }
+    ids <- inv_selected_all()
+    if (!length(ids)) { showNotification("Select an idea in the table first.", type = "warning"); return() }
     if (job_running("inv")) { showNotification("Wait for the running invention job.", type = "warning"); return() }
-    if (!is.null(rv$inv$ideas[[id]]$merged_into)) { showNotification("A merged idea cannot be shortlisted; pick the one it was merged into.", type = "warning"); return() }
-    rv$inv <- inv_toggle_shortlist(rv$inv, id)
+    merged <- ids[vapply(ids, function(id) !is.null(rv$inv$ideas[[id]]$merged_into), logical(1))]
+    if (length(merged)) showNotification(paste0("A merged idea cannot be shortlisted; pick the one it was merged into (skipped ",
+                                                paste(merged, collapse = ", "), ")."), type = "warning")
+    inv <- rv$inv
+    for (id in setdiff(ids, merged)) inv <- inv_toggle_shortlist(inv, id)
+    rv$inv <- inv
+  })
+  # Seats offered for a manual combination: those of the providers ticked in step 3.
+  observe({
+    sp <- inv_seats_now()
+    ch <- c("Automatic (a seat that wrote none of them)" = "",
+            if (length(sp)) stats::setNames(vapply(sp, `[[`, "", "seat"), vapply(sp, function(s) sprintf("%s (%s)", s$label, s$provider), "")))
+    cur <- isolate(input$inv_comb_seat) %||% ""
+    updateSelectInput(session, "inv_comb_seat", choices = ch, selected = if (cur %in% ch) cur else "")
+  })
+  observeEvent(input$inv_combine, {
+    ids <- inv_selected_all(); inv <- rv$inv
+    if (!inv_present(inv) || !length(inv$ideas)) { showNotification("Run the idea generation first.", type = "warning"); return() }
+    if (length(ids) < 2 || length(ids) > INV_COMBINE_MAX) {
+      showNotification(sprintf("Select 2 to %d ideas in the table (Ctrl-click or Shift-click); %d selected.", INV_COMBINE_MAX, length(ids)), type = "warning"); return() }
+    if (job_running("inv")) { showNotification("Wait for the running invention job, or cancel it.", type = "warning"); return() }
+    merged <- ids[vapply(ids, function(id) !is.null(inv$ideas[[id]]$merged_into), logical(1))]
+    if (length(merged)) { showNotification(paste0(paste(merged, collapse = ", "), " was merged into another idea; select that one instead."), type = "warning"); return() }
+    sp <- inv_seats_now(); if (!length(sp)) { showNotification("Choose at least one provider for the seats (step 3).", type = "warning"); return() }
+    j <- inv_judge(); if (is.null(j)) { showNotification("Choose a judge provider.", type = "warning"); return() }
+    want <- input$inv_comb_seat %||% ""
+    seat <- if (nzchar(want)) { m <- Filter(function(s) identical(s$seat, want), sp); if (length(m)) m[[1]] }
+    if (is.null(seat)) seat <- inv_pick_combiner(sp, inv$ideas[ids])
+    secrets <- character(0); secrets[[paste0("seat_", seat$provider)]] <- resolve_api_key(cfg, seat$provider, rv$ui_keys)
+    seat$key <- bg_secret(paste0("seat_", seat$provider))
+    jb <- inv_judge_bg(j)
+    token <- rv$inv_token; n_usage <- length(inv$usage); n_notes <- length(inv$notes); before <- names(inv$ideas)
+    args <- list(inv = inv, cfg = cfg, seat = seat, ids = ids, judge = jb$judge, direction = input$inv_comb_note %||% "",
+                 online = isTRUE(input$inv_online), mailto = trimws(input$cae_crossref_email %||% ""), language = input$language %||% "")
+    job_start("inv", "inv_job_combine", args, c(secrets, jb$secrets), label = "Manual combination", on_done = function(js) {
+      res <- inv_job_result(js, token, n_usage, n_notes, "Manual combination"); if (is.null(res)) return(invisible())
+      rv$inv <- res
+      new <- setdiff(names(res$ideas), before)
+      if (!length(new)) { showNotification("The combination produced no idea (see the log).", type = "error", duration = 10); return(invisible()) }
+      i <- res$ideas[[new[1]]]
+      if (!is.null(i$merged_into))
+        showNotification(sprintf("%s (%s) repeats %s, so it was merged into it.", new[1], i$title, i$merged_into), type = "warning", duration = 12)
+      else {
+        showNotification(sprintf("%s added: %s. Unranked -- shortlist it if you want it.", new[1], i$title), type = "message", duration = 10)
+        updateTextInput(session, "inv_comb_note", value = "")
+      }
+    })
   })
   output$inv_md <- downloadHandler(
     filename = function() paste0("invention_", format(Sys.time(), "%Y%m%d_%H%M"), ".md"),

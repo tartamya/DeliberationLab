@@ -1018,6 +1018,39 @@ build_inv_crosspoll_messages <- function(profile, brief_text, seat, pool, n = 2,
   list(list(role = "system", content = sys), list(role = "user", content = usr))
 }
 
+#' A manual combination: the user chose the ideas (and may give a direction);
+#' the seat writes ONE new idea from them.
+build_inv_combine_messages <- function(profile, brief_text, seat, ideas, direction = "", language = "") {
+  ex <- profile$idea_extra; ids <- vapply(ideas, `[[`, "", "idea_id")
+  sys <- paste0(
+    "COMBINE IDEAS. You are the ", seat$label, " on an invention team. ", seat$persona, "\n",
+    "The person leading the effort has chosen ", length(ideas), " of the team's ideas to be combined into ONE new invention. ",
+    "Find how the working principle of one can cover the weakness of another, or what new working principle they ",
+    "suggest together. The result must differ in principle from each of them -- not restate one with a feature of ",
+    "another bolted on -- and say concretely how it works. Name all of them in 'parents'.",
+    if (nzchar(direction)) " The person has also given a direction (after the ideas): follow it unless it contradicts the brief, and say so if it does." else "",
+    "\n", .inv_lang_line(language), "\n",
+    'Reply with JSON only: { "ideas": [ { "title": string, "summary": string, "mechanism": string, "', ex$name, '": string, ',
+    '"novel_element": string, "addresses": [ids], "parents": [idea ids], "method": "CROSS_POLLINATION" } ] } -- exactly one idea.')
+  usr <- paste0(brief_text, "\nIDEAS TO COMBINE:\n", paste(vapply(ideas, .inv_idea_line, "", full = TRUE), collapse = "\n"), "\n",
+                if (nzchar(direction)) paste0("\nDIRECTION FROM THE PERSON: ", direction, "\n") else "",
+                "\nCombine: ", paste0("[", ids, "]", collapse = " + "), "\n")
+  list(list(role = "system", content = sys), list(role = "user", content = usr))
+}
+
+#' Is one new idea the same invention as any existing one?
+build_inv_same_messages <- function(idea, others, language = "") {
+  sys <- paste0(
+    "SAME IDEA CHECK. Decide whether the NEW idea is essentially THE SAME invention as one of the EXISTING ideas: the same ",
+    "working principle, differing only in wording or minor detail. Ideas with the same goal but a different mechanism are ",
+    "NOT the same. A combination that merely restates one of the ideas it was built from IS the same as that idea. ",
+    "Most new ideas are not duplicates; answer \"\" when in doubt.\n", .inv_lang_line(language), "\n",
+    'Reply with JSON only: { "same_as": "the existing idea id, or empty", "why": string }')
+  usr <- paste0("NEW IDEA:\n", .inv_idea_line(idea, full = TRUE), "\n\nEXISTING IDEAS:\n",
+                paste(vapply(others, .inv_idea_line, "", full = TRUE), collapse = "\n"))
+  list(list(role = "system", content = sys), list(role = "user", content = usr))
+}
+
 build_inv_merge_messages <- function(ideas, language = "") {
   sys <- paste0(
     "DUPLICATE IDEAS. Find ideas in the list that are essentially THE SAME invention: the same working principle, ",

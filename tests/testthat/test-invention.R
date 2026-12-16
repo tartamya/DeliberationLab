@@ -14,7 +14,7 @@ idea_reply <- function(tag, n = 3, parents = NULL) list(ideas = lapply(seq_len(n
   if (!is.null(parents)) list(parents = parents, method = "CROSS_POLLINATION"))))
 
 script_inv <- function(env = parent.frame(), fail = character(0), merge_groups = list(), compare = NULL, votes = NULL,
-                       follow_pairs = FALSE) {
+                       follow_pairs = FALSE, same_as = "") {
   calls <- new.env(); calls$n <- list(); calls$msgs <- list()
   orig <- get("llm_json", envir = globalenv())
   fake <- function(cfg, provider_id, messages, api_key, ...) {
@@ -39,6 +39,9 @@ script_inv <- function(env = parent.frame(), fail = character(0), merge_groups =
                else list("IDEA-000001", "IDEA-999999")
         ok(idea_reply(paste0("X", calls$n[[task]]), 2, parents = par)) },
       "DUPLICATE IDEAS" = ok(list(groups = merge_groups)),
+      "COMBINE IDEAS" = { cm <- sub("^.*\nCombine: ([^\n]*)\n.*$", "\\1", usr)
+        ok(idea_reply(paste0("M", calls$n[[task]]), 1, parents = as.list(regmatches(cm, gregexpr("IDEA-[0-9]{6}", cm))[[1]]))) },
+      "SAME IDEA CHECK" = ok(list(same_as = same_as, why = "same principle")),
       "SEARCH QUERIES" = ok(list(queries = lapply(regmatches(usr, gregexpr("IDEA-[0-9]{6}", usr))[[1]], function(id)
                                    list(idea_id = id, queries = list(paste("query for", id)))))),
       "PRIOR ART COMPARISON" = ok(compare %||% list(closest = list(list(ref = "R1", relation = "CLOSE", shared = "cooling",
@@ -579,4 +582,145 @@ test_that("the run record and report show round-2 providers and assigned pairs",
   again <- inv_run_phase1(inv, CFG, sp, JUDGE, n1 = 1, n2 = 0, online = FALSE)  # no round 2: no stale round-2 record
   expect_null(again$round2)
   e1 <- inv_estimate(CFG, sp, JUDGE, 3, 2, TRUE); expect_gt(e1$high, 0)
+})
+
+# ---- manual combinations after a run (2026-12-16) ---------------------------------------------------------
+# A finished, offline run: Engineer (deepseek) IDEA-1..2, Analogist (mistral) 3..4, Combiner (deepseek) 5..6, then 7..9 combined.
+manual_fixture <- function() {
+  sp <- inv_seat_plan(iprof(), c("deepseek", "mistral"))[1:3]
+  list(sp = sp, inv = inv_run_phase1(with_brief(), CFG, sp, JUDGE, n1 = 2, n2 = 1, shortlist_n = 3, online = FALSE))
+}
+
+test_that("the automatic combiner is a seat that wrote none of the ideas, on another model if possible", {
+  sp <- inv_seat_plan(iprof(), c("deepseek", "mistral"))[1:3]
+  ideas <- list(list(seats = "ENGINEER", provider = "deepseek"), list(seats = "ANALOGIST", provider = "mistral"))
+  expect_equal(inv_pick_combiner(sp, ideas)$seat, "COMBINER")                       # wrote none of them
+  ideas2 <- list(list(seats = "ENGINEER", provider = "deepseek"), list(seats = "COMBINER", provider = "deepseek"))
+  expect_equal(inv_pick_combiner(sp, ideas2)$seat, "ANALOGIST")                     # and on mistral, not deepseek
+  expect_null(inv_pick_combiner(list(), ideas))
+})
+
+test_that("a manual combination: one call, the user's ideas and direction, credited, checked, never ranked", {
+  calls <- script_inv(); f <- manual_fixture(); inv <- f$inv
+  ranks <- vapply(inv_active(inv), function(i) as.integer(i$rank %||% NA), integer(1))
+  n_calls <- length(calls$msgs)
+  ids <- c("IDEA-000002", "IDEA-000004")
+  out <- inv_combine(inv, CFG, f$sp[[3]], ids, direction = "use the valve of one with the box of the other")
+  cm <- calls$msgs[(n_calls + 1):length(calls$msgs)]
+  expect_equal(vapply(cm, `[[`, "", "task"), "COMBINE IDEAS")
+  u <- cm[[1]]$messages[[2]]$content
+  expect_match(u, "[IDEA-000002] + [IDEA-000004]", fixed = TRUE)
+  expect_match(u, "DIRECTION FROM THE PERSON: use the valve", fixed = TRUE)
+  expect_false(grepl("[IDEA-000001]", u, fixed = TRUE))                             # only the chosen ideas
+  new <- setdiff(names(out$ideas), names(inv$ideas)); expect_length(new, 1)
+  i <- out$ideas[[new]]
+  expect_true(i$manual); expect_equal(i$round, 3L); expect_equal(i$parents, ids); expect_equal(i$method, "CROSS_POLLINATION")
+  expect_equal(i$seats, "COMBINER"); expect_null(i$rank); expect_null(i$score)
+  expect_setequal(inv_contributors(out, i), c("COMBINER", "ENGINEER", "ANALOGIST"))  # parents' authors credited
+  expect_equal(tail(vapply(out$usage, `[[`, "", "call_type"), 1), "invention manual combination")
+  # checked: no duplicate -> prior art for this idea only; the run's ideas and ranks untouched
+  n2 <- length(calls$msgs)
+  chk <- inv_check_new_idea(out, CFG, JUDGE, new, online = FALSE)
+  expect_equal(vapply(calls$msgs[(n2 + 1):length(calls$msgs)], `[[`, "", "task"), c("SAME IDEA CHECK", "PRIOR ART COMPARISON"))
+  expect_equal(chk$ideas[[new]]$prior_art$verdict, "NOT_SEARCHED")
+  expect_null(chk$ideas[[new]]$merged_into)
+  expect_equal(vapply(chk$ideas[names(ranks)], function(i) as.integer(i$rank %||% NA), integer(1)), ranks)
+  expect_identical(chk$ideas[names(inv$ideas)], out$ideas[names(inv$ideas)])
+  expect_equal(nrow(inv_ideas_df(chk)), length(chk$ideas)); expect_true(inv_ideas_df(chk)$manual[nrow(inv_ideas_df(chk))])
+  # the user may shortlist it; the report says it was not voted on
+  chk <- inv_toggle_shortlist(chk, new)
+  md <- inv_report_md(chk)
+  expect_match(md, "manual combination, chosen by the user", fixed = TRUE)
+  expect_match(md, "none -- added after the vote, so unranked", fixed = TRUE)
+  expect_match(md, "direction given: \"use the valve", fixed = TRUE)
+  expect_match(md, "manual, unranked (from IDEA-000002 IDEA-000004)", fixed = TRUE)
+  expect_match(md, "Manual combinations after the run: 1", fixed = TRUE)
+  # a new run replaces it
+  again <- inv_run_phase1(chk, CFG, f$sp[1], JUDGE, n1 = 1, n2 = 0, online = FALSE)
+  expect_length(inv_manual(again), 0)
+})
+
+test_that("a manual combination that repeats an idea is merged into it -- never the other way -- and not searched", {
+  calls <- script_inv(same_as = "IDEA-000004"); f <- manual_fixture()
+  out <- inv_combine(f$inv, CFG, f$sp[[3]], c("IDEA-000002", "IDEA-000004"))
+  new <- setdiff(names(out$ideas), names(f$inv$ideas))
+  n <- length(calls$msgs)
+  chk <- inv_check_new_idea(out, CFG, JUDGE, new, online = FALSE)
+  expect_equal(chk$ideas[[new]]$merged_into, "IDEA-000004")
+  expect_match(chk$ideas[[new]]$note, "same invention as IDEA-000004: same principle")
+  expect_true(new %in% chk$ideas[["IDEA-000004"]]$merged_from)
+  expect_null(chk$ideas[["IDEA-000004"]]$merged_into)
+  expect_equal(chk$ideas[["IDEA-000004"]]$rank, f$inv$ideas[["IDEA-000004"]]$rank)
+  expect_false("PRIOR ART COMPARISON" %in% vapply(calls$msgs[(n + 1):length(calls$msgs)], `[[`, "", "task"))
+  # an id the judge made up is ignored: kept as new, and checked
+  calls2 <- script_inv(same_as = "IDEA-999999")
+  chk2 <- inv_check_new_idea(out, CFG, JUDGE, new, online = FALSE)
+  expect_null(chk2$ideas[[new]]$merged_into); expect_equal(chk2$ideas[[new]]$prior_art$verdict, "NOT_SEARCHED")
+  # a failed check keeps it, with a note
+  calls3 <- script_inv(fail = "SAME IDEA CHECK")
+  chk3 <- inv_check_new_idea(out, CFG, JUDGE, new, online = FALSE)
+  expect_null(chk3$ideas[[new]]$merged_into); expect_match(tail(chk3$notes, 1), "duplicate check of .* failed")
+})
+
+test_that("prior art for one idea searches only that idea and keeps the run's search statistics", {
+  calls <- script_inv(); f <- manual_fixture()
+  inv <- f$inv; inv$search_stats <- list(requests = 99)
+  out <- inv_combine(inv, CFG, f$sp[[3]], c("IDEA-000001", "IDEA-000003")); new <- setdiff(names(out$ideas), names(inv$ideas))
+  n <- length(calls$msgs)
+  chk <- inv_prior_art(out, CFG, JUDGE, lit_ctx(), online = TRUE, ids = new)
+  t <- vapply(calls$msgs[(n + 1):length(calls$msgs)], `[[`, "", "task")
+  expect_equal(t, c("SEARCH QUERIES", "PRIOR ART COMPARISON"))
+  expect_false(grepl("IDEA-000001", calls$msgs[[n + 1]]$messages[[2]]$content))
+  expect_equal(chk$ideas[[new]]$prior_art$verdict, "CLOSE")
+  expect_equal(chk$search_stats$requests, 99)
+})
+
+test_that("bad manual combinations are refused with a note, and a failed call adds nothing", {
+  calls <- script_inv(); f <- manual_fixture(); inv <- f$inv
+  merged <- inv; merged$ideas[["IDEA-000003"]]$merged_into <- "IDEA-000001"
+  expect_match(tail(inv_combine(merged, CFG, f$sp[[1]], c("IDEA-000003", "IDEA-000002"))$notes, 1), "not an active idea")
+  expect_match(tail(inv_combine(inv, CFG, f$sp[[1]], "IDEA-000002")$notes, 1), "needs 2 to 4 ideas")
+  expect_match(tail(inv_combine(inv, CFG, f$sp[[1]], sprintf("IDEA-%06d", 1:5))$notes, 1), "needs 2 to 4 ideas")
+  expect_match(tail(inv_combine(inv, CFG, NULL, c("IDEA-000001", "IDEA-000003"))$notes, 1), "no seat")
+  bad <- script_inv(fail = "COMBINE IDEAS")
+  out <- inv_combine(inv, CFG, f$sp[[1]], c("IDEA-000001", "IDEA-000003"))
+  expect_equal(names(out$ideas), names(inv$ideas)); expect_match(tail(out$notes, 1), "failed")
+  r <- inv_job_combine(inv, CFG, f$sp[[1]], c("IDEA-000001", "IDEA-000003"), JUDGE, online = FALSE)   # the job stops there too
+  expect_equal(names(r$ideas), names(inv$ideas))
+})
+
+test_that("the Invention tab: combine selected ideas, unranked; a new run asks before replacing them (testServer)", {
+  e <- load_app_env()
+  orig <- get("llm_json", envir = e)
+  calls <- script_inv()
+  assign("llm_json", get("llm_json", envir = globalenv()), envir = e)
+  withr::defer(assign("llm_json", orig, envir = e))
+  shiny::testServer(e$server, {
+    session$setInputs(inv_type = DEV, inv_provider = "deepseek", inv_model = "", inv_providers = c("deepseek"),
+                      inv_problem = "Vaccines spoil in rural clinics without power", inv_n1 = 2, inv_n2 = 0, inv_short = 3,
+                      inv_online = FALSE, language = "", inv_comb_seat = "", inv_comb_note = "")
+    session$setInputs(inv_brief_btn = 1)
+    session$setInputs(inv_bf_function = "Keep vaccines at 2-8 C", inv_opps = c("OPP-1"), inv_opps_extra = "")
+    session$setInputs(inv_run = 1)
+    n0 <- length(rv$inv$ideas); expect_gt(n0, 2)
+    session$setInputs(inv_table_rows_selected = 1, inv_combine = 1)              # one idea: refused
+    expect_length(rv$inv$ideas, n0)
+    d <- inv_df(); pick <- d$id[1:2]
+    session$setInputs(inv_table_rows_selected = 1:2, inv_comb_note = "join them", inv_combine = 2)
+    expect_length(rv$inv$ideas, n0 + 1)
+    new <- tail(names(rv$inv$ideas), 1); i <- rv$inv$ideas[[new]]
+    expect_true(i$manual); expect_equal(i$parents, pick); expect_equal(i$direction, "join them")
+    expect_equal(i$prior_art$verdict, "NOT_SEARCHED")
+    expect_true(any(vapply(rv$usage_log, `[[`, "", "call_type") == "invention manual combination"))
+    d <- inv_df(); expect_equal(tail(d$id, 1), new)
+    session$setInputs(inv_table_rows_selected = c(1, nrow(d)))                    # detail: the last clicked
+    expect_match(paste(as.character(output$inv_detail$html)), "unranked")
+    expect_match(paste(as.character(output$inv_summary$html)), "1 manual combination (unranked)", fixed = TRUE)
+    session$setInputs(inv_toggle = 1)                                             # both selected flip
+    expect_true(isTRUE(rv$inv$ideas[[new]]$shortlisted))
+    session$setInputs(inv_run = 2)                                                # asks first: nothing replaced yet
+    expect_true(new %in% names(rv$inv$ideas))
+    session$setInputs(inv_run_confirm = 1)                                        # confirmed: a fresh run
+    expect_length(inv_manual(rv$inv), 0)
+  })
 })

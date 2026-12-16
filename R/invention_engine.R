@@ -80,6 +80,7 @@ INV_PRIOR_QUERIES <- 3L
 INV_PRIOR_SECS <- 300         # time budget for all literature searches of a run
 INV_VOTE_TOP <- 5L
 INV_QUERY_BATCH <- 15L
+INV_COMBINE_MAX <- 4L         # ideas the user may combine by hand at once
 
 # A field of a parsed reply element that may be an object or a bare string.
 .inv_get <- function(x, k) if (is.list(x)) x[[k]] else NULL
@@ -496,8 +497,11 @@ inv_judge_prior_art <- function(idea, recs, parsed) {
 }
 
 #' Prior art for every active idea: queries (batched), searches, comparison.
-inv_prior_art <- function(inv, cfg, judge, ctx = NULL, online = TRUE, language = "", progress = NULL) {
+#' @param ids only these ideas (a manual combination checked after the run);
+#'   NULL = every active idea. The run's search statistics are kept then.
+inv_prior_art <- function(inv, cfg, judge, ctx = NULL, online = TRUE, language = "", progress = NULL, ids = NULL) {
   act <- inv_active(inv)
+  if (!is.null(ids)) act <- act[intersect(ids, names(act))]
   if (!length(act)) return(inv)
   online <- isTRUE(online)
   if (online) ctx <- ctx %||% source_context(budget_secs = INV_PRIOR_SECS)
@@ -553,7 +557,7 @@ inv_prior_art <- function(inv, cfg, judge, ctx = NULL, online = TRUE, language =
     if (!is.null(base$verdict)) j$verdict <- base$verdict          # no records: the search status stands
     inv$ideas[[id]]$prior_art <- c(pa, j, list(note = base$note))
   }
-  if (online) inv$search_stats <- list(requests = ctx$state$requests, cached = ctx$state$cached, failed = ctx$state$failed, down = ctx$state$down)
+  if (online && is.null(ids)) inv$search_stats <- list(requests = ctx$state$requests, cached = ctx$state$cached, failed = ctx$state$failed, down = ctx$state$down)
   inv
 }
 
@@ -624,6 +628,77 @@ inv_toggle_shortlist <- function(inv, id) {
   if (!is.null(inv$ideas[[id]]) && is.null(inv$ideas[[id]]$merged_into))
     inv$ideas[[id]]$shortlisted <- !isTRUE(inv$ideas[[id]]$shortlisted)
   inv
+}
+
+# ---- 7. manual combinations (after a run) ----------------------------------------------------------------
+# The user picks 2-4 ideas from the table; one seat combines them into one new
+# idea, which is then checked like the run's ideas -- duplicates, prior art --
+# but never voted on: the vote compared every idea in one go, and a late idea
+# scored against it would not be comparable. So a manual combination stays
+# UNRANKED (no rank, score or votes) and the user decides whether to shortlist
+# it. A new run replaces the ideas, manual ones included (the tab asks first).
+
+inv_manual <- function(inv) Filter(function(i) isTRUE(i$manual), inv$ideas %||% list())
+
+#' The seat to combine, when the user leaves it to the program: one that wrote
+#' none of the ideas, and failing that, one on a model that wrote none of them.
+inv_pick_combiner <- function(seats, ideas) {
+  if (!length(seats)) return(NULL)
+  authors <- unique(unlist(lapply(ideas, function(i) i$seats)))
+  provs <- unique(vapply(ideas, function(i) i$provider %||% "", ""))
+  cost <- vapply(seats, function(s) 2 * (s$seat %in% authors) + (s$provider %in% provs), numeric(1))
+  seats[[order(cost, seq_along(seats))[1]]]
+}
+
+#' One seat combines the chosen ideas into ONE new idea. Its parents are the
+#' chosen ideas (the user's choice is the lineage), so inv_contributors() credits
+#' their authors as for a round-2 combination.
+#' @param ids 2-4 active idea ids; seat: a seat with provider, key, fallbacks
+#' @param direction the user's optional instruction ("use A's sensor with B's pricing")
+inv_combine <- function(inv, cfg, seat, ids, direction = "", language = "") {
+  ids <- unique(ids %||% character(0)); act <- inv_active(inv)
+  bad <- setdiff(ids, names(act))
+  if (length(bad)) { inv$notes <- c(inv$notes, paste0("Manual combination: not an active idea (merged or unknown): ", paste(bad, collapse = ", "), ".")); return(inv) }
+  if (length(ids) < 2 || length(ids) > INV_COMBINE_MAX) {
+    inv$notes <- c(inv$notes, sprintf("Manual combination needs 2 to %d ideas (%d chosen).", INV_COMBINE_MAX, length(ids))); return(inv) }
+  if (is.null(seat)) { inv$notes <- c(inv$notes, "Manual combination: no seat to combine (choose a provider for the seats)."); return(inv) }
+  direction <- trimws(direction %||% "")
+  r <- .inv_llm(cfg, seat, build_inv_combine_messages(inv$profile, inv_brief_text(inv), seat, act[ids], direction, language),
+                temperature = 0.8)
+  inv <- .inv_use(inv, r, "invention manual combination", seat)
+  if (!isTRUE(r$ok) || is.null(r$parsed)) {
+    inv$notes <- c(inv$notes, sprintf("Manual combination of %s by %s failed (%s).", paste(ids, collapse = ", "), seat$label, .inv_fail(r))); return(inv) }
+  x <- (r$parsed$ideas %||% list(r$parsed))[[1]]
+  idea <- if (is.list(x)) .inv_idea(x, seat, r, 2L, seat$methods, vapply(.inv_opps(inv), `[[`, "", "id"), parents_ok = ids,
+                                    extra_name = inv$profile$idea_extra$name) else NULL
+  if (is.null(idea)) {
+    inv$notes <- c(inv$notes, sprintf("Manual combination of %s by %s came back without a title or a mechanism.", paste(ids, collapse = ", "), seat$label)); return(inv) }
+  idea$round <- 3L; idea$parents <- ids; idea$manual <- TRUE; idea$direction <- direction
+  .inv_add_idea(inv, idea)
+}
+
+#' Check one new idea against the others: is it the same invention as one of
+#' them (one judge call)? If so it is merged into that one -- never the other
+#' way, so the run's voted ideas are left as they were. Otherwise its prior art
+#' is checked as in the run.
+inv_check_new_idea <- function(inv, cfg, judge, id, ctx = NULL, online = TRUE, language = "", progress = NULL) {
+  idea <- inv$ideas[[id]]; if (is.null(idea) || !is.null(idea$merged_into)) return(inv)
+  others <- inv_active(inv); others <- others[setdiff(names(others), id)]
+  if (length(others)) {
+    if (is.function(progress)) progress(sprintf("Checking whether %s repeats an existing idea...", id))
+    r <- .inv_llm(cfg, judge, build_inv_same_messages(idea, others, language))
+    inv <- .inv_use(inv, r, "invention same-idea check", judge)
+    same <- if (isTRUE(r$ok) && is.list(r$parsed)) .cae_str(r$parsed$same_as) else ""
+    if (!isTRUE(r$ok) || is.null(r$parsed)) inv$notes <- c(inv$notes, sprintf("The duplicate check of %s failed (%s); kept as new.", id, .inv_fail(r)))
+    if (nzchar(same) && same %in% names(others)) {
+      inv$ideas[[id]]$merged_into <- same
+      inv$ideas[[id]]$note <- paste0("Judged the same invention as ", same, if (nzchar(.cae_str(r$parsed$why))) paste0(": ", .cae_str(r$parsed$why)) else "", ".")
+      inv$ideas[[same]]$merged_from <- c(inv$ideas[[same]]$merged_from, id)
+      return(inv)
+    }
+  }
+  if (isTRUE(online)) ctx <- ctx %||% source_context(budget_secs = INV_PRIOR_SECS)
+  inv_prior_art(inv, cfg, judge, ctx, online, language, progress, ids = id)
 }
 
 # ---- the whole of phase 1 ------------------------------------------------------------------------------
@@ -697,6 +772,8 @@ inv_ideas_df <- function(inv) {
     shortlisted = vapply(inv$ideas, function(i) isTRUE(i$shortlisted), logical(1)),
     title = g(function(i) i$title), seats = g(function(i) paste(inv_seat_labels(inv$profile, i$seats), collapse = ", ")),
     method = g(function(i) i$method), round = vapply(inv$ideas, function(i) as.integer(i$round), integer(1)),
+    manual = vapply(inv$ideas, function(i) isTRUE(i$manual), logical(1)),
+    parents = g(function(i) paste(i$parents %||% character(0), collapse = " ")),
     prior_art = g(function(i) i$prior_art$verdict %||% ""),
     known = g(function(i) i$prior_art$known$status %||% ""),
     votes = vapply(inv$ideas, function(i) as.numeric(i$vote_points %||% 0), numeric(1)),
@@ -731,9 +808,12 @@ inv_report_md <- function(inv, usage_cost = NA) {
              if (nzchar(i$extra)) line("- **", p$idea_extra$label, ":** ", i$extra),
              if (nzchar(i$novel_element)) line("- **Claimed new element:** ", i$novel_element),
              if (length(i$addresses)) line("- **Addresses:** ", paste(i$addresses, collapse = ", ")),
-             line("- **From:** ", paste(inv_seat_labels(p, i$seats), collapse = ", "), " (", tolower(gsub("_", " ", i$method)), ", round ", i$round, ")",
+             line("- **From:** ", paste(inv_seat_labels(p, i$seats), collapse = ", "),
+                  if (isTRUE(i$manual)) " (manual combination, chosen by the user" else line(" (", tolower(gsub("_", " ", i$method)), ", round ", i$round),
+                  ")",
                   if (length(i$parents)) line("; builds on ", paste(i$parents, collapse = ", "),
-                                              if (isTRUE(i$assigned_pair)) " (its assigned pair)" else "") else ""),
+                                              if (isTRUE(i$assigned_pair)) " (its assigned pair)" else "") else "",
+                  if (nzchar(i$direction %||% "")) line("; direction given: \"", i$direction, "\"") else ""),
              line("- **Prior art:** ", .inv_verdict_text[[pa$verdict %||% "UNKNOWN"]],
                   if (nzchar(pa$difference %||% "")) line(". Difference: ", pa$difference) else ""),
              if (!is.null(pa$known) && !identical(pa$known$status, "NOT_KNOWN_TO_JUDGE"))
@@ -742,14 +822,18 @@ inv_report_md <- function(inv, usage_cost = NA) {
     for (cl in head(pa$closest %||% list(), 3))
       out <- c(out, line("  - ", tolower(gsub("_", " ", cl$relation)), ": ", cl$title, " (", if (is.na(cl$year)) "n.d." else cl$year,
                          if (nzchar(cl$doi)) line(", doi:", cl$doi) else "", ")", if (nzchar(cl$difference)) line(" -- ", cl$difference) else ""))
-    out <- c(out, line("- **Votes:** ", i$vote_points %||% 0, " points", if (length(i$votes))
+    out <- c(out, if (isTRUE(i$manual)) "- **Votes:** none -- added after the vote, so unranked; shortlisted by the user"
+      else line("- **Votes:** ", i$vote_points %||% 0, " points", if (length(i$votes))
       line(" (", paste(vapply(i$votes, function(v) line(v$seat_label, ": ", v$reason), ""), collapse = "; "), ")") else ""), "")
   }
   df <- inv_ideas_df(inv)
   out <- c(out, "## All ideas", "", "| Id | Idea | Seats | Prior art | Judge knows it? | Votes | Status |", "|---|---|---|---|---|---|---|",
            apply(df, 1, function(r) line("| ", r[["id"]], " | ", gsub("\\|", "/", r[["title"]]), " | ", r[["seats"]], " | ",
                                          tolower(gsub("_", " ", r[["prior_art"]])), " | ", tolower(gsub("_", " ", sub("NOT_KNOWN_TO_JUDGE", "", r[["known"]]))), " | ", trimws(r[["votes"]]), " | ",
-                                         if (nzchar(r[["merged_into"]])) line("merged into ", r[["merged_into"]]) else if (identical(trimws(r[["shortlisted"]]), "TRUE")) "shortlisted" else "", " |")), "")
+                                         if (nzchar(r[["merged_into"]])) line("merged into ", r[["merged_into"]])
+                                         else paste(c(if (identical(trimws(r[["shortlisted"]]), "TRUE")) "shortlisted",
+                                                      if (identical(trimws(r[["manual"]]), "TRUE")) line("manual, unranked (from ", r[["parents"]], ")")), collapse = "; "),
+                                         " |")), "")
   out <- c(out, "## Limits", "",
            "- \"No close match\" means not found in the literature searched (Crossref, Semantic Scholar, and OpenAlex when a key is set) -- not that the idea is new.",
            "- \"The judge knows this as established\" comes from the AI model's own knowledge: a strong warning, but not verified, so it lowers an idea's score without excluding it.",
@@ -761,6 +845,8 @@ inv_report_md <- function(inv, usage_cost = NA) {
     line("- Seats: ", paste(vapply(inv$run$seats, function(s) line(s$label, " (", s$provider,
       if (nzchar(s$provider_r2 %||% "") && !identical(s$provider_r2, s$provider)) line("; round 2 on ", s$provider_r2) else "", ")"), ""), collapse = "; ")),
     line("- Judge (brief, merge, prior art): ", inv$run$judge$provider, if (nzchar(inv$run$judge$model)) line(" / ", inv$run$judge$model) else ""),
+    if (length(inv_manual(inv))) line("- Manual combinations after the run: ", length(inv_manual(inv)),
+      " (checked for duplicates and prior art; not voted on, so unranked)"),
     line("- AI calls: ", length(inv$usage), if (!is.na(usage_cost)) sprintf(", cost about $%.3f", usage_cost) else ""))
   paste(out[!is.na(out)], collapse = "\n")
 }

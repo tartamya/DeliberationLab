@@ -284,6 +284,22 @@ Differences from the design, decided while building:
   - Not done yet: a "did cross-pollination pay?" section in the report; merging
     the pool before round 2; checking round-1 prior art before round 2; more
     generations.
+* **Manual combinations (2026-12-16).** After a run the user can select 2-4
+  ideas in the table and have one seat combine them into one new idea
+  (`inv_combine()`; job `inv_job_combine`). The seat is the user's choice or,
+  left automatic, one that wrote none of the ideas, on another model if possible
+  (`inv_pick_combiner()`); an optional direction goes into the prompt. The parents
+  are the chosen ideas, so their authors are credited as in round 2. The new idea
+  is checked: one judge call asks whether it is the same invention as an existing
+  idea (`inv_check_new_idea()`) -- if so it is merged INTO that idea, never the
+  other way, so the run's voted ideas stay as they were -- otherwise its prior art
+  is checked alone (`inv_prior_art(ids = )`, which leaves the run's search
+  statistics alone). It is **never voted on**: the vote compares every idea in
+  one go, and points from a later, smaller vote would not be comparable. So a
+  manual idea has no rank, score or votes; it is marked "manual, unranked" in the
+  table, report and CSV, and the user shortlists it or not. A new run replaces
+  every idea, manual ones included, so the tab asks before starting one. Cost: 1
+  seat call + 1 judge call + (with search) 1 query call and 1 comparison.
 
 Real runs (seats on deepseek-chat, mistral-medium-3.5, grok-4.5; judge deepseek-chat):
 
