@@ -1,0 +1,662 @@
+{
+  "_comment": "KINDS OF INVENTION for the Invention tab (R/invention_engine.R). The code knows nothing about devices or drugs: everything specific to a kind lives in its profile here. brief_fields = what the problem brief must state; idea_extra = the kind-specific detail every idea must give; method_weights = how much each idea-generation method suits this kind (0 = never used; methods: TRADEOFF, ANALOGY, MORPHOLOGICAL, RELAXATION, COMBINATION, SUBTRACTION); seats = which built-in seats generate ideas (ANALOGIST, COMBINER, BREAKER, ENGINEER, USER, ECONOMIST), optionally renamed with 'label'; prior_art_note = what a literature-only search misses for this kind. claim_types, feasibility_dimensions and report_template are read by phases 2 and 3 (not yet built). Add a kind by adding an object, or use 'Custom' on the Invention tab.",
+  "invention_types": [
+    {
+      "name": "Physical product or device",
+      "description": "A thing that is built: a machine, instrument, tool, appliance, sensor or consumer product.",
+      "brief_fields": [
+        {
+          "name": "function",
+          "label": "What it must do",
+          "hint": "The job, in plain words, without naming a solution"
+        },
+        {
+          "name": "environment",
+          "label": "Where and by whom it is used",
+          "hint": "Operating conditions, users, setting"
+        },
+        {
+          "name": "constraints",
+          "label": "Constraints",
+          "hint": "Cost, size, weight, power, safety, regulation, materials"
+        },
+        {
+          "name": "success",
+          "label": "How success is measured",
+          "hint": "The measurable target that says it works"
+        },
+        {
+          "name": "current",
+          "label": "What is used today and why it falls short",
+          "hint": "Existing solutions and their failures"
+        }
+      ],
+      "idea_extra": {
+        "name": "components",
+        "label": "Key components",
+        "hint": "The main parts and how they interact"
+      },
+      "method_weights": {
+        "TRADEOFF": 1,
+        "ANALOGY": 0.8,
+        "MORPHOLOGICAL": 0.9,
+        "RELAXATION": 0.6,
+        "COMBINATION": 0.7,
+        "SUBTRACTION": 0.7
+      },
+      "seats": [
+        {
+          "seat": "ENGINEER"
+        },
+        {
+          "seat": "ANALOGIST"
+        },
+        {
+          "seat": "COMBINER"
+        },
+        {
+          "seat": "BREAKER"
+        },
+        {
+          "seat": "USER"
+        },
+        {
+          "seat": "ECONOMIST",
+          "label": "Manufacturing and cost"
+        }
+      ],
+      "prior_art_note": "Most prior art for devices is in patents, which this search does not yet cover; a literature search finds only published research.",
+      "claim_types": [
+        "PROBLEM",
+        "MECHANISM",
+        "NOVELTY",
+        "NON_OBVIOUSNESS",
+        "FEASIBILITY",
+        "BENEFIT"
+      ],
+      "feasibility_dimensions": [
+        "PHYSICS",
+        "MATERIALS",
+        "MANUFACTURABILITY",
+        "SAFETY",
+        "COST",
+        "RELIABILITY"
+      ],
+      "report_template": "disclosure"
+    },
+    {
+      "name": "Process or method",
+      "description": "A way of doing something: a manufacturing, chemical, clinical, laboratory or operational procedure.",
+      "brief_fields": [
+        {
+          "name": "goal",
+          "label": "What the process must achieve",
+          "hint": "The output or change it produces"
+        },
+        {
+          "name": "inputs",
+          "label": "Inputs and starting conditions",
+          "hint": "Materials, data, people, equipment available"
+        },
+        {
+          "name": "constraints",
+          "label": "Constraints",
+          "hint": "Time, yield, cost, safety, regulation, waste"
+        },
+        {
+          "name": "success",
+          "label": "How success is measured",
+          "hint": "Yield, purity, time, error rate, outcome"
+        },
+        {
+          "name": "current",
+          "label": "The usual process and its weaknesses",
+          "hint": "Steps used today and where they fail"
+        }
+      ],
+      "idea_extra": {
+        "name": "steps",
+        "label": "Key steps and conditions",
+        "hint": "What is done, in what order, under what conditions -- and what differs from the usual process"
+      },
+      "method_weights": {
+        "TRADEOFF": 1,
+        "ANALOGY": 0.7,
+        "MORPHOLOGICAL": 0.8,
+        "RELAXATION": 0.7,
+        "COMBINATION": 0.8,
+        "SUBTRACTION": 0.9
+      },
+      "seats": [
+        {
+          "seat": "ENGINEER",
+          "label": "Process engineer"
+        },
+        {
+          "seat": "ANALOGIST"
+        },
+        {
+          "seat": "COMBINER"
+        },
+        {
+          "seat": "BREAKER"
+        },
+        {
+          "seat": "USER",
+          "label": "Operator advocate"
+        },
+        {
+          "seat": "ECONOMIST"
+        }
+      ],
+      "prior_art_note": "Process prior art is often in patents and trade practice, which this search does not yet cover.",
+      "claim_types": [
+        "PROBLEM",
+        "MECHANISM",
+        "NOVELTY",
+        "NON_OBVIOUSNESS",
+        "FEASIBILITY",
+        "BENEFIT"
+      ],
+      "feasibility_dimensions": [
+        "CHEMISTRY_PHYSICS",
+        "SCALE_UP",
+        "QUALITY_CONTROL",
+        "SAFETY",
+        "COST",
+        "REGULATION"
+      ],
+      "report_template": "disclosure"
+    },
+    {
+      "name": "Material or formulation",
+      "description": "A substance, composite, coating, mixture, drug formulation or recipe with a desired property.",
+      "brief_fields": [
+        {
+          "name": "property",
+          "label": "Property needed",
+          "hint": "e.g. strength, conductivity, stability, release profile, taste"
+        },
+        {
+          "name": "use",
+          "label": "Use and conditions",
+          "hint": "Temperature, load, exposure, shelf life, contact with what"
+        },
+        {
+          "name": "constraints",
+          "label": "Constraints",
+          "hint": "Cost, toxicity, availability of ingredients, processing, regulation"
+        },
+        {
+          "name": "success",
+          "label": "How success is measured",
+          "hint": "The test and the target value"
+        },
+        {
+          "name": "current",
+          "label": "Materials used today and their limits",
+          "hint": "What is used and why it is not good enough"
+        }
+      ],
+      "idea_extra": {
+        "name": "composition",
+        "label": "Composition and how it gets the property",
+        "hint": "Ingredients or structure, and the mechanism behind the property"
+      },
+      "method_weights": {
+        "TRADEOFF": 1,
+        "ANALOGY": 0.9,
+        "MORPHOLOGICAL": 0.8,
+        "RELAXATION": 0.5,
+        "COMBINATION": 0.9,
+        "SUBTRACTION": 0.5
+      },
+      "seats": [
+        {
+          "seat": "ENGINEER",
+          "label": "Materials scientist"
+        },
+        {
+          "seat": "ANALOGIST",
+          "label": "Biomimetics analogist"
+        },
+        {
+          "seat": "COMBINER"
+        },
+        {
+          "seat": "BREAKER"
+        },
+        {
+          "seat": "ECONOMIST"
+        }
+      ],
+      "prior_art_note": "Composition prior art is largely in patents, which this search does not yet cover.",
+      "claim_types": [
+        "PROBLEM",
+        "MECHANISM",
+        "NOVELTY",
+        "NON_OBVIOUSNESS",
+        "FEASIBILITY",
+        "BENEFIT"
+      ],
+      "feasibility_dimensions": [
+        "CHEMISTRY_PHYSICS",
+        "STABILITY",
+        "PROCESSING",
+        "TOXICITY_SAFETY",
+        "COST",
+        "SUPPLY"
+      ],
+      "report_template": "disclosure"
+    },
+    {
+      "name": "Software, algorithm or system",
+      "description": "A program, algorithm, data method, digital system or architecture.",
+      "brief_fields": [
+        {
+          "name": "task",
+          "label": "What it must compute or do",
+          "hint": "Inputs, outputs, the task"
+        },
+        {
+          "name": "users",
+          "label": "Users and setting",
+          "hint": "Who uses it, scale, environment"
+        },
+        {
+          "name": "constraints",
+          "label": "Constraints",
+          "hint": "Latency, compute, memory, data available, privacy, security"
+        },
+        {
+          "name": "success",
+          "label": "How success is measured",
+          "hint": "Accuracy, speed, cost, adoption, error rate"
+        },
+        {
+          "name": "current",
+          "label": "Existing approaches and their limits",
+          "hint": "What is used today and where it fails"
+        }
+      ],
+      "idea_extra": {
+        "name": "architecture",
+        "label": "Architecture and data",
+        "hint": "Main components, data flow, the key algorithmic idea"
+      },
+      "method_weights": {
+        "TRADEOFF": 0.9,
+        "ANALOGY": 0.8,
+        "MORPHOLOGICAL": 0.8,
+        "RELAXATION": 0.8,
+        "COMBINATION": 0.9,
+        "SUBTRACTION": 0.6
+      },
+      "seats": [
+        {
+          "seat": "ENGINEER",
+          "label": "Systems engineer"
+        },
+        {
+          "seat": "ANALOGIST"
+        },
+        {
+          "seat": "COMBINER"
+        },
+        {
+          "seat": "BREAKER"
+        },
+        {
+          "seat": "USER"
+        },
+        {
+          "seat": "ECONOMIST",
+          "label": "Cost and scale"
+        }
+      ],
+      "prior_art_note": "Much software prior art is in code, products and patents rather than papers; a literature search covers published research only.",
+      "claim_types": [
+        "PROBLEM",
+        "MECHANISM",
+        "NOVELTY",
+        "NON_OBVIOUSNESS",
+        "FEASIBILITY",
+        "BENEFIT"
+      ],
+      "feasibility_dimensions": [
+        "COMPLEXITY",
+        "DATA",
+        "SECURITY_PRIVACY",
+        "RELIABILITY",
+        "MAINTAINABILITY",
+        "COST"
+      ],
+      "report_template": "disclosure"
+    },
+    {
+      "name": "Research hypothesis or experiment",
+      "description": "A testable explanation, mechanism or experiment that would advance knowledge on a scientific question.",
+      "brief_fields": [
+        {
+          "name": "question",
+          "label": "The open question",
+          "hint": "What is not yet explained or known"
+        },
+        {
+          "name": "known",
+          "label": "What is already established",
+          "hint": "Accepted findings the hypothesis must fit"
+        },
+        {
+          "name": "anomalies",
+          "label": "Puzzles and conflicting findings",
+          "hint": "Results that current explanations do not fit"
+        },
+        {
+          "name": "constraints",
+          "label": "Practical constraints",
+          "hint": "Ethics, budget, equipment, population, time"
+        },
+        {
+          "name": "success",
+          "label": "What would count as progress",
+          "hint": "The kind of result that would settle or advance the question"
+        }
+      ],
+      "idea_extra": {
+        "name": "prediction",
+        "label": "Testable prediction",
+        "hint": "What should be observed if the hypothesis is true, and what would refute it"
+      },
+      "method_weights": {
+        "TRADEOFF": 0.4,
+        "ANALOGY": 1,
+        "MORPHOLOGICAL": 0.5,
+        "RELAXATION": 0.9,
+        "COMBINATION": 0.8,
+        "SUBTRACTION": 0.5
+      },
+      "seats": [
+        {
+          "seat": "ANALOGIST",
+          "label": "Cross-field scientist"
+        },
+        {
+          "seat": "BREAKER",
+          "label": "Assumption challenger"
+        },
+        {
+          "seat": "COMBINER",
+          "label": "Integrator"
+        },
+        {
+          "seat": "ENGINEER",
+          "label": "Experimentalist"
+        },
+        {
+          "seat": "USER",
+          "label": "Clinician or practitioner"
+        }
+      ],
+      "prior_art_note": "Literature search suits hypotheses well, but an idea may exist in preprints, theses or conference talks not indexed here.",
+      "claim_types": [
+        "PROBLEM",
+        "MECHANISM",
+        "NOVELTY",
+        "FEASIBILITY",
+        "BENEFIT"
+      ],
+      "feasibility_dimensions": [
+        "RESEARCH_DESIGN",
+        "SAMPLING_POWER",
+        "MEASUREMENT",
+        "CONTROLS_CONFOUNDING",
+        "STATISTICS",
+        "INTERPRETATION",
+        "REPRODUCIBILITY"
+      ],
+      "report_template": "research_proposal"
+    },
+    {
+      "name": "Service or business model",
+      "description": "A new way of delivering value: a service, offering, pricing or business model.",
+      "brief_fields": [
+        {
+          "name": "need",
+          "label": "The unmet need",
+          "hint": "Who struggles with what"
+        },
+        {
+          "name": "customers",
+          "label": "Customers and context",
+          "hint": "Who pays, who uses, where, how often"
+        },
+        {
+          "name": "constraints",
+          "label": "Constraints",
+          "hint": "Capital, regulation, channels, skills, competition"
+        },
+        {
+          "name": "success",
+          "label": "How success is measured",
+          "hint": "Adoption, revenue, retention, impact"
+        },
+        {
+          "name": "current",
+          "label": "How the need is met today",
+          "hint": "Existing offerings and their gaps"
+        }
+      ],
+      "idea_extra": {
+        "name": "value_model",
+        "label": "Value and revenue model",
+        "hint": "What the customer gets, who pays, how it makes money, what must be true"
+      },
+      "method_weights": {
+        "TRADEOFF": 0.7,
+        "ANALOGY": 1,
+        "MORPHOLOGICAL": 0.7,
+        "RELAXATION": 0.9,
+        "COMBINATION": 0.8,
+        "SUBTRACTION": 0.8
+      },
+      "seats": [
+        {
+          "seat": "USER",
+          "label": "Customer advocate"
+        },
+        {
+          "seat": "ANALOGIST",
+          "label": "Cross-industry analogist"
+        },
+        {
+          "seat": "BREAKER"
+        },
+        {
+          "seat": "COMBINER"
+        },
+        {
+          "seat": "ECONOMIST",
+          "label": "Unit economics"
+        }
+      ],
+      "prior_art_note": "Most prior art for services is existing businesses, which a literature search barely covers; check the market as well.",
+      "claim_types": [
+        "PROBLEM",
+        "MECHANISM",
+        "NOVELTY",
+        "FEASIBILITY",
+        "BENEFIT"
+      ],
+      "feasibility_dimensions": [
+        "DEMAND",
+        "UNIT_ECONOMICS",
+        "OPERATIONS",
+        "REGULATION",
+        "COMPETITION",
+        "ADOPTION"
+      ],
+      "report_template": "concept_note"
+    },
+    {
+      "name": "Social or policy intervention",
+      "description": "A programme, policy, rule or institutional design meant to change behaviour or outcomes.",
+      "brief_fields": [
+        {
+          "name": "problem",
+          "label": "The problem and who is affected",
+          "hint": "Scale, groups, harms"
+        },
+        {
+          "name": "causes",
+          "label": "What drives it",
+          "hint": "Known causes, incentives, barriers"
+        },
+        {
+          "name": "constraints",
+          "label": "Constraints",
+          "hint": "Budget, law, politics, capacity, culture"
+        },
+        {
+          "name": "success",
+          "label": "How success is measured",
+          "hint": "Outcomes, indicators, time frame"
+        },
+        {
+          "name": "current",
+          "label": "What has been tried",
+          "hint": "Past and current interventions and their results"
+        }
+      ],
+      "idea_extra": {
+        "name": "theory_of_change",
+        "label": "Theory of change",
+        "hint": "Who acts, what changes, why behaviour or outcomes should shift"
+      },
+      "method_weights": {
+        "TRADEOFF": 0.7,
+        "ANALOGY": 1,
+        "MORPHOLOGICAL": 0.6,
+        "RELAXATION": 0.8,
+        "COMBINATION": 0.8,
+        "SUBTRACTION": 0.7
+      },
+      "seats": [
+        {
+          "seat": "USER",
+          "label": "Voice of those affected"
+        },
+        {
+          "seat": "ANALOGIST",
+          "label": "Comparative policy analyst"
+        },
+        {
+          "seat": "BREAKER"
+        },
+        {
+          "seat": "COMBINER"
+        },
+        {
+          "seat": "ECONOMIST",
+          "label": "Implementation and cost"
+        }
+      ],
+      "prior_art_note": "Policy prior art is often in government reports and grey literature, only partly indexed here.",
+      "claim_types": [
+        "PROBLEM",
+        "MECHANISM",
+        "NOVELTY",
+        "FEASIBILITY",
+        "BENEFIT"
+      ],
+      "feasibility_dimensions": [
+        "EVIDENCE_OF_MECHANISM",
+        "IMPLEMENTATION",
+        "COST",
+        "EQUITY",
+        "POLITICAL_FEASIBILITY",
+        "EVALUATION"
+      ],
+      "report_template": "concept_note"
+    },
+    {
+      "name": "youth_mortality_prevention_wearables",
+      "description": "Wearable-based inventions that help prevent premature deaths among adolescents and young adults by detecting acute risks, forecasting dangerous deterioration, prompting safer behavior, or escalating to caregivers, peers, clinicians, or emergency services.",
+      "brief_fields": [
+        {
+          "name": "target_population",
+          "label": "Target youth group",
+          "hint": "Define the age range, setting, and relevant characteristics, such as students, athletes, young workers, people with known conditions, or general healthy users."
+        },
+        {
+          "name": "preventable_death_risk",
+          "label": "Risk to prevent",
+          "hint": "State the specific premature death pathway, such as cardiac event, overdose, heat stroke, seizure, suicide risk, accident, respiratory distress, or delayed emergency response."
+        },
+        {
+          "name": "use_setting_and_moments",
+          "label": "Use setting and critical moments",
+          "hint": "Describe where and when the wearable must work, such as school, sports, nightlife, commuting, dorms, remote work, sleep, or outdoor activity."
+        },
+        {
+          "name": "device_and_data_constraints",
+          "label": "Device, data, and privacy constraints",
+          "hint": "List limits on sensors, battery life, comfort, cost, connectivity, consent, data sharing, parental access, and clinical or regulatory requirements."
+        },
+        {
+          "name": "current_prevention_methods",
+          "label": "What exists today",
+          "hint": "Summarize current wearables, apps, screening, education, emergency systems, clinical monitoring, or manual check-ins and where they fail."
+        },
+        {
+          "name": "success_metrics",
+          "label": "How success is measured",
+          "hint": "Specify measurable outcomes such as faster detection, fewer fatal events, shorter emergency response time, better adherence, fewer false alarms, or improved youth adoption."
+        }
+      ],
+      "idea_extra": {
+        "name": "escalation_pathway",
+        "label": "Life-saving escalation pathway",
+        "hint": "Every idea must explain what happens after risk is detected: who is alerted, what action is recommended, how urgency is ranked, and how false alarms or non-response are handled."
+      },
+      "method_weights": {
+        "TRADEOFF": 0.8,
+        "ANALOGY": 0.75,
+        "MORPHOLOGICAL": 0.85,
+        "RELAXATION": 0.55,
+        "COMBINATION": 0.9,
+        "SUBTRACTION": 0.6
+      },
+      "seats": [
+        {
+          "seat": "USER",
+          "label": "Youth, parent, coach, or peer advocate"
+        },
+        {
+          "seat": "ENGINEER",
+          "label": "Wearable sensing and data-systems engineer"
+        },
+        {
+          "seat": "BREAKER",
+          "label": "Privacy, safety, misuse, and false-alarm challenger"
+        },
+        {
+          "seat": "ECONOMIST",
+          "label": "Affordability, reimbursement, and deployment analyst"
+        },
+        {
+          "seat": "ANALOGIST",
+          "label": "Learns from aviation, occupational safety, sports medicine, and emergency response"
+        },
+        {
+          "seat": "COMBINER",
+          "label": "Combines sensors, behavior design, care networks, and emergency workflows"
+        }
+      ],
+      "prior_art_note": "Prior art for this kind mostly lives in wearable-device patents, mobile health apps, remote patient monitoring systems, sports and occupational safety products, emergency alert services, FDA or medical-device filings, app-store products, insurance wellness programs, school safety systems, and proprietary consumer-device algorithms. A search of scientific literature would miss unpublished product features, real-world alert workflows, commercial sensor-fusion methods, user-engagement tactics, platform integrations, and patent claims around emergency escalation and device design.",
+      "feasibility_dimensions": ["CLINICAL_VALIDITY", "SENSOR_RELIABILITY", "FALSE_ALARM_BURDEN", "YOUTH_ADOPTION", "PRIVACY_AND_CONSENT", "EMERGENCY_RESPONSE_INTEGRATION", "REGULATORY_AND_LIABILITY"],
+      "claim_types": ["PROBLEM", "MECHANISM", "NOVELTY", "FEASIBILITY", "BENEFIT"],
+      "report_template": "concept_note"
+    }
+  ]
+}

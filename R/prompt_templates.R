@@ -927,3 +927,160 @@ build_method_adversarial_messages <- function(e, claims, mat, first, language = 
                  "\n\n", .method_material_block(mat), "\n\nReturn the JSON now.")
   list(list(role = "system", content = sys), list(role = "user", content = user))
 }
+
+# =============================================================================
+# Invention Engine, phase 1 (R/invention_engine.R)
+# =============================================================================
+# Each system prompt starts with a fixed task name (INVENTION BRIEF, GENERATE
+# IDEAS, ...) -- the tests dispatch scripted replies on it.
+
+.inv_lang_line <- function(language = "") {
+  lang <- if (nzchar(trimws(language %||% ""))) trimws(language) else "English"
+  paste0("Write every text value in ", lang, "; keep JSON keys and codes in English.")
+}
+.inv_idea_line <- function(i, full = FALSE)
+  paste0("[", i$idea_id, "] ", i$title, " -- ", i$summary,
+         if (full) paste0("\n    How it works: ", substr(i$mechanism, 1, 500),
+                          if (nzchar(i$novel_element %||% "")) paste0("\n    New element: ", substr(i$novel_element, 1, 300)) else "") else "")
+
+build_inv_brief_messages <- function(profile, problem, doc_text = "", truncated = FALSE, language = "") {
+  fields <- paste(vapply(profile$brief_fields, function(f) sprintf('    "%s": string  // %s%s', f$name, f$label,
+                                                                    if (nzchar(f$hint)) paste0(" -- ", f$hint) else ""), ""), collapse = ",\n")
+  sys <- paste0(
+    "INVENTION BRIEF. You prepare the brief for an invention effort of this kind: ", profile$name,
+    if (nzchar(profile$description)) paste0(" (", profile$description, ")"), ".\n",
+    "From the problem statement and any documents, fill each brief field with what they actually say or clearly imply. ",
+    "Describe the NEED, not a solution: do not propose inventions here. Leave a field empty rather than invent facts.\n",
+    "Then list the opportunities an inventor could attack: unmet NEEDs; TRADEOFFs (improving one property worsens another -- ",
+    "give both); FAILED_ATTEMPTs (what was tried and why it failed); LIMITs (hard constraints). Up to 10, the most important first. ",
+    "When an opportunity comes from a document, give 'quote': a short passage copied EXACTLY from it; otherwise leave quote empty.\n",
+    .inv_lang_line(language), "\n",
+    "Reply with JSON only:\n{\n  \"fields\": {\n", fields, "\n  },\n",
+    '  "opportunities": [ { "kind": "NEED|TRADEOFF|FAILED_ATTEMPT|LIMIT", "text": string, "improve": string, "worsens": string, "quote": string } ]\n}')
+  usr <- paste0("PROBLEM STATEMENT:\n", if (nzchar(trimws(problem %||% ""))) problem else "(none given -- use the documents)",
+                if (nzchar(doc_text)) paste0("\n\nDOCUMENTS", if (truncated) " (excerpts from across a long text)" else "", ":\n", doc_text) else "")
+  list(list(role = "system", content = sys), list(role = "user", content = usr))
+}
+
+build_inv_generate_messages <- function(profile, brief_text, seat, n = 3, language = "") {
+  meth <- paste(vapply(seat$methods, function(m) paste0("- ", m, " (", INV_METHODS[[m]]$label, "): ", INV_METHODS[[m]]$how), ""), collapse = "\n")
+  ex <- profile$idea_extra
+  sys <- paste0(
+    "GENERATE IDEAS. You are the ", seat$label, " on an invention team. ", seat$persona, "\n",
+    "Produce ", n, " DIFFERENT inventions that answer the brief. Use these methods (at least one idea per method):\n", meth, "\n",
+    "Rules: each idea must say concretely HOW it works (mechanism), not just what it achieves. Prefer ideas that are not ",
+    "the obvious first answer an expert would give; an idea that already exists as a standard product or textbook method is ",
+    "worth nothing. Make the ideas different from one another in principle, not variations of one. Say which needs or ",
+    "trade-offs each addresses (their ids), and state the single element you believe is new. Do not claim an idea is novel ",
+    "or proven; others will check.\n", .inv_lang_line(language), "\n",
+    'Reply with JSON only: { "ideas": [ { "title": string (short), "summary": string (one or two sentences), ',
+    '"mechanism": string (how it works), "', ex$name, '": string (', ex$label, if (nzchar(ex$hint)) paste0(": ", ex$hint), '), ',
+    '"novel_element": string, "addresses": [ids], "method": "', paste(seat$methods, collapse = "|"), '" } ] }')
+  list(list(role = "system", content = sys), list(role = "user", content = brief_text))
+}
+
+build_inv_crosspoll_messages <- function(profile, brief_text, seat, pool, n = 2, language = "") {
+  ex <- profile$idea_extra
+  sys <- paste0(
+    "CROSS-POLLINATE. You are the ", seat$label, " on an invention team. ", seat$persona, "\n",
+    "Below are the team's first ideas. Produce ", n, " NEW ideas, each built from them: combine two ideas so each covers ",
+    "the other's weakness, or take one idea's principle into a different form, or fix the main flaw of an idea. Ideas ",
+    "marked '(your own idea)' are the ones you proposed earlier; build mostly on OTHER members' ideas, and when you ",
+    "combine, prefer joining another member's idea with yours or with a third member's. Name the ideas you build on in ",
+    "'parents' (their ids). A new idea must differ in principle from every parent, and say concretely how it works.\n",
+    .inv_lang_line(language), "\n",
+    'Reply with JSON only: { "ideas": [ { "title": string, "summary": string, "mechanism": string, "', ex$name, '": string, ',
+    '"novel_element": string, "addresses": [ids], "parents": [idea ids], "method": "CROSS_POLLINATION" } ] }')
+  # This call has no memory of round 1, so without the marker a seat cannot tell
+  # its own ideas from the others' and "build on others" cannot be followed.
+  lines <- vapply(pool, function(i) {
+    l <- .inv_idea_line(i, full = TRUE)
+    if (seat$seat %in% (i$seats %||% character(0))) sub("^(\\[[^]]+\\])", "\\1 (your own idea)", l) else l
+  }, "")
+  usr <- paste0(brief_text, "\nTHE TEAM'S IDEAS SO FAR:\n", paste(lines, collapse = "\n"))
+  list(list(role = "system", content = sys), list(role = "user", content = usr))
+}
+
+build_inv_merge_messages <- function(ideas, language = "") {
+  sys <- paste0(
+    "DUPLICATE IDEAS. Find ideas in the list that are essentially THE SAME invention: the same working principle, ",
+    "differing only in wording or minor detail. Ideas with the same goal but a different mechanism are NOT duplicates. ",
+    "For each group, put the best-stated idea first. Most ideas will have no duplicate; return an empty list if none do.\n",
+    'Reply with JSON only: { "groups": [ { "ids": [idea ids, best first], "why": string } ] }')
+  list(list(role = "system", content = sys),
+       list(role = "user", content = paste(vapply(ideas, .inv_idea_line, "", full = TRUE), collapse = "\n")))
+}
+
+build_inv_query_messages <- function(profile, ideas) {
+  sys <- paste0(
+    "SEARCH QUERIES. For each invention idea, write up to ", INV_PRIOR_QUERIES, " literature search queries that would find ",
+    "PRIOR ART -- published work describing the same mechanism or the claimed new element. Base the queries on the working ",
+    "principle and the technical terms an expert would use, not on the idea's catchy title. Each query: 3-8 words, ",
+    "no boolean operators. Kind of invention: ", profile$name, ".\n",
+    'Reply with JSON only: { "queries": [ { "idea_id": string, "queries": [string] } ] }')
+  list(list(role = "system", content = sys),
+       list(role = "user", content = paste(vapply(ideas, .inv_idea_line, "", full = TRUE), collapse = "\n")))
+}
+
+build_inv_compare_messages <- function(profile, idea, recs, language = "") {
+  refs <- paste(vapply(seq_along(recs), function(k) { r <- recs[[k]]
+    txt <- if (nzchar(r$abstract %||% "")) r$abstract else if (nzchar(r$tldr %||% "")) paste("[summary]", r$tldr) else "[no abstract]"
+    sprintf("R%d: %s (%s%s)\n    %s", k, r$title, if (is.na(r$year %||% NA)) "n.d." else r$year,
+            if (nzchar(r$venue %||% "")) paste0(", ", r$venue) else "", substr(txt, 1, 1200)) }, ""), collapse = "\n")
+  sys <- paste0(
+    "PRIOR ART COMPARISON. You act as a careful patent examiner. Compare the invention idea with each published record. ",
+    "For the records that matter, say how close each is:\n",
+    "- DISCLOSES_ALL: the record describes every essential element of the idea, working the same way. You MUST give 'quote': ",
+    "a passage copied EXACTLY from that record's title or abstract that shows it. Without such a quote, do not use DISCLOSES_ALL.\n",
+    "- CLOSE: same principle or most elements, but a real difference remains -- name it.\n",
+    "- RELATED: same problem or field, different solution.\n",
+    "Ignore unrelated records. Judge only from the text given; an abstract may not mention every detail, so say so when it ",
+    "matters. Then summarise the most important difference between the idea and the closest record. If there are no ",
+    "records, 'closest' is empty.\n",
+    "SEPARATELY, from your own knowledge rather than the records: is this idea an ESTABLISHED approach (a standard product, ",
+    "practice, method or textbook mechanism), a VARIANT_OF_KNOWN approach (a known approach with a modest change), or ",
+    "NOT_KNOWN_TO_JUDGE? Be strict: inventors often re-describe known solutions in new words. Name the known approach.\n",
+    .inv_lang_line(language), "\n",
+    'Reply with JSON only: { "closest": [ { "ref": "R1", "relation": "DISCLOSES_ALL|CLOSE|RELATED", "shared": string, ',
+    '"difference": string, "quote": string } ], "difference_summary": string, "novelty_note": string, ',
+    '"known": { "status": "ESTABLISHED|VARIANT_OF_KNOWN|NOT_KNOWN_TO_JUDGE", "approach": string, "note": string } }')
+  usr <- paste0("KIND: ", profile$name, "\nIDEA ", idea$idea_id, ": ", idea$title, "\n", idea$summary,
+                "\nHow it works: ", idea$mechanism, "\nClaimed new element: ", idea$novel_element,
+                "\n\nPUBLISHED RECORDS:\n", if (length(recs)) refs else "(none found, or the search was not run)")
+  list(list(role = "system", content = sys), list(role = "user", content = usr))
+}
+
+build_inv_vote_messages <- function(profile, brief_text, seat, ideas, top = 5, language = "") {
+  lines <- vapply(ideas, function(i) paste0(.inv_idea_line(i, full = TRUE),
+    "\n    Prior art: ", tolower(gsub("_", " ", i$prior_art$verdict %||% "not checked")),
+    if (!identical(i$prior_art$known$status %||% "NOT_KNOWN_TO_JUDGE", "NOT_KNOWN_TO_JUDGE"))
+      paste0("; the judge knows it as ", tolower(gsub("_", " ", i$prior_art$known$status)), ": ", i$prior_art$known$approach) else "",
+    if (nzchar(i$prior_art$difference %||% "")) paste0(" -- difference: ", substr(i$prior_art$difference, 1, 250)) else ""), "")
+  sys <- paste0(
+    "VOTE. You are the ", seat$label, " on an invention team. ", seat$persona, "\n",
+    "Rank the ", top, " ideas below that are most worth developing: they answer the brief, could plausibly work, and are ",
+    "not already published (see the prior-art notes). Your own ideas are not in the list. Give a one-sentence reason each.\n",
+    .inv_lang_line(language), "\n",
+    'Reply with JSON only: { "ranking": [ { "idea_id": string, "reason": string } ] }  (best first)')
+  list(list(role = "system", content = sys), list(role = "user", content = paste0(brief_text, "\nIDEAS:\n", paste(lines, collapse = "\n"))))
+}
+
+build_inv_profile_messages <- function(description, language = "") {
+  sys <- paste0(
+    "INVENTION PROFILE. Draft a profile for a kind of invention the user describes, so that an invention team knows what ",
+    "a brief must state and what every idea must describe.\n",
+    "- brief_fields: 4-6 fields (name in snake_case, label, hint) describing the need, setting, constraints, how success is ",
+    "measured, and what exists today -- adapted to this kind.\n",
+    "- idea_extra: the one kind-specific detail every idea must give (name, label, hint).\n",
+    "- method_weights: 0-1 for each of TRADEOFF, ANALOGY, MORPHOLOGICAL, RELAXATION, COMBINATION, SUBTRACTION -- how well ",
+    "each idea-generation method suits this kind.\n",
+    "- seats: 4-6 of ANALOGIST, COMBINER, BREAKER, ENGINEER, USER, ECONOMIST, each optionally with a label suited to the kind.\n",
+    "- prior_art_note: where prior art for this kind mostly lives, and what a search of scientific literature would miss.\n",
+    "- feasibility_dimensions: 5-7 UPPER_SNAKE_CASE lenses for judging whether such an invention would work.\n",
+    .inv_lang_line(language), "\n",
+    'Reply with JSON only: { "profile": { "name": string, "description": string, "brief_fields": [ { "name", "label", "hint" } ], ',
+    '"idea_extra": { "name", "label", "hint" }, "method_weights": { ... }, "seats": [ { "seat", "label" } ], ',
+    '"prior_art_note": string, "feasibility_dimensions": [string], "claim_types": ["PROBLEM","MECHANISM","NOVELTY","FEASIBILITY","BENEFIT"], ',
+    '"report_template": "concept_note" } }')
+  list(list(role = "system", content = sys), list(role = "user", content = description))
+}

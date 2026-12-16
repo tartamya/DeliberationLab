@@ -20,7 +20,7 @@
 BG_MODULES <- c("config_loader.R", "llm_api.R", "prompt_templates.R", "planner.R", "agent_factory.R",
                 "moderator.R", "knowledge_graph.R", "debate_engine.R", "synthesis_engine.R",
                 "integrity.R", "memory.R", "reports.R", "topic_finder.R", "issue_map.R", "workbench.R",
-                "claim_registry.R", "evidence_grader.R", "claim_adjudicator.R", "methodology_auditor.R", "bg_jobs.R")
+                "claim_registry.R", "evidence_grader.R", "claim_adjudicator.R", "methodology_auditor.R", "invention_engine.R", "bg_jobs.R")
 
 #' A placeholder for a secret, resolved inside the job from its environment.
 bg_secret <- function(name) structure(list(name = name), class = "bg_secret")
@@ -172,4 +172,22 @@ cae_job_method_audit <- function(cae, cfg, provider, api_key, model = NULL, fall
                                  max_sources = METHOD_MAX_SOURCES, language = "", online = TRUE, progress = function(msg) NULL) {
   cae_method_audit(cae, cfg, provider, api_key, model, fallbacks, attachments, max_sources, language = language,
                    progress = progress, online = online)
+}
+
+# ---- Invention Engine (R/invention_engine.R) -----------------------------------------------
+#' Draft the brief.
+inv_job_brief <- function(inv, cfg, judge, problem = "", docs = list(), language = "", progress = function(msg) NULL) {
+  progress("Drafting the brief...")
+  inv_draft_brief(inv, cfg, judge, problem, docs, language)
+}
+#' Phase 1: generate, cross-pollinate, merge, prior art, vote, shortlist.
+inv_job_phase1 <- function(inv, cfg, seats, judge, n1 = 3, n2 = 2, shortlist_n = 6, online = TRUE, mailto = "",
+                           language = "", progress = function(msg) NULL) {
+  ctx <- if (isTRUE(online)) source_context(mailto = mailto, budget_secs = INV_PRIOR_SECS) else NULL
+  inv_run_phase1(inv, cfg, seats, judge, n1, n2, shortlist_n, online, ctx, language, progress)
+}
+#' Draft a profile for a custom kind of invention.
+inv_job_profile <- function(cfg, judge, description, language = "", progress = function(msg) NULL) {
+  progress("Drafting a profile for this kind of invention...")
+  inv_draft_profile(cfg, judge, description, language)
 }

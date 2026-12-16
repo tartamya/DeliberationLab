@@ -48,7 +48,7 @@ APP <- app_dir()
               "agent_factory.R", "moderator.R", "knowledge_graph.R",
               "debate_engine.R", "synthesis_engine.R", "integrity.R",
               "memory.R", "ui_helpers.R", "reports.R", "topic_finder.R", "issue_map.R", "workbench.R",
-              "claim_registry.R", "evidence_grader.R", "claim_adjudicator.R", "methodology_auditor.R", "bg_jobs.R")
+              "claim_registry.R", "evidence_grader.R", "claim_adjudicator.R", "methodology_auditor.R", "invention_engine.R", "bg_jobs.R")
 for (f in .MODULES) {
   p <- file.path(APP, "R", f)
   if (file.exists(p)) sys.source(p, envir = globalenv(), chdir = TRUE)

@@ -260,11 +260,13 @@ source_context <- function(keys = source_keys(), mailto = "", fetch = .src_fetch
 }
 
 # ---- normalised records -----------------------------------------------------------
-.strip_tags <- function(x) trimws(gsub("\\s+", " ", gsub("<[^>]+>", " ", x %||% "")))
+.html_unescape <- function(x) { for (e in list(c("&lt;", "<"), c("&gt;", ">"), c("&quot;", "\""), c("&#39;", "'"), c("&apos;", "'"), c("&amp;", "&")))
+  x <- gsub(e[1], e[2], x, fixed = TRUE); x }
+.strip_tags <- function(x) .html_unescape(trimws(gsub("\\s+", " ", gsub("<[^>]+>", " ", x %||% ""))))
 .cr_record <- function(m) {
   yr <- tryCatch(as.integer(m$issued$`date-parts`[[1]][[1]]), error = function(e) NA_integer_)
   au <- vapply(m$author %||% list(), function(a) .cae_str(a$family %||% a$name), "")
-  list(source = "crossref", doi = tolower(.cae_str(m$DOI)), title = .cae_str(m$title), authors = au[nzchar(au)],
+  list(source = "crossref", doi = tolower(.cae_str(m$DOI)), title = .html_unescape(.cae_str(m$title)), authors = au[nzchar(au)],
        year = if (length(yr)) yr else NA_integer_, venue = .cae_str(m$`container-title`), type = .cae_str(m$type),
        abstract = .strip_tags(.cae_str(m$abstract)))
 }

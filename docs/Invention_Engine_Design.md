@@ -227,3 +227,54 @@ art search failed").
 2. **Phase 2** — invention claims, challenges, judge, rule gates.
 3. **Phase 3** — generalised feasibility auditor, test plan, invention report.
 4. Later — patent prior-art source(s), the improvement loop over generations.
+
+## 10. Phase 1 as built (2026-12-14)
+
+Code: `config/invention_types.json` (7 kinds), `R/invention_engine.R`, eight
+prompts in `R/prompt_templates.R` (INVENTION BRIEF, GENERATE IDEAS,
+CROSS-POLLINATE, DUPLICATE IDEAS, SEARCH QUERIES, PRIOR ART COMPARISON, VOTE,
+INVENTION PROFILE), jobs `inv_job_brief` / `inv_job_phase1` / `inv_job_profile`
+in `R/bg_jobs.R`, the **Invention** tab in `app.R`, `tests/testthat/test-invention.R`
+(scripted models, fake literature services, a testServer run of the tab).
+Branch `invention`.
+
+Differences from the design, decided while building:
+
+* **The judge's own knowledge is asked as well as the literature.** In the first
+  real run, with Semantic Scholar rate-limited, Crossref alone found only loose
+  matches for ideas that are well-known products (solar freezers charging
+  phase-change packs). The comparison call now also asks, from the model's
+  knowledge, whether the idea is ESTABLISHED, a VARIANT_OF_KNOWN approach, or
+  NOT_KNOWN_TO_JUDGE, naming the approach. It is unverified, so it never makes an
+  idea ANTICIPATED; it caps the novelty part of the score (0.1 / 0.35) and is
+  shown beside the verdict. It is asked even when the search fails or is off.
+* **The search budget starts with the searches** (it started with the run, and
+  generation used it up: 16 of 18 ideas came back "search failed" -- honestly
+  reported, but useless).
+* **A seat returns exactly the number of ideas asked;** round-2 ideas are always
+  "cross-pollination"; ideas dropped for lacking a mechanism are reported.
+* Shortlist score: 60% votes (relative to the best-voted idea) + 40% novelty.
+* **Cross-pollination credit (2026-12-16).** Round 2 is a fresh call with no
+  memory of round 1, so each seat's own ideas are now marked "(your own idea)"
+  in its pool -- otherwise "build mostly on others' ideas" could not be followed.
+  A round-2 idea stays the round-2 seat's, with parents as lineage; "credited to
+  both" is applied at the vote: `inv_contributors()` (authors + merge credit +
+  the authors of its parents and of its merged duplicates' parents) can't vote
+  for it. A combination built only on the seat's own ideas is flagged.
+
+Real runs (seats on deepseek-chat, mistral-medium-3.5, grok-4.5; judge deepseek-chat):
+
+| | Device: vaccine cold chain, off-grid clinics | Hypothesis: insulin vs meal size (from the attached paper) |
+|---|---|---|
+| Seats | 6 | 5 |
+| Ideas / after merging | 30 / 18 | 22 / 15 |
+| Time, cost (first run) | 6.4 min, $0.21 | 5.6 min, $0.16 |
+| Prior art (after the fixes) | 7 close, 9 no close match, 2 search failed | 4 close, 11 no close match |
+| Judge's knowledge | all 18 variants of known approaches | 14 variants, 1 not known to the judge |
+
+Most of the cost is grok-4.5 (about 70% in the device run). Semantic Scholar
+answered 429 on every run without a key, so searches were Crossref-only; a free
+Semantic Scholar key (Settings) or an OpenAlex key would widen them. The honest
+reading of these runs: phase 1 produces varied, well-reasoned ideas and is
+candid that most are variants of known approaches -- deciding which variants
+are non-obvious and workable is what phases 2 and 3 are for.

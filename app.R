@@ -44,7 +44,7 @@ for (f in c("config_loader.R", "llm_api.R", "prompt_templates.R", "planner.R",
             "agent_factory.R", "moderator.R", "knowledge_graph.R", "debate_engine.R",
             "synthesis_engine.R", "integrity.R", "memory.R", "ui_helpers.R", "reports.R",
             "topic_finder.R", "issue_map.R", "workbench.R",
-            "claim_registry.R", "evidence_grader.R", "claim_adjudicator.R", "methodology_auditor.R", "bg_jobs.R")) {
+            "claim_registry.R", "evidence_grader.R", "claim_adjudicator.R", "methodology_auditor.R", "invention_engine.R", "bg_jobs.R")) {
   # local = TRUE sources into THIS (the app's) environment. Under runApp the
   # app body runs in its own env, not globalenv -- so sourcing modules/secrets
   # here (rather than into globalenv with local = FALSE) is what lets
@@ -339,6 +339,81 @@ ui <- page_navbar(
         br(),
         actionButton("tf_use", "Use as debate topic", class = "btn-sm btn-primary"),
         actionButton("tf_delete", "Delete selected", class = "btn-sm btn-danger")
+      )
+    )
+  ),
+
+  # ---- Invention ----------------------------------------------------------
+  # The Invention Engine, phase 1 (R/invention_engine.R; design in
+  # docs/Invention_Engine_Design.md): widen out -- many ideas from different
+  # seats, with structured methods -- then narrow down: merge duplicates, check
+  # the literature for prior art, seats vote (never for their own), and the
+  # rules build the shortlist. Its record (`inv`) is separate from debates.
+  nav_panel(
+    "Invention", icon = icon("lightbulb"),
+    layout_columns(
+      col_widths = c(5, 7),
+      card(
+        card_header("1. Kind of invention and problem"),
+        card_body(
+          fillable = FALSE,
+          selectInput("inv_type", "Kind of invention", width = "100%",
+                      choices = c(stats::setNames(inv_type_names(CONFIG), inv_type_names(CONFIG)), "Custom (describe it)" = ".custom")),
+          uiOutput("inv_type_info"),
+          conditionalPanel("input.inv_type == '.custom'",
+            textAreaInput("inv_custom_desc", "Describe the kind of invention", rows = 2, width = "100%",
+                          placeholder = "e.g. a kitchen tool for Indian cooking; a board-game mechanic; a crop-rotation practice"),
+            actionButton("inv_custom_draft", "Draft a profile", class = "btn-sm"),
+            uiOutput("inv_custom_view")),
+          textAreaInput("inv_problem", "The problem", rows = 4, width = "100%",
+                        placeholder = "What needs solving, for whom, and why today's answers fall short"),
+          fileInput("inv_docs", "Documents (optional): papers, complaints, field notes", multiple = TRUE,
+                    accept = c(".pdf", ".docx", ".txt", ".md")),
+          uiOutput("inv_docs_info"),
+          layout_columns(col_widths = c(6, 6),
+            selectInput("inv_provider", "Judge (brief, merging, prior art)", choices = NULL),
+            selectInput("inv_model", "Judge model", choices = NULL)),
+          actionButton("inv_brief_btn", "Draft the brief", class = "btn-primary"),
+          helpText("Or fill in the brief yourself and go straight to step 3.")
+        )
+      ),
+      card(
+        card_header("2. Brief (edit it before generating)"),
+        card_body(fillable = FALSE, uiOutput("inv_brief_ui"))
+      )
+    ),
+    card(
+      card_header("3. Generate and check ideas"),
+      card_body(
+        fillable = FALSE,
+        layout_columns(col_widths = c(6, 2, 2, 2),
+          checkboxGroupInput("inv_providers", "Providers for the seats (seats are spread across them; different models give more different ideas)",
+                             choices = NULL, inline = TRUE),
+          numericInput("inv_n1", "Ideas per seat", 3, min = 1, max = 5),
+          numericInput("inv_n2", "Combined ideas per seat", 2, min = 0, max = 3),
+          numericInput("inv_short", "Shortlist size", 6, min = 2, max = 12)),
+        checkboxInput("inv_online", "Search the literature for prior art (sends search terms to Crossref, Semantic Scholar and, with a key, OpenAlex)",
+                      value = TRUE, width = "100%"),
+        uiOutput("inv_seats_view"),
+        div(actionButton("inv_run", "Generate and check ideas", class = "btn-primary"), uiOutput("inv_estimate", inline = TRUE)),
+        uiOutput("inv_job_status"),
+        helpText("Your problem and the ideas go to the AI providers chosen here, and search terms go to the literature services. ",
+                 "For something you may want to patent, keep a dated record first, and prefer providers whose terms do not allow ",
+                 "training on your inputs. 'No close match' means not found in the literature searched -- not that the idea is new.")
+      )
+    ),
+    card(
+      card_header("4. Ideas"),
+      card_body(
+        fillable = FALSE,
+        uiOutput("inv_summary"),
+        DTOutput("inv_table"),
+        div(style = "margin-top:6px;",
+            actionButton("inv_toggle", "Add to / remove from shortlist", class = "btn-sm"),
+            downloadButton("inv_md", "Report (Markdown)", class = "btn-sm"),
+            downloadButton("inv_csv", "Ideas (CSV)", class = "btn-sm"),
+            actionButton("inv_reset", "New invention run", class = "btn-sm btn-outline-secondary")),
+        uiOutput("inv_detail")
       )
     )
   ),
@@ -846,7 +921,8 @@ ui <- page_navbar(
         checkboxInput("cae_strict_sources", "A critical claim can be Supported only if at least one of its sources was found there", value = TRUE),
         textInput("cae_crossref_email", "Contact email for Crossref's faster lane (optional)", value = "", placeholder = "leave blank -- nothing is sent"),
         p(class = "small text-muted", "The email, if given, is sent to Crossref only. Lookups are cached in cache/sources, so each source is looked up once. ",
-          "Unticking the first box also stops the methodology audit looking up open-access full texts and abstracts (Europe PMC, Crossref, Semantic Scholar)."),
+          "Unticking the first box also stops the methodology audit looking up open-access full texts and abstracts (Europe PMC, Crossref, Semantic Scholar), ",
+          "and unticks the Invention tab's literature search."),
         uiOutput("source_key_status")))
     )
   )
@@ -870,6 +946,11 @@ server <- function(input, output, session) {
     loaded_providers = NULL,  # one-shot: providers a just-loaded debate needs active
     cae = NULL,              # Claim Adjudication Engine store for the current debate (R/claim_*.R)
     mth_attachments = list(),  # full texts attached for the methodology audit (this session only)
+    inv = NULL,              # the invention run (R/invention_engine.R); saved with the session
+    inv_docs = list(),       # documents read for the invention brief (this session only, never saved)
+    inv_custom = NULL,       # a drafted profile for a custom kind of invention
+    inv_token = 0,           # bumped when the invention run is replaced: stale job results are dropped
+    inv_brief_rev = 0,       # bumped when the brief editor must be redrawn (drafted, loaded, reset)
     debate_token = 0         # bumped when a new debate starts or one is loaded: a background
                              # result for an older debate is then discarded, never applied
   )
@@ -3633,6 +3714,293 @@ server <- function(input, output, session) {
     log_event("INFO", sprintf("Claim adjudication done: %d claims, %d in scope; see Consensus > Claims.", m$claims_registered, m$claims_in_scope))
     showNotification("Claims judged -- see Consensus > Claims.", type = "message")
   }
+  # ---- Invention (R/invention_engine.R) ------------------------------------------
+  output$inv_job_status <- renderUI(job_status_ui("inv", "Invention"))
+  observeEvent(input$cancel_job_inv, {
+    lab <- isolate(jobs$list[["inv"]])$label %||% "Invention run"
+    job_cancel("inv"); showNotification(paste(lab, "stopped."), type = "message") })
+  inv_keyed <- reactive(setdiff(available_providers(cfg, rv$ui_keys), c("perplexity", "local", "gpt4all")))
+  observe({
+    ids <- inv_keyed(); pc <- provider_choices(cfg); ch <- pc[pc %in% ids]
+    cur <- isolate(input$inv_provider); meta <- isolate(input$meta_provider)
+    sel <- if (!is.null(cur) && cur %in% ids) cur else if (!is.null(meta) && meta %in% ids) meta else unname(ch[1])
+    updateSelectInput(session, "inv_provider", choices = ch, selected = sel)
+    curp <- isolate(input$inv_providers)
+    updateCheckboxGroupInput(session, "inv_providers", choices = ch, inline = TRUE,
+                             # first visit: the cheaper providers first (seat calls are many)
+                             selected = if (length(curp)) intersect(curp, ids) else
+                               head(c(intersect(c("deepseek", "mistral", "grok", "celeris"), ids), setdiff(unname(ch), c("deepseek", "mistral", "grok", "celeris"))), 3))
+  })
+  observeEvent(input$inv_provider, {
+    mc <- meta_model_choices(cfg, input$inv_provider)        # a fast model preselected; thinking models marked
+    updateSelectInput(session, "inv_model", choices = mc$choices, selected = mc$selected)
+  })
+  # Literature lookups switched off in Settings -> this tab starts unticked too.
+  observeEvent(input$cae_check_sources, if (identical(input$cae_check_sources, FALSE)) updateCheckboxInput(session, "inv_online", value = FALSE))
+  inv_judge <- function() {
+    p <- input$inv_provider %||% ""
+    if (!nzchar(p)) return(NULL)
+    m <- input$inv_model %||% ""; if (!m %in% provider_models(cfg, p)$models) m <- ""
+    list(provider = p, model = if (nzchar(m)) m else NULL, key = resolve_api_key(cfg, p, rv$ui_keys), fallbacks = meta_fallbacks(p))
+  }
+  inv_judge_bg <- function(j) { sec <- bg_keys(j$key, j$fallbacks); j$key <- sec$api_key; j$fallbacks <- sec$fallbacks
+                                list(judge = j, secrets = sec$secrets) }
+  inv_cur_profile <- reactive({
+    t <- input$inv_type %||% ""
+    if (identical(t, ".custom")) rv$inv_custom else inv_profile(cfg, t)
+  })
+  # The record for the chosen kind -- a fresh one when the kind changed.
+  inv_ensure <- function() {
+    p <- inv_cur_profile(); if (is.null(p)) return(NULL)
+    if (!inv_present(rv$inv) || !identical(rv$inv$type, p$name)) {
+      if (job_running("inv")) job_cancel("inv")
+      rv$inv <- inv_new(p$name, p); rv$inv_token <- rv$inv_token + 1
+    }
+    rv$inv
+  }
+  # A finished invention job: stale or failed results are dropped; usage logged.
+  inv_job_result <- function(js, token, n_usage, n_notes, label) {
+    if (!identical(token, rv$inv_token)) { log_event("INFO", paste(label, "result discarded: the invention run changed.")); return(NULL) }
+    if (identical(js$state, "cancelled")) return(NULL)
+    if (!identical(js$state, "done")) {
+      log_event("ERROR", paste0(label, " failed: ", js$error))
+      showNotification(paste0(label, " failed: ", js$error), type = "error", duration = 10); return(NULL)
+    }
+    res <- js$result
+    for (u in res$usage[seq_len(max(0, length(res$usage) - n_usage)) + n_usage]) log_usage(u$call_type, u$provider, u$model, u$usage, u$cached)
+    for (n in res$notes[seq_len(max(0, length(res$notes) - n_notes)) + n_notes]) log_event("WARN", paste0("Invention: ", n))
+    res
+  }
+  output$inv_type_info <- renderUI({
+    p <- inv_cur_profile()
+    if (is.null(p)) return(if (identical(input$inv_type, ".custom")) helpText("Describe the kind of invention, then draft a profile.") else NULL)
+    div(class = "small text-muted", style = "margin-bottom:8px;", p$description,
+        if (nzchar(p$prior_art_note)) div(style = "color:#B26A00;", "Prior art: ", p$prior_art_note))
+  })
+  # Custom kinds: the AI drafts a profile; the user may save it to the library.
+  observeEvent(input$inv_custom_draft, {
+    d <- trimws(input$inv_custom_desc %||% "")
+    if (!nzchar(d)) { showNotification("Describe the kind of invention first.", type = "warning"); return() }
+    j <- inv_judge(); if (is.null(j)) { showNotification("Choose a judge provider.", type = "warning"); return() }
+    jb <- inv_judge_bg(j)
+    job_start("inv", "inv_job_profile", list(cfg = cfg, judge = jb$judge, description = d, language = input$language %||% ""),
+              jb$secrets, label = "Profile drafting", on_done = function(js) {
+      if (!identical(js$state, "done")) {
+        if (identical(js$state, "failed")) showNotification(paste("Profile drafting failed:", js$error), type = "error")
+        return(invisible())
+      }
+      res <- js$result
+      for (u in res$usage) log_usage(u$call_type, u$provider, u$model, u$usage, u$cached)
+      if (!isTRUE(res$ok)) { showNotification(paste("Profile drafting failed:", res$error), type = "error"); return(invisible()) }
+      rv$inv_custom <- res$profile; rv$inv_brief_rev <- rv$inv_brief_rev + 1
+      if (length(res$problems)) showNotification(paste("Profile adjusted:", paste(res$problems, collapse = "; ")), type = "message")
+    })
+  })
+  output$inv_custom_view <- renderUI({
+    p <- rv$inv_custom; if (is.null(p)) return(NULL)
+    div(class = "small", style = "margin:6px 0;", tags$b(p$name), ": ", p$description,
+        tags$ul(lapply(p$brief_fields, function(f) tags$li(f$label))),
+        "Every idea gives: ", p$idea_extra$label, ". Seats: ", paste(inv_seat_labels(p, vapply(p$seats, `[[`, "", "seat")), collapse = ", "), ".",
+        div(actionButton("inv_custom_save", "Save this kind to the library", class = "btn-sm")))
+  })
+  observeEvent(input$inv_custom_save, {
+    p <- rv$inv_custom; req(p)
+    if (p$name %in% inv_type_names(cfg)) p$name <- paste0(p$name, " (custom)")   # never replaces a kind already there
+    res <- tryCatch(inv_save_profile(CONFIG_DIR, p), error = function(e) e)
+    if (inherits(res, "error")) { showNotification(paste("Could not save:", conditionMessage(res)), type = "error"); return() }
+    cfg$invention_types <<- c(Filter(function(t) !identical(t$name, p$name), inv_types(cfg)), list(p))
+    rv$inv_custom <- p
+    updateSelectInput(session, "inv_type", choices = c(stats::setNames(inv_type_names(cfg), inv_type_names(cfg)), "Custom (describe it)" = ".custom"),
+                      selected = p$name)
+    showNotification(paste0("Saved '", p$name, "' to config/invention_types.json."), type = "message")
+  })
+  observeEvent(input$inv_docs, {
+    f <- input$inv_docs; req(f)
+    add <- list()
+    for (i in seq_len(nrow(f))) {
+      d <- read_document_text(f$datapath[i], f$name[i])
+      if (!isTRUE(d$ok)) { showNotification(paste0("Could not read ", f$name[i], ": ", d$error), type = "error"); next }
+      add[[length(add) + 1]] <- list(name = f$name[i], text = d$text)
+    }
+    rv$inv_docs <- c(rv$inv_docs, add)
+  })
+  output$inv_docs_info <- renderUI({
+    d <- rv$inv_docs; if (!length(d)) return(NULL)
+    div(class = "small text-muted", style = "margin:-8px 0 8px 0;",
+        paste(vapply(d, function(x) sprintf("%s (%s characters)", x$name, format(nchar(x$text), big.mark = ",")), ""), collapse = "; "),
+        " ", actionLink("inv_docs_clear", "clear"))
+  })
+  observeEvent(input$inv_docs_clear, rv$inv_docs <- list())
+  observeEvent(input$inv_brief_btn, {
+    p <- inv_cur_profile()
+    if (is.null(p)) { showNotification("Choose a kind of invention (or draft a custom profile) first.", type = "warning"); return() }
+    if (!nzchar(trimws(input$inv_problem %||% "")) && !length(rv$inv_docs)) {
+      showNotification("Write the problem or attach a document first.", type = "warning"); return() }
+    if (job_running("inv")) { showNotification("Wait for the running invention job, or cancel it.", type = "warning"); return() }
+    j <- inv_judge(); if (is.null(j)) { showNotification("Choose a judge provider.", type = "warning"); return() }
+    inv <- inv_ensure(); jb <- inv_judge_bg(j)
+    token <- rv$inv_token; n_usage <- length(inv$usage); n_notes <- length(inv$notes)
+    job_start("inv", "inv_job_brief", list(inv = inv, cfg = cfg, judge = jb$judge, problem = input$inv_problem %||% "",
+                                           docs = rv$inv_docs, language = input$language %||% ""),
+              jb$secrets, label = "Brief drafting", on_done = function(js) {
+      res <- inv_job_result(js, token, n_usage, n_notes, "Brief drafting"); if (is.null(res)) return(invisible())
+      rv$inv <- res; rv$inv_brief_rev <- rv$inv_brief_rev + 1
+      if (is.null(res$brief)) showNotification("The brief could not be drafted (see the log); fill it in by hand.", type = "error")
+    })
+  })
+  # The brief editor is redrawn only when the brief itself is replaced, so
+  # unsaved typing survives other changes to the run (votes, shortlist).
+  output$inv_brief_ui <- renderUI({
+    rv$inv_brief_rev
+    p <- inv_cur_profile(); if (is.null(p)) return(helpText("Choose a kind of invention first."))
+    inv <- isolate(rv$inv)
+    b <- if (inv_present(inv) && identical(inv$type, p$name)) inv$brief else NULL
+    opps <- Filter(function(o) !identical(o$source, "user"), b$opportunities %||% list())
+    tagList(
+      if (!is.null(b$drafted_by)) p(class = "small text-muted", "Drafted by ", b$drafted_by, ". Edit anything: the seats see exactly this."),
+      lapply(p$brief_fields, function(f) textAreaInput(paste0("inv_bf_", f$name), f$label, value = b$fields[[f$name]] %||% "",
+                                                       rows = 2, width = "100%", placeholder = f$hint)),
+      if (length(opps)) checkboxGroupInput("inv_opps", "Needs, trade-offs and limits to attack (untick to drop)", width = "100%",
+        choiceNames = lapply(opps, function(o) tagList(tags$b(o$id), " ", tolower(gsub("_", " ", o$kind)), ": ", o$text,
+          if (nzchar(o$quote)) span(class = "text-muted", if (isTRUE(o$quote_found)) " [quote found in the document]"
+                                    else if (isFALSE(o$quote_found)) " [quote NOT found in the document]" else ""))),
+        choiceValues = vapply(opps, `[[`, "", "id"), selected = vapply(Filter(function(o) isTRUE(o$include), opps), `[[`, "", "id")),
+      textAreaInput("inv_opps_extra", "Add needs or trade-offs (one per line; a trade-off as 'improve this / without worsening that')",
+                    value = b$extra %||% "", rows = 2, width = "100%"))
+  })
+  # The brief as edited on screen, written into the record.
+  inv_brief_inputs <- function(inv) {
+    p <- inv$profile
+    fields <- stats::setNames(lapply(p$brief_fields, function(f) input[[paste0("inv_bf_", f$name)]] %||% ""),
+                              vapply(p$brief_fields, `[[`, "", "name"))
+    has_opps <- length(Filter(function(o) !identical(o$source, "user"), inv$brief$opportunities %||% list())) > 0
+    inv <- inv_set_brief(inv, fields, include = if (has_opps) input$inv_opps %||% character(0) else NULL, extra = input$inv_opps_extra %||% "")
+    inv$brief$problem <- input$inv_problem %||% ""
+    inv
+  }
+  inv_n <- function(x, lo, hi, def) { v <- suppressWarnings(as.integer(x %||% def)); if (is.na(v)) def else max(lo, min(hi, v)) }
+  inv_seats_now <- function() {
+    p <- inv_cur_profile(); provs <- intersect(input$inv_providers %||% character(0), inv_keyed())
+    if (is.null(p) || !length(provs)) return(list())
+    inv_seat_plan(p, provs)
+  }
+  output$inv_seats_view <- renderUI({
+    sp <- inv_seats_now(); if (!length(sp)) return(helpText("Choose at least one provider for the seats."))
+    div(class = "small text-muted", "Seats: ", paste(vapply(sp, function(s) sprintf("%s on %s (%s)", s$label, s$provider,
+        paste(tolower(vapply(s$methods, function(m) INV_METHODS[[m]]$label, "")), collapse = ", ")), ""), collapse = "; "), ".")
+  })
+  output$inv_estimate <- renderUI({
+    sp <- inv_seats_now(); j <- input$inv_provider %||% ""
+    if (!length(sp) || !nzchar(j)) return(NULL)
+    e <- inv_estimate(cfg, sp, list(provider = j, model = if (nzchar(input$inv_model %||% "")) input$inv_model else NULL),
+                      inv_n(input$inv_n1, 1, 5, 3), inv_n(input$inv_n2, 0, 3, 2), isTRUE(input$inv_online))
+    span(class = "small text-muted", sprintf(" About %d AI calls for ~%d ideas, $%.2f-$%.2f, roughly %d min. Runs in the background.",
+                                             e$calls, e$ideas, e$low, e$high, max(1, e$minutes)))
+  })
+  observeEvent(input$inv_run, {
+    p <- inv_cur_profile()
+    if (is.null(p)) { showNotification("Choose a kind of invention (or draft a custom profile) first.", type = "warning"); return() }
+    if (job_running("inv")) { showNotification("Wait for the running invention job, or cancel it.", type = "warning"); return() }
+    sp <- inv_seats_now(); if (!length(sp)) { showNotification("Choose at least one provider for the seats.", type = "warning"); return() }
+    j <- inv_judge(); if (is.null(j)) { showNotification("Choose a judge provider.", type = "warning"); return() }
+    inv <- inv_brief_inputs(inv_ensure())
+    if (!inv_brief_ready(inv)) { showNotification("Write the problem or fill in the brief first.", type = "warning"); return() }
+    rv$inv <- inv
+    # Keys: one marker per provider, resolved in the job from its environment -- never written to disk.
+    secrets <- character(0)
+    for (pr in unique(vapply(sp, `[[`, "", "provider"))) secrets[[paste0("seat_", pr)]] <- resolve_api_key(cfg, pr, rv$ui_keys)
+    sp <- lapply(sp, function(s) { s$key <- bg_secret(paste0("seat_", s$provider)); s })
+    jb <- inv_judge_bg(j)
+    token <- rv$inv_token; n_usage <- length(inv$usage)
+    args <- list(inv = inv, cfg = cfg, seats = sp, judge = jb$judge, n1 = inv_n(input$inv_n1, 1, 5, 3), n2 = inv_n(input$inv_n2, 0, 3, 2),
+                 shortlist_n = inv_n(input$inv_short, 2, 12, 6), online = isTRUE(input$inv_online),
+                 mailto = trimws(input$cae_crossref_email %||% ""), language = input$language %||% "")
+    job_start("inv", "inv_job_phase1", args, c(secrets, jb$secrets), label = "Invention run", on_done = function(js) {
+      res <- inv_job_result(js, token, n_usage, 0L, "Invention run"); if (is.null(res)) return(invisible())
+      rv$inv <- res
+      a <- inv_active(res)
+      showNotification(sprintf("%d ideas, %d after merging duplicates; %d shortlisted.", length(res$ideas), length(a),
+                               sum(vapply(a, function(i) isTRUE(i$shortlisted), logical(1)))), type = "message", duration = 8)
+    })
+  })
+  output$inv_summary <- renderUI({
+    inv <- rv$inv
+    if (!inv_present(inv) || !length(inv$ideas)) return(helpText("No ideas yet."))
+    a <- inv_active(inv)
+    v <- table(factor(vapply(a, function(i) i$prior_art$verdict %||% "UNKNOWN", ""), levels = INV_VERDICTS))
+    tagList(
+      p(tags$b(inv$type), sprintf(": %d ideas generated, %d after merging duplicates; %d shortlisted. Cost about $%.3f.",
+                                  length(inv$ideas), length(a), sum(vapply(a, function(i) isTRUE(i$shortlisted), logical(1))), inv_cost(inv, cfg$pricing))),
+      p(class = "small text-muted", "Prior art: ", paste(sprintf("%s %d", .inv_verdict_text[names(v)], v)[v > 0], collapse = "; "), ". ",
+        inv$profile$prior_art_note),
+      if (length(inv$notes)) p(class = "small", style = "color:#B26A00;", paste(inv$notes, collapse = " ")))
+  })
+  inv_df <- reactive({
+    inv <- rv$inv; if (!inv_present(inv) || !length(inv$ideas)) return(NULL)
+    d <- inv_ideas_df(inv); d[order(is.na(d$rank), d$rank, d$id), , drop = FALSE]
+  })
+  output$inv_table <- renderDT({
+    d <- inv_df(); req(d)
+    show <- data.frame(Id = d$id, Rank = d$rank, Shortlist = ifelse(d$shortlisted, "yes", ""), Idea = d$title, Seats = d$seats,
+                       Method = tolower(gsub("_", " ", d$method)), `Prior art` = tolower(gsub("_", " ", d$prior_art)),
+                       `Judge knows it` = tolower(gsub("_", " ", sub("NOT_KNOWN_TO_JUDGE", "", d$known))),
+                       Votes = d$votes, `Merged into` = d$merged_into, check.names = FALSE)
+    datatable(show, selection = "single", rownames = FALSE, options = list(pageLength = 15, dom = "tip"))
+  })
+  inv_selected <- function() { d <- inv_df(); s <- input$inv_table_rows_selected; if (is.null(d) || !length(s)) NULL else d$id[s] }
+  output$inv_detail <- renderUI({
+    id <- inv_selected(); if (is.null(id)) return(NULL)
+    inv <- rv$inv; i <- inv$ideas[[id]]; pr <- inv$profile; pa <- i$prior_art %||% list()
+    div(class = "small", style = "margin-top:8px;border-top:1px solid #ddd;padding-top:6px;",
+      h6(i$idea_id, ": ", i$title), p(i$summary),
+      p(tags$b("How it works: "), i$mechanism),
+      if (nzchar(i$extra)) p(tags$b(pr$idea_extra$label, ": "), i$extra),
+      if (nzchar(i$novel_element)) p(tags$b("Claimed new element: "), i$novel_element),
+      if (length(i$addresses)) p(tags$b("Addresses: "), paste(i$addresses, collapse = ", ")),
+      p(class = "text-muted", sprintf("From %s; %s; round %d%s%s. %s / %s.", paste(inv_seat_labels(pr, i$seats), collapse = ", "),
+        tolower(gsub("_", " ", i$method)), i$round, if (length(i$parents)) paste0("; builds on ", paste(i$parents, collapse = ", ")) else "",
+        if (length(i$merged_from)) paste0("; merged with ", paste(i$merged_from, collapse = ", ")) else "", i$provider, i$model)),
+      if (!is.null(i$merged_into)) p(class = "text-muted", "Merged into ", i$merged_into, "."),
+      if (!is.null(i$note)) p(class = "text-muted", i$note),
+      p(tags$b("Prior art: "), .inv_verdict_text[[pa$verdict %||% "UNKNOWN"]],
+        if (nzchar(pa$difference %||% "")) paste0(". Difference: ", pa$difference) else "",
+        if (length(pa$queries)) span(class = "text-muted", " Searched: ", paste(sprintf("\"%s\"", pa$queries), collapse = ", "),
+                                     if (length(pa$searched)) paste0(" in ", paste(pa$searched, collapse = ", ")) else "", ".")),
+      if (!is.null(pa$known) && !identical(pa$known$status, "NOT_KNOWN_TO_JUDGE"))
+        p(style = "color:#B26A00;", tags$b("The judge knows this as ", tolower(gsub("_", " ", pa$known$status)), ": "), pa$known$approach,
+          if (nzchar(pa$known$note)) paste0(" -- ", pa$known$note) else "", span(class = "text-muted", " (the model's own knowledge; not verified)")),
+      if (length(pa$closest)) tags$ul(lapply(pa$closest, function(cl) tags$li(
+        tags$em(tolower(gsub("_", " ", cl$relation))), ": ", cl$title,
+        sprintf(" (%s%s) ", if (is.na(cl$year)) "n.d." else cl$year, if (nzchar(cl$venue)) paste0(", ", cl$venue) else ""),
+        if (nzchar(cl$doi)) tags$a(paste0("doi:", cl$doi), href = paste0("https://doi.org/", cl$doi), target = "_blank"),
+        if (nzchar(cl$shared)) div(class = "text-muted", "Shared: ", cl$shared),
+        if (nzchar(cl$difference)) div(class = "text-muted", "Difference: ", cl$difference),
+        if (nzchar(cl$quote)) div(style = "font-style:italic;", paste0("\"", cl$quote, "\"")),
+        if (!is.null(cl$note)) div(class = "text-muted", cl$note)))),
+      if (nzchar(pa$note %||% "")) p(class = "text-muted", pa$note),
+      if (length(i$votes)) p(tags$b(sprintf("Votes (%s points): ", i$vote_points %||% 0)),
+        paste(vapply(i$votes, function(v) sprintf("%s (%d): %s", v$seat_label, as.integer(v$points), v$reason), ""), collapse = " | ")))
+  })
+  observeEvent(input$inv_toggle, {
+    id <- inv_selected()
+    if (is.null(id)) { showNotification("Select an idea in the table first.", type = "warning"); return() }
+    if (job_running("inv")) { showNotification("Wait for the running invention job.", type = "warning"); return() }
+    if (!is.null(rv$inv$ideas[[id]]$merged_into)) { showNotification("A merged idea cannot be shortlisted; pick the one it was merged into.", type = "warning"); return() }
+    rv$inv <- inv_toggle_shortlist(rv$inv, id)
+  })
+  output$inv_md <- downloadHandler(
+    filename = function() paste0("invention_", format(Sys.time(), "%Y%m%d_%H%M"), ".md"),
+    content = function(file) { inv <- rv$inv; req(inv_present(inv))
+      writeLines(enc2utf8(inv_report_md(inv, inv_cost(inv, cfg$pricing))), file, useBytes = TRUE) })
+  output$inv_csv <- downloadHandler(
+    filename = function() paste0("invention_ideas_", format(Sys.time(), "%Y%m%d_%H%M"), ".csv"),
+    content = function(file) { inv <- rv$inv; req(inv_present(inv)); utils::write.csv(inv_ideas_df(inv), file, row.names = FALSE) })
+  observeEvent(input$inv_reset, {
+    if (job_running("inv")) job_cancel("inv")
+    rv$inv <- NULL; rv$inv_docs <- list(); rv$inv_token <- rv$inv_token + 1; rv$inv_brief_rev <- rv$inv_brief_rev + 1
+    updateTextAreaInput(session, "inv_problem", value = "")
+  })
+
   # ---- Methodology audit (R/methodology_auditor.R) -----------------------------
   observe({
     keyed <- available_providers(cfg, rv$ui_keys)
@@ -4023,6 +4391,7 @@ server <- function(input, output, session) {
       kg = rv$kg, analytics = rv$analytics, consensus = rv$consensus,
       usage_log = rv$usage_log, formatted_output = rv$formatted_output,
       cae = rv$cae,   # claim adjudication (NULL if never adjudicated)
+      inv = rv$inv,   # the invention run (NULL if none); documents are not saved
       # ---- full configuration ----
       config = list(
         active_providers = input$active_providers, meta_provider = input$meta_provider,
@@ -4174,6 +4543,16 @@ server <- function(input, output, session) {
     rv$debate_token <- rv$debate_token + 1
     rv$mth_attachments <- list()
     rv$cae <- if (cae_present(state$cae)) state$cae else NULL
+    # The invention run saved with the session (none in older sessions).
+    if (job_running("inv")) job_cancel("inv")
+    rv$inv <- if (inv_present(state$inv)) state$inv else NULL
+    rv$inv_docs <- list(); rv$inv_token <- rv$inv_token + 1
+    if (inv_present(state$inv)) {
+      if (state$inv$type %in% inv_type_names(cfg)) updateSelectInput(session, "inv_type", selected = state$inv$type)
+      else { rv$inv_custom <- state$inv$profile; updateSelectInput(session, "inv_type", selected = ".custom") }
+      updateTextAreaInput(session, "inv_problem", value = state$inv$brief$problem %||% "")
+    }
+    rv$inv_brief_rev <- rv$inv_brief_rev + 1
     updateTextAreaInput(session, "topic", value = state$topic %||% "")
     updateTextAreaInput(session, "problem_details", value = state$problem_details %||% "")
     if (!is.null(state$critical_rules))

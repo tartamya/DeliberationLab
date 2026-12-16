@@ -1,0 +1,671 @@
+# =============================================================================
+# invention_engine.R -- the Invention Engine, phase 1
+# (design: docs/Invention_Engine_Design.md)
+# =============================================================================
+#
+# The Deliberation Lab narrows a question down to what is true. The Invention
+# Engine first WIDENS out -- many candidate ideas from deliberately different
+# seats, using structured methods -- and then narrows down: duplicates merged,
+# each idea checked against the published literature, the seats vote (never
+# for their own ideas), and the rules -- not the models -- build the shortlist.
+#
+# Everything specific to a kind of invention (device, process, hypothesis...)
+# lives in a profile in config/invention_types.json; this code knows nothing
+# about devices or drugs. Phase 1 stores its work in its own record (`inv`),
+# separate from the claim engine's `cae`, so debates are untouched.
+#
+# Calls (all through llm_json): brief 1; per seat 2 (ideas, cross-pollination)
+# + 1 vote; merge 1; search queries 1 per 15 ideas; prior-art comparison 1 per
+# idea. Searches (Crossref, Semantic Scholar, OpenAlex if keyed) are free and
+# reuse the source-check machinery: cache, rate pacing, circuit breaker, budget.
+
+# ---- vocabularies ----------------------------------------------------------------------
+
+INV_METHODS <- list(
+  TRADEOFF = list(label = "Trade-off resolution",
+    how = paste("Pick one trade-off from the brief (improving A worsens B). Find a way to get A WITHOUT paying B:",
+                "separate the conflicting requirements in time, in space, by scale (part versus whole) or by",
+                "condition -- or change the working principle so the conflict disappears.")),
+  ANALOGY = list(label = "Cross-domain analogy",
+    how = paste("State the underlying FUNCTION the solution must perform in neutral words (e.g. 'move heat against",
+                "a gradient', 'detect a rare event early'). Find fields far from this one -- biology, other",
+                "industries, other sciences, nature -- that already perform that function well, and transfer",
+                "their principle.")),
+  MORPHOLOGICAL = list(label = "Morphological matrix",
+    how = paste("Break a solution into 3-5 independent parts (e.g. energy source, mechanism, material, control,",
+                "interaction). List several options for each. Build ideas from UNUSUAL combinations of options,",
+                "not the conventional one.")),
+  RELAXATION = list(label = "Constraint relaxation and inversion",
+    how = paste("Take one constraint or assumption everyone accepts and drop or reverse it (what if it were free,",
+                "instant, ten times larger, done by the user, done backwards?). Find what works in that world,",
+                "then bring it back within the real constraints.")),
+  COMBINATION = list(label = "Combination",
+    how = paste("Take two existing solutions or technologies that each solve part of the problem and join them",
+                "so that each covers the other's weakness.")),
+  SUBTRACTION = list(label = "Subtraction",
+    how = paste("Take the usual solution and remove a component everyone assumes is essential. Find how what",
+                "remains can still do the job -- perhaps better.")))
+
+INV_SEATS <- list(
+  ANALOGIST = list(label = "Analogist", methods = c("ANALOGY", "COMBINATION"),
+    persona = "You find solutions that other fields, other industries and nature already use for the same underlying function."),
+  COMBINER = list(label = "Combiner", methods = c("COMBINATION", "MORPHOLOGICAL"),
+    persona = "You know a great many existing technologies and methods, and you join existing pieces in new ways."),
+  BREAKER = list(label = "Constraint-breaker", methods = c("RELAXATION", "SUBTRACTION"),
+    persona = "You question every assumption and constraint, and ask what would work if the opposite were true."),
+  ENGINEER = list(label = "Engineer", methods = c("TRADEOFF", "MORPHOLOGICAL"),
+    persona = "You think about how things actually work and get made, and you resolve conflicts between requirements."),
+  USER = list(label = "User advocate", methods = c("SUBTRACTION", "TRADEOFF"),
+    persona = "You think from the point of view of the people who will use or be affected by the invention: their real circumstances and unmet needs."),
+  ECONOMIST = list(label = "Cost and scale", methods = c("SUBTRACTION", "RELAXATION"),
+    persona = "You think about cost, scale, supply and adoption, and look for the version that can be made or run cheaply at scale."))
+
+INV_OPP_KINDS <- c("NEED", "TRADEOFF", "FAILED_ATTEMPT", "LIMIT")
+INV_RELATIONS <- c("DISCLOSES_ALL", "CLOSE", "RELATED")
+INV_VERDICTS  <- c("ANTICIPATED", "CLOSE", "NO_CLOSE_MATCH", "NOT_SEARCHED", "SEARCH_FAILED", "UNKNOWN")
+# The judge's own knowledge, asked separately from the records (first real run,
+# 2026-12-14: with Semantic Scholar rate-limited, Crossref alone found only loose
+# matches for a solar freezer charging phase-change packs -- a well-known kind of
+# vaccine fridge). Unverified, so it can never make an idea ANTICIPATED; it caps
+# the idea's novelty score and is shown beside the verdict.
+INV_KNOWN <- c("ESTABLISHED", "VARIANT_OF_KNOWN", "NOT_KNOWN_TO_JUDGE")
+INV_KNOWN_CAP <- c(ESTABLISHED = 0.1, VARIANT_OF_KNOWN = 0.35, NOT_KNOWN_TO_JUDGE = 1)
+# How much an idea's prior-art verdict counts towards the shortlist. An
+# anticipated idea is never shortlisted; an idea we could not check is neither
+# rewarded nor punished.
+INV_NOVELTY_SCORE <- c(NO_CLOSE_MATCH = 1, CLOSE = 0.5, NOT_SEARCHED = 0.5, SEARCH_FAILED = 0.5, UNKNOWN = 0.5, ANTICIPATED = 0)
+INV_MAX_TOKENS <- 6000L
+INV_PRIOR_RECORDS <- 8L       # literature records compared with each idea
+INV_PRIOR_QUERIES <- 3L
+INV_PRIOR_SECS <- 300         # time budget for all literature searches of a run
+INV_VOTE_TOP <- 5L
+INV_QUERY_BATCH <- 15L
+
+# A field of a parsed reply element that may be an object or a bare string.
+.inv_get <- function(x, k) if (is.list(x)) x[[k]] else NULL
+
+# ---- profiles ------------------------------------------------------------------------------
+
+inv_types <- function(cfg) cfg$invention_types %||% list()
+inv_type_names <- function(cfg) vapply(inv_types(cfg), function(t) t$name %||% "", "")
+inv_profile <- function(cfg, name) {
+  p <- cfg_find(inv_types(cfg), name)
+  if (is.null(p)) NULL else inv_validate_profile(p)$profile
+}
+
+#' Check a profile and fill what is missing, so a hand-edited or AI-drafted
+#' profile cannot break a run. @return list(ok, profile, problems)
+inv_validate_profile <- function(p) {
+  probs <- character(0)
+  s <- function(x) .cae_str(x)
+  p <- if (is.list(p)) p else list()
+  p$name <- s(p$name); if (!nzchar(p$name)) { probs <- c(probs, "no name"); p$name <- "Custom invention" }
+  p$description <- s(p$description)
+  bf <- Filter(function(f) nzchar(s(f$name)) && nzchar(s(f$label)),
+               lapply(p$brief_fields %||% list(), function(f) list(
+                 name = gsub("[^a-z0-9_]", "_", tolower(s(f$name))), label = s(f$label), hint = s(f$hint))))
+  bf <- bf[!duplicated(vapply(bf, `[[`, "", "name"))]
+  if (!length(bf)) {
+    probs <- c(probs, "no brief fields; generic ones used")
+    bf <- list(list(name = "goal", label = "What it must achieve", hint = ""),
+               list(name = "constraints", label = "Constraints", hint = ""),
+               list(name = "success", label = "How success is measured", hint = ""),
+               list(name = "current", label = "What exists today and why it falls short", hint = ""))
+  }
+  p$brief_fields <- bf
+  ie <- p$idea_extra %||% list()
+  p$idea_extra <- list(name = gsub("[^a-z0-9_]", "_", tolower(s(ie$name) %||% "")), label = s(ie$label), hint = s(ie$hint))
+  if (!nzchar(p$idea_extra$name) || !nzchar(p$idea_extra$label))
+    p$idea_extra <- list(name = "details", label = "Key details", hint = "The main parts or steps and how they work together")
+  w <- p$method_weights %||% list()
+  w <- vapply(names(INV_METHODS), function(m) { v <- suppressWarnings(as.numeric(w[[m]] %||% 0.5)); if (is.na(v)) 0.5 else max(0, min(1, v)) }, numeric(1))
+  if (all(w == 0)) { probs <- c(probs, "all method weights were zero"); w[] <- 0.5 }
+  p$method_weights <- as.list(w)
+  seats <- Filter(function(x) x$seat %in% names(INV_SEATS),
+                  lapply(p$seats %||% list(), function(x) list(seat = toupper(s(if (is.list(x)) x$seat else x)),
+                                                                label = s(if (is.list(x)) x$label else ""))))
+  seats <- seats[!duplicated(vapply(seats, `[[`, "", "seat"))]
+  if (length(seats) < 2) { if (length(p$seats)) probs <- c(probs, "fewer than two valid seats; all seats used")
+                           seats <- lapply(names(INV_SEATS), function(k) list(seat = k, label = "")) }
+  p$seats <- seats
+  p$prior_art_note <- s(p$prior_art_note)
+  p$claim_types <- .cae_chr(p$claim_types)
+  p$feasibility_dimensions <- .cae_chr(p$feasibility_dimensions)
+  p$report_template <- s(p$report_template) %||% ""
+  if (!nzchar(p$report_template)) p$report_template <- "concept_note"
+  list(ok = !length(probs), profile = p, problems = probs)
+}
+
+#' Add (or replace, by name) a profile in config/invention_types.json.
+inv_save_profile <- function(config_dir, profile) {
+  path <- file.path(config_dir, "invention_types.json")
+  obj <- if (file.exists(path)) jsonlite::fromJSON(readLines(path, warn = FALSE, encoding = "UTF-8"), simplifyVector = FALSE)
+         else list(invention_types = list())
+  keep <- Filter(function(t) !identical(t$name, profile$name), obj$invention_types %||% list())
+  obj$invention_types <- c(keep, list(profile))
+  writeLines(enc2utf8(as.character(jsonlite::toJSON(obj, auto_unbox = TRUE, pretty = TRUE, null = "null"))), path, useBytes = TRUE)
+  invisible(path)
+}
+
+# ---- the record ------------------------------------------------------------------------------
+
+inv_new <- function(type, profile) {
+  list(version = 1L, type = type, profile = profile, brief = NULL, ideas = list(), counters = list(),
+       usage = list(), notes = character(0), created_at = Sys.time(), run = NULL)
+}
+inv_present <- function(inv) is.list(inv) && identical(inv$version, 1L)
+inv_active <- function(inv) Filter(function(i) is.null(i$merged_into), inv$ideas %||% list())
+
+# One model call. `who` = list(provider, key, model, fallbacks). Usage is
+# recorded on the record by the caller with .inv_use.
+.inv_llm <- function(cfg, who, msgs, temperature = 0.2, max_tokens = INV_MAX_TOKENS)
+  llm_json(cfg, who$provider, msgs, who$key, max_tokens = max_tokens, temperature = temperature,
+           use_cache = FALSE, fallbacks = who$fallbacks %||% list(), model = who$model)
+.inv_use <- function(inv, r, type, who) {
+  inv$usage[[length(inv$usage) + 1]] <- list(call_type = type, round = NA, provider = r$provider %||% who$provider,
+                                             model = r$model, usage = r$usage, cached = isTRUE(r$cached))
+  inv
+}
+.inv_fail <- function(r) substr(r$error %||% "no parseable reply", 1, 160)
+
+# ---- 1. the brief ------------------------------------------------------------------------------
+
+#' Draft the brief from a typed problem and/or documents. Quotes taken from the
+#' documents are checked to be there.
+inv_draft_brief <- function(inv, cfg, judge, problem = "", docs = list(), language = "") {
+  doc_text <- paste(vapply(docs, function(d) paste0("### ", d$name, "\n", d$text), ""), collapse = "\n\n")
+  ex <- if (nzchar(doc_text)) prepare_document_excerpt(doc_text) else list(text = "", truncated = FALSE)
+  r <- .inv_llm(cfg, judge, build_inv_brief_messages(inv$profile, problem, ex$text, isTRUE(ex$truncated), language))
+  inv <- .inv_use(inv, r, "invention brief", judge)
+  if (!isTRUE(r$ok) || is.null(r$parsed)) { inv$notes <- c(inv$notes, paste0("Drafting the brief failed (", .inv_fail(r), ").")); return(inv) }
+  p <- r$parsed
+  fields <- stats::setNames(lapply(inv$profile$brief_fields, function(f) .cae_str(p$fields[[f$name]])),
+                            vapply(inv$profile$brief_fields, `[[`, "", "name"))
+  opps <- Filter(Negate(is.null), lapply(p$opportunities %||% list(), function(o) {
+    if (!is.list(o)) return(NULL)
+    kind <- .cae_vocab(o$kind, INV_OPP_KINDS, "NEED"); txt <- .cae_str(o$text)
+    if (!nzchar(txt)) return(NULL)
+    q <- .cae_str(o$quote)
+    trim <- function(x) sub("[.;,: ]+$", "", .cae_str(x))       # "improving A. conflicts with B." reads badly
+    list(kind = kind, text = txt, improve = trim(o$improve), worsens = trim(o$worsens), quote = q,
+         quote_found = if (nzchar(q) && nzchar(doc_text)) quote_in_document(q, doc_text) else NA,
+         source = if (nzchar(q)) "document" else "problem", include = TRUE)
+  }))
+  for (k in seq_along(opps)) opps[[k]]$id <- paste0("OPP-", k)
+  inv$brief <- list(problem = problem, fields = fields, opportunities = opps,
+                    docs = vapply(docs, `[[`, "", "name"), drafted_by = paste0(r$provider %||% judge$provider, " / ", r$model %||% "?"))
+  inv
+}
+
+#' Apply the user's edits: field texts, which opportunities to keep, and extra
+#' lines (a line with " / " is a trade-off: "improve X / without worsening Y").
+inv_set_brief <- function(inv, fields = NULL, include = NULL, extra = "") {
+  b <- inv$brief %||% list(problem = "", fields = list(), opportunities = list(), docs = character(0))
+  if (!is.null(fields)) for (n in names(fields)) b$fields[[n]] <- .cae_str(fields[[n]])
+  if (!is.null(include)) for (k in seq_along(b$opportunities)) b$opportunities[[k]]$include <- b$opportunities[[k]]$id %in% include
+  b$opportunities <- Filter(function(o) !identical(o$source, "user"), b$opportunities)   # user lines are re-read each time
+  lines <- trimws(strsplit(extra %||% "", "\n")[[1]]); lines <- lines[nzchar(lines)]
+  n0 <- length(b$opportunities)
+  for (k in seq_along(lines)) {
+    parts <- trimws(strsplit(lines[k], " / ", fixed = TRUE)[[1]])
+    tr <- length(parts) >= 2
+    b$opportunities[[n0 + k]] <- list(id = paste0("OPP-U", k), kind = if (tr) "TRADEOFF" else "NEED", text = lines[k],
+                                      improve = if (tr) parts[1] else "", worsens = if (tr) paste(parts[-1], collapse = " / ") else "",
+                                      quote = "", quote_found = NA, source = "user", include = TRUE)
+  }
+  b$extra <- extra %||% ""
+  inv$brief <- b
+  inv
+}
+inv_brief_ready <- function(inv) !is.null(inv$brief) &&
+  (any(nzchar(unlist(inv$brief$fields %||% list()))) || nzchar(.cae_str(inv$brief$problem)))
+.inv_opps <- function(inv) Filter(function(o) isTRUE(o$include), inv$brief$opportunities %||% list())
+
+# The brief as the models see it.
+inv_brief_text <- function(inv) {
+  b <- inv$brief; p <- inv$profile
+  f <- vapply(p$brief_fields, function(x) { v <- .cae_str(b$fields[[x$name]]); if (nzchar(v)) paste0("- ", x$label, ": ", v) else "" }, "")
+  o <- vapply(.inv_opps(inv), function(x) paste0("[", x$id, "] ", x$kind, ": ",
+    if (identical(x$kind, "TRADEOFF") && nzchar(x$improve)) paste0("improving ", x$improve, " conflicts with ", x$worsens, " -- ") else "", x$text), "")
+  paste0("KIND OF INVENTION: ", p$name, if (nzchar(p$description)) paste0(" (", p$description, ")"), "\n",
+         if (nzchar(.cae_str(b$problem))) paste0("PROBLEM: ", b$problem, "\n"),
+         if (any(nzchar(f))) paste0("BRIEF:\n", paste(f[nzchar(f)], collapse = "\n"), "\n"),
+         if (length(o)) paste0("NEEDS, TRADE-OFFS AND LIMITS (refer to them by id):\n", paste(o, collapse = "\n"), "\n"))
+}
+
+# ---- 2. seats --------------------------------------------------------------------------------------
+
+#' Who generates: the profile's seats, spread round-robin over the chosen
+#' providers (different models give more different ideas).
+#' @param providers character provider ids; models: named list provider -> model
+inv_seat_plan <- function(profile, providers, models = list()) {
+  if (!length(providers)) return(list())
+  w <- unlist(profile$method_weights)
+  lapply(seq_along(profile$seats), function(i) {
+    s <- profile$seats[[i]]; base <- INV_SEATS[[s$seat]]
+    m <- base$methods[w[base$methods] > 0]
+    if (length(m) < 2) m <- unique(c(m, names(sort(w[w > 0], decreasing = TRUE))))[1:min(2, sum(w > 0))]
+    prov <- providers[(i - 1) %% length(providers) + 1]
+    list(seat = s$seat, label = if (nzchar(s$label %||% "")) s$label else base$label, persona = base$persona,
+         methods = m, provider = prov, model = models[[prov]] %||% NULL)
+  })
+}
+
+# ---- 3. generation ------------------------------------------------------------------------------------
+
+.inv_idea <- function(x, seat, r, round, methods, opp_ids, parents_ok = character(0), extra_name = "details") {
+  title <- .cae_str(x$title); mech <- .cae_str(x$mechanism)
+  if (!nzchar(title) || !nzchar(mech)) return(NULL)
+  # round 2 is cross-pollination by definition; round 1 must name one of the seat's methods
+  meth <- if (round == 2) "CROSS_POLLINATION" else { m <- .cae_vocab(x$method, names(INV_METHODS)); if (is.na(m) || !m %in% methods) methods[1] else m }
+  list(title = substr(title, 1, 160), summary = .cae_str(x$summary), mechanism = mech,
+       novel_element = .cae_str(x$novel_element), extra = .cae_str(x[[extra_name]] %||% x$extra),
+       addresses = intersect(.cae_chr(x$addresses), opp_ids), method = meth,
+       parents = intersect(.cae_chr(x$parents), parents_ok), round = as.integer(round),
+       seat = seat$seat, seat_label = seat$label, seats = seat$seat,
+       provider = r$provider %||% seat$provider, model = r$model %||% "", merged_into = NULL, created_at = Sys.time())
+}
+.inv_add_idea <- function(inv, idea) .cae_add(inv, "ideas", "IDEA", idea, "idea_id")
+
+#' Round 1: each seat alone, with its own methods; no seat sees another's ideas.
+inv_generate_round1 <- function(inv, cfg, seats, n = 3, language = "", progress = NULL) {
+  opp_ids <- vapply(.inv_opps(inv), `[[`, "", "id"); bt <- inv_brief_text(inv)
+  for (k in seq_along(seats)) {
+    s <- seats[[k]]
+    if (is.function(progress)) progress(sprintf("Ideas: %s (%s), seat %d of %d...", s$label, s$provider, k, length(seats)))
+    r <- .inv_llm(cfg, s, build_inv_generate_messages(inv$profile, bt, s, n, language), temperature = 0.9)
+    inv <- .inv_use(inv, r, "invention ideas", s)
+    if (!isTRUE(r$ok) || is.null(r$parsed)) { inv$notes <- c(inv$notes, sprintf("%s (%s) produced no ideas (%s).", s$label, s$provider, .inv_fail(r))); next }
+    got <- head(r$parsed$ideas %||% list(), n); kept <- 0L
+    for (x in Filter(is.list, got)) {
+      idea <- .inv_idea(x, s, r, 1L, s$methods, opp_ids, extra_name = inv$profile$idea_extra$name)
+      if (!is.null(idea)) { inv <- .inv_add_idea(inv, idea); kept <- kept + 1L }
+    }
+    if (kept < length(got)) inv$notes <- c(inv$notes, sprintf("%s: %d of %d ideas lacked a title or a mechanism and were dropped.", s$label, length(got) - kept, length(got)))
+    if (!length(got)) inv$notes <- c(inv$notes, sprintf("%s returned no ideas.", s$label))
+  }
+  inv
+}
+
+#' Round 2: each seat sees everyone's round-1 ideas, its own marked as its own
+#' (the call has no memory of round 1), and combines or mutates them mostly
+#' building on the others'. Parents are kept as lineage, and inv_vote() treats
+#' their authors as contributors.
+inv_generate_round2 <- function(inv, cfg, seats, n = 2, language = "", progress = NULL) {
+  pool <- Filter(function(i) i$round == 1L, inv_active(inv))
+  if (n <= 0 || length(pool) < 2) return(inv)
+  opp_ids <- vapply(.inv_opps(inv), `[[`, "", "id"); bt <- inv_brief_text(inv)
+  for (k in seq_along(seats)) {
+    s <- seats[[k]]
+    if (is.function(progress)) progress(sprintf("Cross-pollination: %s, seat %d of %d...", s$label, k, length(seats)))
+    others <- Filter(function(i) !identical(i$seat, s$seat), pool)
+    if (!length(others)) next
+    r <- .inv_llm(cfg, s, build_inv_crosspoll_messages(inv$profile, bt, s, pool, n, language), temperature = 0.8)
+    inv <- .inv_use(inv, r, "invention cross-pollination", s)
+    if (!isTRUE(r$ok) || is.null(r$parsed)) { inv$notes <- c(inv$notes, sprintf("Cross-pollination by %s failed (%s).", s$label, .inv_fail(r))); next }
+    got <- head(r$parsed$ideas %||% list(), n)
+    if (length(Filter(function(x) is.list(x) && nzchar(.cae_str(x$title)) && nzchar(.cae_str(x$mechanism)), got)) < length(got))
+      inv$notes <- c(inv$notes, sprintf("%s: some combined ideas lacked a title or a mechanism and were dropped.", s$label))
+    for (x in Filter(is.list, got)) {
+      idea <- .inv_idea(x, s, r, 2L, s$methods, opp_ids, parents_ok = names(pool), extra_name = inv$profile$idea_extra$name)
+      if (is.null(idea)) next
+      if (!length(idea$parents)) idea$note <- "Offered as a combination, but named no existing idea as a parent."
+      else if (all(vapply(idea$parents, function(p) s$seat %in% pool[[p]]$seats, logical(1))))
+        idea$note <- "Built only on this seat's own first-round ideas."
+      inv <- .inv_add_idea(inv, idea)
+    }
+  }
+  inv
+}
+
+# ---- 4. merging duplicates ------------------------------------------------------------------------------
+
+#' One judge call names groups of ideas with essentially the same mechanism;
+#' the first of each group is kept and credited to every seat in the group.
+inv_merge_duplicates <- function(inv, cfg, judge, language = "") {
+  act <- inv_active(inv)
+  if (length(act) < 2) return(inv)
+  r <- .inv_llm(cfg, judge, build_inv_merge_messages(act, language))
+  inv <- .inv_use(inv, r, "invention merge", judge)
+  if (!isTRUE(r$ok) || is.null(r$parsed)) { inv$notes <- c(inv$notes, paste0("Merging duplicates failed (", .inv_fail(r), "); all ideas kept.")); return(inv) }
+  used <- character(0)
+  for (g in r$parsed$groups %||% list()) {
+    ids <- unique(intersect(.cae_chr(if (is.list(g)) g$ids %||% g else g), names(act)))
+    ids <- setdiff(ids, used)
+    if (length(ids) < 2) next
+    keep <- ids[1]; used <- c(used, ids)
+    for (d in ids[-1]) {
+      inv$ideas[[d]]$merged_into <- keep
+      inv$ideas[[keep]]$seats <- unique(c(inv$ideas[[keep]]$seats, inv$ideas[[d]]$seats))
+      inv$ideas[[keep]]$merged_from <- c(inv$ideas[[keep]]$merged_from, d)
+    }
+  }
+  inv
+}
+
+# ---- 5. literature prior art ------------------------------------------------------------------------------
+
+# Topic searches (the source checks match CITATIONS; prior art needs relevance).
+cr_topic_search <- function(ctx, q, rows = 6) {
+  res <- .src_get(ctx, "crossref", "https://api.crossref.org/works",
+                  list(query = q, rows = rows, select = "DOI,title,author,issued,container-title,abstract,type"), search = TRUE)
+  if (.svc_failed(res)) return(list(error = res$error %||% paste("HTTP", res$status)))
+  lapply(res$body$message$items %||% list(), .cr_record)
+}
+s2_topic_search <- function(ctx, q, limit = 6) {
+  res <- .src_get(ctx, "s2", "https://api.semanticscholar.org/graph/v1/paper/search",
+                  list(query = q, limit = limit, fields = "title,year,authors,venue,abstract,tldr,externalIds"), search = TRUE)
+  if (.svc_failed(res)) return(list(error = res$error %||% paste("HTTP", res$status)))
+  lapply(res$body$data %||% list(), .s2_record)
+}
+
+#' Search every service with every query. @return list(records, ok_services, errors)
+inv_search_literature <- function(ctx, queries, max_records = INV_PRIOR_RECORDS) {
+  svc <- list(crossref = cr_topic_search, s2 = s2_topic_search,
+              openalex = if (nzchar(ctx$keys$openalex %||% "")) function(ctx, q) oa_search(ctx, q) else NULL)
+  svc <- Filter(Negate(is.null), svc)
+  recs <- list(); ok <- character(0); errs <- character(0)
+  for (q in queries) for (s in names(svc)) {
+    x <- svc[[s]](ctx, q)
+    if (.is_error(x)) { errs <- c(errs, paste0(s, ": ", x$error)); next }
+    ok <- union(ok, s); recs <- c(recs, x %||% list())
+  }
+  # Figures, peer reviews and dataset entries are not prior art (Crossref returns "Figure 8: ..." records).
+  recs <- Filter(function(r) nzchar(r$title %||% "") && !(r$type %||% "") %in% c("component", "peer-review", "dataset", "reference-entry") &&
+                   !grepl("^(figure|fig\\.|table|supplementary)\\s*[0-9a-z]*[:.]", tolower(r$title)), recs)
+  recs <- .dedupe_recs(recs)
+  has_text <- vapply(recs, function(r) nzchar(r$abstract %||% "") || nzchar(r$tldr %||% ""), logical(1))
+  recs <- c(recs[has_text], recs[!has_text])
+  list(records = head(recs, max_records), ok_services = ok, errors = unique(errs))
+}
+
+.inv_record_text <- function(r) paste(r$title %||% "", r$abstract %||% "", r$tldr %||% "")
+
+#' Compare one idea with the records found. The model proposes how close each
+#' record is; the rules decide the verdict: ANTICIPATED only when a record is
+#' said to disclose every element AND the quote offered is in that record.
+inv_judge_prior_art <- function(idea, recs, parsed) {
+  closest <- Filter(Negate(is.null), lapply(parsed$closest %||% list(), function(cl) {
+    if (!is.list(cl)) return(NULL)
+    k <- suppressWarnings(as.integer(sub("^R", "", .cae_str(cl$ref))))
+    if (is.na(k) || k < 1 || k > length(recs)) return(NULL)
+    rel <- .cae_vocab(cl$relation, INV_RELATIONS, "RELATED"); q <- .cae_str(cl$quote)
+    found <- nzchar(q) && method_quote_found(q, .inv_record_text(recs[[k]]))
+    note <- NULL
+    if (identical(rel, "DISCLOSES_ALL") && !found) { rel <- "CLOSE"; note <- "Said to disclose the whole idea, but without a quote found in the record; treated as close." }
+    rr <- recs[[k]]
+    list(ref = k, title = rr$title, year = rr$year %||% NA, venue = rr$venue %||% "", doi = rr$doi %||% "", source = rr$source,
+         relation = rel, shared = .cae_str(cl$shared), difference = .cae_str(cl$difference),
+         quote = if (found) q else "", claimed_quote = q, note = note)
+  }))
+  closest <- closest[!duplicated(vapply(closest, `[[`, 0L, "ref"))]
+  rels <- vapply(closest, `[[`, "", "relation")
+  verdict <- if ("DISCLOSES_ALL" %in% rels) "ANTICIPATED" else if ("CLOSE" %in% rels) "CLOSE" else "NO_CLOSE_MATCH"
+  closest <- closest[order(match(rels, INV_RELATIONS))]
+  kn <- parsed$known
+  known <- list(status = .cae_vocab(.inv_get(kn, "status"), INV_KNOWN, "NOT_KNOWN_TO_JUDGE"),
+                approach = .cae_str(.inv_get(kn, "approach")), note = .cae_str(.inv_get(kn, "note")))
+  list(verdict = verdict, closest = closest, difference = .cae_str(parsed$difference_summary),
+       novelty_note = .cae_str(parsed$novelty_note), known = known)
+}
+
+#' Prior art for every active idea: queries (batched), searches, comparison.
+inv_prior_art <- function(inv, cfg, judge, ctx = NULL, online = TRUE, language = "", progress = NULL) {
+  act <- inv_active(inv)
+  if (!length(act)) return(inv)
+  online <- isTRUE(online)
+  if (online) {
+    ctx <- ctx %||% source_context(budget_secs = INV_PRIOR_SECS)
+    ctx$state$started <- Sys.time()      # the search budget starts with the searches, not with the run
+  }
+  # search queries, from mechanism and novel element rather than the title
+  qs <- list()
+  if (online) for (b in split(names(act), ceiling(seq_along(act) / INV_QUERY_BATCH))) {
+    if (is.function(progress)) progress("Prior art: writing search queries...")
+    r <- .inv_llm(cfg, judge, build_inv_query_messages(inv$profile, act[b]))
+    inv <- .inv_use(inv, r, "invention queries", judge)
+    if (isTRUE(r$ok)) for (x in r$parsed$queries %||% list()) {
+      id <- .cae_str(.inv_get(x, "idea_id")); q <- substr(.cae_chr(.inv_get(x, "queries")), 1, 200)
+      if (id %in% b && length(q)) qs[[id]] <- head(q[nzchar(q)], INV_PRIOR_QUERIES)
+    }
+  }
+  for (k in seq_along(act)) {
+    id <- names(act)[k]; idea <- act[[id]]
+    q <- qs[[id]] %||% paste(idea$title, substr(idea$novel_element, 1, 80))
+    if (is.function(progress)) progress(sprintf("Prior art: idea %d of %d (%s)...", k, length(act), id))
+    s <- if (online) inv_search_literature(ctx, q) else list(records = list(), ok_services = character(0), errors = character(0))
+    pa <- list(queries = if (online) q else character(0), searched = s$ok_services, errors = s$errors, n_records = length(s$records))
+    # What the search alone says; the comparison may then find a record CLOSE or anticipating.
+    base <- if (!online) list(verdict = "NOT_SEARCHED", note = "Literature search was switched off for this run.")
+            else if (!length(s$ok_services)) list(verdict = "SEARCH_FAILED",
+              note = paste0("No literature service answered (", paste(head(s$errors, 2), collapse = "; "), "); novelty unknown."))
+            else if (!length(s$records)) list(verdict = "NO_CLOSE_MATCH", note = paste0("Nothing found in ", paste(s$ok_services, collapse = ", "), "."))
+            else list(verdict = NULL, note = if (length(s$errors)) paste0("Some searches failed: ", paste(head(s$errors, 2), collapse = "; ")) else "")
+    # One call per idea either way: compare with the records, and ask the judge's own knowledge.
+    r <- .inv_llm(cfg, judge, build_inv_compare_messages(inv$profile, idea, s$records, language))
+    inv <- .inv_use(inv, r, "invention prior art", judge)
+    if (!isTRUE(r$ok) || is.null(r$parsed)) {
+      inv$ideas[[id]]$prior_art <- c(pa, list(verdict = base$verdict %||% "UNKNOWN", closest = list(),
+        note = paste(c(if (nzchar(base$note %||% "")) base$note, paste0("The comparison failed (", .inv_fail(r), ").")), collapse = " ")))
+      next
+    }
+    j <- inv_judge_prior_art(idea, s$records, r$parsed)
+    if (!is.null(base$verdict)) j$verdict <- base$verdict          # no records: the search status stands
+    inv$ideas[[id]]$prior_art <- c(pa, j, list(note = base$note))
+  }
+  if (online) inv$search_stats <- list(requests = ctx$state$requests, cached = ctx$state$cached, failed = ctx$state$failed, down = ctx$state$down)
+  inv
+}
+
+# ---- 6. votes and the shortlist ------------------------------------------------------------------------
+
+#' Every seat with a stake in an idea: its authors (including seats credited by
+#' merging) and the authors of the ideas it builds on -- its own parents and
+#' the parents of any duplicate merged into it. A combination is credited to
+#' both sides, so neither can vote for it.
+inv_contributors <- function(inv, idea) {
+  ids <- c(idea$idea_id, idea$merged_from)
+  parents <- unique(unlist(lapply(ids, function(k) inv$ideas[[k]]$parents)))
+  unique(c(idea$seats, unlist(lapply(parents, function(p) inv$ideas[[p]]$seats))))
+}
+
+#' Each seat ranks its top ideas -- never one it authored or co-authored, and
+#' never one built on its own ideas.
+inv_vote <- function(inv, cfg, seats, top = INV_VOTE_TOP, language = "", progress = NULL) {
+  act <- inv_active(inv)
+  if (length(act) < 2) return(inv)
+  bt <- inv_brief_text(inv)
+  for (id in names(act)) inv$ideas[[id]]$votes <- list()
+  for (k in seq_along(seats)) {
+    s <- seats[[k]]
+    mine <- names(Filter(function(i) s$seat %in% inv_contributors(inv, i), act))
+    cand <- setdiff(names(act), mine)
+    if (!length(cand)) next
+    if (is.function(progress)) progress(sprintf("Votes: %s, seat %d of %d...", s$label, k, length(seats)))
+    r <- .inv_llm(cfg, s, build_inv_vote_messages(inv$profile, bt, s, act[cand], min(top, length(cand)), language))
+    inv <- .inv_use(inv, r, "invention votes", s)
+    if (!isTRUE(r$ok) || is.null(r$parsed)) { inv$notes <- c(inv$notes, sprintf("%s's vote failed (%s).", s$label, .inv_fail(r))); next }
+    rk <- r$parsed$ranking %||% list()
+    rid <- vapply(rk, function(x) .cae_str(.inv_get(x, "idea_id") %||% x), "")
+    ranked <- unique(intersect(rid, cand))
+    reasons <- stats::setNames(vapply(rk, function(x) .cae_str(.inv_get(x, "reason")), ""), rid)
+    ranked <- head(ranked, top)
+    for (j in seq_along(ranked)) {
+      v <- list(seat = s$seat, seat_label = s$label, points = top - j + 1L, reason = reasons[[ranked[j]]] %||% "")
+      inv$ideas[[ranked[j]]]$votes[[length(inv$ideas[[ranked[j]]]$votes) + 1]] <- v
+    }
+  }
+  inv
+}
+
+#' Score = 60% the seats' votes (relative to the best-voted idea) + 40% novelty:
+#' the prior-art verdict, capped when the judge knows the idea as established
+#' (0.1) or a variant of something known (0.35). Anticipated ideas are never
+#' shortlisted.
+inv_shortlist <- function(inv, n = 6) {
+  act <- inv_active(inv)
+  if (!length(act)) return(inv)
+  pts <- vapply(act, function(i) sum(vapply(i$votes %||% list(), function(v) as.numeric(v$points), numeric(1))), numeric(1))
+  nov <- vapply(act, function(i) min(INV_NOVELTY_SCORE[[i$prior_art$verdict %||% "UNKNOWN"]],
+                                     INV_KNOWN_CAP[[i$prior_art$known$status %||% "NOT_KNOWN_TO_JUDGE"]]), numeric(1))
+  score <- 0.6 * (if (max(pts) > 0) pts / max(pts) else 0) + 0.4 * nov
+  ok <- vapply(act, function(i) !identical(i$prior_art$verdict, "ANTICIPATED"), logical(1))
+  ord <- order(-score, -pts, names(act))
+  for (k in seq_along(ord)) {
+    id <- names(act)[ord[k]]
+    inv$ideas[[id]]$vote_points <- pts[[id]]; inv$ideas[[id]]$score <- round(score[[id]], 3); inv$ideas[[id]]$rank <- k
+    inv$ideas[[id]]$shortlisted <- FALSE
+  }
+  short <- head(names(act)[ord][ok[ord]], n)
+  for (id in short) inv$ideas[[id]]$shortlisted <- TRUE
+  inv
+}
+inv_toggle_shortlist <- function(inv, id) {
+  if (!is.null(inv$ideas[[id]]) && is.null(inv$ideas[[id]]$merged_into))
+    inv$ideas[[id]]$shortlisted <- !isTRUE(inv$ideas[[id]]$shortlisted)
+  inv
+}
+
+# ---- the whole of phase 1 ------------------------------------------------------------------------------
+
+#' Generate, cross-pollinate, merge, check prior art, vote, shortlist.
+#' A run starts afresh: earlier ideas of this record are replaced.
+inv_run_phase1 <- function(inv, cfg, seats, judge, n1 = 3, n2 = 2, shortlist_n = 6, online = TRUE,
+                           ctx = NULL, language = "", progress = NULL) {
+  if (!inv_brief_ready(inv)) { inv$notes <- c(inv$notes, "No brief: write the problem or fill the brief first."); return(inv) }
+  if (!length(seats)) { inv$notes <- c(inv$notes, "No seats: choose at least one provider."); return(inv) }
+  inv$ideas <- list(); inv$counters$IDEA <- 0L; inv$notes <- character(0)
+  t0 <- Sys.time()
+  inv <- inv_generate_round1(inv, cfg, seats, n1, language, progress)
+  if (!length(inv$ideas)) { inv$notes <- c(inv$notes, "No seat produced a usable idea."); return(inv) }
+  inv <- inv_generate_round2(inv, cfg, seats, n2, language, progress)
+  if (is.function(progress)) progress("Merging duplicate ideas...")
+  inv <- inv_merge_duplicates(inv, cfg, judge, language)
+  inv <- inv_prior_art(inv, cfg, judge, ctx, online, language, progress)
+  inv <- inv_vote(inv, cfg, seats, language = language, progress = progress)
+  inv <- inv_shortlist(inv, shortlist_n)
+  # what was run -- never the keys
+  inv$run <- list(started = t0, finished = Sys.time(), n1 = n1, n2 = n2, shortlist_n = shortlist_n, online = isTRUE(online),
+                  judge = list(provider = judge$provider, model = judge$model %||% ""),
+                  seats = lapply(seats, function(s) list(seat = s$seat, label = s$label, provider = s$provider,
+                                                         model = s$model %||% "", methods = s$methods)))
+  inv
+}
+
+# ---- custom kinds ---------------------------------------------------------------------------------------
+
+#' Draft a profile for a kind of invention the user describes.
+inv_draft_profile <- function(cfg, judge, description, language = "") {
+  r <- .inv_llm(cfg, judge, build_inv_profile_messages(description, language))
+  out <- list(ok = FALSE, usage = list(list(call_type = "invention profile", round = NA, provider = r$provider %||% judge$provider,
+                                             model = r$model, usage = r$usage, cached = isTRUE(r$cached))))
+  if (!isTRUE(r$ok) || is.null(r$parsed)) { out$error <- .inv_fail(r); return(out) }
+  v <- inv_validate_profile(r$parsed$profile %||% r$parsed)
+  c(out[setdiff(names(out), "ok")], list(ok = TRUE, profile = v$profile, problems = v$problems))
+}
+
+# ---- cost estimate and outputs -------------------------------------------------------------------------
+
+inv_estimate <- function(cfg, seats, judge, n1 = 3, n2 = 2, online = TRUE) {
+  price <- function(prov, m) {
+    m <- m %||% meta_default_model(cfg, prov)
+    cfg$pricing$models[[m %||% ""]] %||% cfg$pricing[["_default"]] %||% list(input = 1, output = 3)
+  }
+  cost <- function(p, tin, tout) (tin * as.numeric(p$input %||% 1) + tout * as.numeric(p$output %||% 3)) / 1e6
+  ideas <- length(seats) * (n1 + n2) * 0.85
+  seat_usd <- sum(vapply(seats, function(s) { p <- price(s$provider, s$model)
+    cost(p, 1800, 2200) + (if (n2 > 0) cost(p, 1800 + 120 * length(seats) * n1, 1600) else 0) + cost(p, 1500 + 150 * ideas, 700) }, numeric(1)))
+  jp <- price(judge$provider, judge$model)
+  judge_usd <- cost(jp, 150 * ideas + 800, 600) + ideas * cost(jp, if (online) 4500 else 1200, 900) + if (online) cost(jp, ideas * 300, ideas * 120) else 0
+  usd <- seat_usd + judge_usd
+  calls <- length(seats) * (2 + (n2 > 0)) + 1 + ceiling(ideas) + if (online) ceiling(ideas / INV_QUERY_BATCH) else 0
+  list(calls = as.integer(round(calls)), ideas = as.integer(round(ideas)), low = round(usd * 0.6, 2), high = round(usd * 1.8, 2),
+       minutes = round((length(seats) * 3 * 15 + ideas * (if (online) 12 else 6)) / 60))   # first real runs: 6 seats ~6 min
+}
+
+#' One row per idea, for the table and the CSV.
+inv_ideas_df <- function(inv) {
+  ids <- names(inv$ideas %||% list())
+  if (!length(ids)) return(data.frame(id = character(0), title = character(0), stringsAsFactors = FALSE))
+  g <- function(f) vapply(inv$ideas, f, "")
+  data.frame(
+    id = ids, rank = vapply(inv$ideas, function(i) as.integer(i$rank %||% NA), integer(1)),
+    shortlisted = vapply(inv$ideas, function(i) isTRUE(i$shortlisted), logical(1)),
+    title = g(function(i) i$title), seats = g(function(i) paste(inv_seat_labels(inv$profile, i$seats), collapse = ", ")),
+    method = g(function(i) i$method), round = vapply(inv$ideas, function(i) as.integer(i$round), integer(1)),
+    prior_art = g(function(i) i$prior_art$verdict %||% ""),
+    known = g(function(i) i$prior_art$known$status %||% ""),
+    votes = vapply(inv$ideas, function(i) as.numeric(i$vote_points %||% 0), numeric(1)),
+    score = vapply(inv$ideas, function(i) as.numeric(i$score %||% NA), numeric(1)),
+    merged_into = g(function(i) i$merged_into %||% ""),
+    summary = g(function(i) i$summary), stringsAsFactors = FALSE, row.names = NULL)
+}
+
+.inv_verdict_text <- c(ANTICIPATED = "anticipated -- already published", CLOSE = "close prior art found",
+                       NO_CLOSE_MATCH = "no close match found", NOT_SEARCHED = "not searched",
+                       SEARCH_FAILED = "search failed -- novelty unknown", UNKNOWN = "comparison failed -- novelty unknown")
+
+#' The run as a Markdown report.
+inv_report_md <- function(inv, usage_cost = NA) {
+  p <- inv$profile; b <- inv$brief %||% list()
+  line <- function(...) paste0(...)
+  out <- c(line("# Invention run: ", p$name), "",
+           line("*", format(inv$run$finished %||% Sys.time(), "%Y-%m-%d %H:%M"), "*"), "",
+           "## Brief", "", if (nzchar(.cae_str(b$problem))) c(line("**Problem.** ", b$problem), ""),
+           unlist(lapply(p$brief_fields, function(f) { v <- .cae_str(b$fields[[f$name]]); if (nzchar(v)) line("- **", f$label, ":** ", v) })), "")
+  opp <- .inv_opps(inv)
+  if (length(opp)) out <- c(out, "**Needs, trade-offs and limits**", "",
+    vapply(opp, function(o) line("- [", o$id, "] ", tolower(gsub("_", " ", o$kind)), ": ", o$text,
+                                 if (nzchar(o$quote)) line(" -- \"", o$quote, "\"", if (isFALSE(o$quote_found)) " (quote NOT found in the document)" else "") else ""), ""), "")
+  short <- Filter(function(i) isTRUE(i$shortlisted), inv_active(inv))
+  short <- short[order(vapply(short, function(i) i$rank %||% 99L, integer(1)))]
+  out <- c(out, line("## Shortlist (", length(short), ")"), "")
+  for (i in short) {
+    pa <- i$prior_art %||% list()
+    out <- c(out, line("### ", i$idea_id, ": ", i$title), "", i$summary, "",
+             line("- **How it works:** ", i$mechanism),
+             if (nzchar(i$extra)) line("- **", p$idea_extra$label, ":** ", i$extra),
+             if (nzchar(i$novel_element)) line("- **Claimed new element:** ", i$novel_element),
+             if (length(i$addresses)) line("- **Addresses:** ", paste(i$addresses, collapse = ", ")),
+             line("- **From:** ", paste(inv_seat_labels(p, i$seats), collapse = ", "), " (", tolower(gsub("_", " ", i$method)), ", round ", i$round, ")",
+                  if (length(i$parents)) line("; builds on ", paste(i$parents, collapse = ", ")) else ""),
+             line("- **Prior art:** ", .inv_verdict_text[[pa$verdict %||% "UNKNOWN"]],
+                  if (nzchar(pa$difference %||% "")) line(". Difference: ", pa$difference) else ""),
+             if (!is.null(pa$known) && !identical(pa$known$status, "NOT_KNOWN_TO_JUDGE"))
+               line("- **The judge knows this as ", tolower(gsub("_", " ", pa$known$status)), ":** ", pa$known$approach,
+                    if (nzchar(pa$known$note)) line(" -- ", pa$known$note) else "", " (from the model's knowledge; not verified)"))
+    for (cl in head(pa$closest %||% list(), 3))
+      out <- c(out, line("  - ", tolower(gsub("_", " ", cl$relation)), ": ", cl$title, " (", if (is.na(cl$year)) "n.d." else cl$year,
+                         if (nzchar(cl$doi)) line(", doi:", cl$doi) else "", ")", if (nzchar(cl$difference)) line(" -- ", cl$difference) else ""))
+    out <- c(out, line("- **Votes:** ", i$vote_points %||% 0, " points", if (length(i$votes))
+      line(" (", paste(vapply(i$votes, function(v) line(v$seat_label, ": ", v$reason), ""), collapse = "; "), ")") else ""), "")
+  }
+  df <- inv_ideas_df(inv)
+  out <- c(out, "## All ideas", "", "| Id | Idea | Seats | Prior art | Judge knows it? | Votes | Status |", "|---|---|---|---|---|---|---|",
+           apply(df, 1, function(r) line("| ", r[["id"]], " | ", gsub("\\|", "/", r[["title"]]), " | ", r[["seats"]], " | ",
+                                         tolower(gsub("_", " ", r[["prior_art"]])), " | ", tolower(gsub("_", " ", sub("NOT_KNOWN_TO_JUDGE", "", r[["known"]]))), " | ", trimws(r[["votes"]]), " | ",
+                                         if (nzchar(r[["merged_into"]])) line("merged into ", r[["merged_into"]]) else if (identical(trimws(r[["shortlisted"]]), "TRUE")) "shortlisted" else "", " |")), "")
+  out <- c(out, "## Limits", "",
+           "- \"No close match\" means not found in the literature searched (Crossref, Semantic Scholar, and OpenAlex when a key is set) -- not that the idea is new.",
+           "- \"The judge knows this as established\" comes from the AI model's own knowledge: a strong warning, but not verified, so it lowers an idea's score without excluding it.",
+           if (length(inv$search_stats$down)) line("- Not used for most of this run (rate-limited or failing): ", paste(inv$search_stats$down, collapse = ", "), "."),
+           if (nzchar(p$prior_art_note)) line("- ", p$prior_art_note),
+           "- Patentability is decided by patent examiners and attorneys, not by this tool.",
+           if (length(inv$notes)) line("- Notes from the run: ", paste(inv$notes, collapse = " ")), "")
+  if (!is.null(inv$run)) out <- c(out, "## Run", "",
+    line("- Seats: ", paste(vapply(inv$run$seats, function(s) line(s$label, " (", s$provider, ")"), ""), collapse = "; ")),
+    line("- Judge (brief, merge, prior art): ", inv$run$judge$provider, if (nzchar(inv$run$judge$model)) line(" / ", inv$run$judge$model) else ""),
+    line("- AI calls: ", length(inv$usage), if (!is.na(usage_cost)) sprintf(", cost about $%.3f", usage_cost) else ""))
+  paste(out[!is.na(out)], collapse = "\n")
+}
+
+#' Seat codes -> the names this kind gives them.
+inv_seat_labels <- function(profile, codes) vapply(codes, function(k) {
+  s <- Filter(function(x) identical(x$seat, k), profile$seats %||% list())
+  if (length(s) && nzchar(s[[1]]$label %||% "")) s[[1]]$label else INV_SEATS[[k]]$label %||% k }, "", USE.NAMES = FALSE)
+
+#' Cost of the record's AI calls.
+inv_cost <- function(inv, pricing) sum(vapply(inv$usage %||% list(), function(u) {
+  if (isTRUE(u$cached)) return(0)
+  pt <- suppressWarnings(as.numeric(u$usage$prompt_tokens %||% NA)); ct <- suppressWarnings(as.numeric(u$usage$completion_tokens %||% NA))
+  v <- tryCatch(llm_cost(pricing, u$model, pt, ct), error = function(e) NA_real_); if (length(v) && !is.na(v)) v else 0 }, numeric(1)))

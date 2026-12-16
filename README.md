@@ -300,6 +300,27 @@ online and reads only attached texts and abstracts already on record. On the ins
 on deepseek-chat; the study under debate, read in full, was assessed
 *inadequate for the claim*.
 
+**Invention** (tab; phase 1 of the Invention Engine, design in
+`docs/Invention_Engine_Design.md`). Choose the kind of invention -- device,
+process, material, software, research hypothesis, service, policy, or a custom
+kind the AI drafts a profile for (`config/invention_types.json`; a saved custom
+kind is added there). Write the problem and/or attach documents; the judge
+drafts a brief (needs, trade-offs, failed attempts, limits, with document
+quotes checked) that you edit. Then the seats -- analogist, combiner,
+constraint-breaker, engineer, user advocate, cost and scale, renamed per kind
+and spread over the providers you tick -- each produce ideas alone with
+structured methods (trade-off resolution, cross-domain analogy, morphological
+matrix, constraint relaxation, combination, subtraction), then build on one
+another's. Duplicates are merged; each idea is searched for in the literature
+(Crossref, Semantic Scholar, OpenAlex with a key) and compared with the closest
+records -- "anticipated" only with a verified quote, and a failed search is
+reported as such, never as "no match". The seats vote, never for their own
+ideas, and the shortlist is built by rule (votes 60%, prior art 40%;
+anticipated ideas excluded; you may overrule). Report as Markdown and CSV; the
+run is saved with the session (documents are not). Runs in the background.
+"No close match" means not found in what was searched -- patents are not yet
+searched, and patentability is for an attorney.
+
 **In the background.** Topic Finder (including Deep Read and the dependency
 map), *Adjudicate this debate*, *Run the judge* and the judge's final pass at
 the end of a live debate run in a separate R process: the app stays usable,
@@ -363,6 +384,7 @@ R/
   evidence_grader.R     Claim adjudication 2/3: evidence records, verification status, coverage
   claim_adjudicator.R   Claim adjudication 3/3: status machine, gates, judge, rules, override, metrics
   methodology_auditor.R Methodology Auditor: material (attached / open-access / abstract), audit, adversarial pass, checks
+  invention_engine.R    Invention Engine phase 1: profiles, brief, seats, generation, merge, prior art, votes, shortlist
   bg_jobs.R             Background jobs: long AI work in a separate R process (keys via environment only)
   memory.R              Agent memory + session save/load (keys never persisted)
   ui_helpers.R          bslib theme + small UI building blocks
