@@ -53,7 +53,8 @@ for (f in c("config_loader.R", "llm_api.R", "prompt_templates.R", "planner.R",
             "agent_factory.R", "moderator.R", "knowledge_graph.R", "debate_engine.R",
             "synthesis_engine.R", "integrity.R", "memory.R", "ui_helpers.R", "reports.R",
             "topic_finder.R", "issue_map.R", "workbench.R",
-            "claim_registry.R", "evidence_grader.R", "claim_adjudicator.R", "methodology_auditor.R", "invention_engine.R", "bg_jobs.R")) {
+            "claim_registry.R", "evidence_grader.R", "claim_adjudicator.R", "methodology_auditor.R", "invention_engine.R", "bg_jobs.R",
+            "speech.R")) {
   # local = TRUE sources into THIS (the app's) environment. Under runApp the
   # app body runs in its own env, not globalenv -- so sourcing modules/secrets
   # here (rather than into globalenv with local = FALSE) is what lets
@@ -946,7 +947,12 @@ ui <- page_navbar(
         uiOutput("key_test_result"),
         hr(),
         actionButton("clear_cache", "Clear response cache", class = "btn-sm"),
-        textOutput("cache_status"))),
+        textOutput("cache_status"),
+        hr(),
+        # R/speech.R: Windows speech, one announcement at a time, never blocking the app.
+        checkboxInput("speak_stages", "Announce completed stages aloud (debate rounds, consensus, invention stages, background jobs, workbench)",
+                      value = TRUE, width = "100%"),
+        actionButton("speak_test", "Test the voice", class = "btn-sm"))),
       # Claim adjudication, step 3: cited sources are looked up in open
       # scholarly databases. Free; no key needed for Crossref.
       card(card_header("Source checks (claim adjudication)"), card_body(
@@ -994,8 +1000,20 @@ server <- function(input, output, session) {
   # second; on completion its handler gets bg_status() and applies the result.
   jobs <- reactiveValues(list = list(), progress = list())
   job_handlers <- new.env()
+  # Spoken announcements (R/speech.R), unless switched off in Settings.
+  announce <- function(text) if (!identical(isolate(input$speak_stages), FALSE)) speak_loudly(text)
+  observeEvent(input$speak_test, {
+    if (!speech_available()) { showNotification("Speech is not available on this system.", type = "warning"); return() }
+    speak_loudly("The Deliberation Lab will announce completed stages like this.")
+  })
+  job_stage <- new.env()                              # last announced-stage key per job kind
   job_running <- function(kind) !is.null(jobs$list[[kind]])
   job_finish <- function(kind, job, st = bg_status(job)) {
+    # Spoken: the job's end -- not when the user cancelled it.
+    lab <- job$label %||% isolate(jobs$list[[kind]])$label %||% "Background job"
+    if (identical(st$state, "done")) announce(paste0(lab, " complete."))
+    else if (identical(st$state, "failed")) announce(paste0(lab, " failed."))
+    if (exists(kind, envir = job_stage, inherits = FALSE)) rm(list = kind, envir = job_stage)
     l <- jobs$list; l[[kind]] <- NULL; jobs$list <- l
     pr <- jobs$progress; pr[[kind]] <- NULL; jobs$progress <- pr
     h <- job_handlers[[kind]]
@@ -1030,7 +1048,17 @@ server <- function(input, output, session) {
     for (kind in names(jobs$list)) {
       job <- jobs$list[[kind]]
       st <- bg_status(job)
-      if (identical(st$state, "running")) { pr <- isolate(jobs$progress); pr[[kind]] <- st; jobs$progress <- pr }
+      if (identical(st$state, "running")) {
+        pr <- isolate(jobs$progress); pr[[kind]] <- st; jobs$progress <- pr
+        # An Invention run's stages are announced as each one ends (R/speech.R).
+        if (identical(job$label, "Invention run")) {
+          now <- inv_stage_of(st$progress); was <- job_stage[[kind]] %||% ""
+          if (nzchar(now) && !identical(now, was)) {
+            if (was %in% names(INV_STAGE_SPEECH)) announce(INV_STAGE_SPEECH[[was]])
+            job_stage[[kind]] <- now
+          }
+        }
+      }
       else isolate(job_finish(kind, job, st))
     }
   })
@@ -1808,6 +1836,22 @@ server <- function(input, output, session) {
     wb_load_state(d)
   })
   wb_run_map <- reactive({ st <- wb_state(); if (is.null(st)) NULL else load_issue_map(st$map_path) })
+  # Spoken: each question the workbench answers, and the end of its run. The first
+  # look at a run only takes note, so opening an old run announces nothing.
+  wb_heard <- new.env()
+  observe({
+    st <- wb_state(); if (is.null(st)) return()
+    m <- tryCatch(wb_run_map(), error = function(e) NULL); if (is.null(m)) return()
+    status <- tryCatch(wb_status_of(st, m), error = function(e) NULL); if (is.null(status)) return()
+    n_done <- sum(status %in% WB_STATUSES); n_all <- sum(status != "skipped"); rs <- st$run_status %||% ""
+    key <- isolate(wb$dir) %||% ""
+    if (identical(wb_heard$dir, key)) {
+      if (n_done > (wb_heard$n %||% 0L) && !identical(rs, "done"))
+        announce(sprintf("Workbench: question %d of %d answered.", n_done, n_all))
+      if (identical(rs, "done") && !identical(wb_heard$rs, "done")) announce("Workbench run complete.")
+    }
+    wb_heard$dir <- key; wb_heard$n <- n_done; wb_heard$rs <- rs
+  })
 
   output$wb_status <- renderUI({
     st <- wb_state()
@@ -3119,13 +3163,14 @@ server <- function(input, output, session) {
             for (n in rv$cae$notes[seq_len(length(rv$cae$notes) - notes_before) + notes_before]) log_event("WARN", paste0("Claim adjudication: ", n))
           }
           progress$set(value = r, detail = paste("Round", r, "of", n_rounds))
+          if (r < n_rounds) announce(sprintf("Round %d of %d complete.", r, n_rounds))   # the last round: "Deliberation complete"
           TRUE
         }, error = function(e) {
           log_event("ERROR", paste0("Deliberation aborted on round ", r, ": ", conditionMessage(e)))
           showNotification(paste0("Deliberation aborted on round ", r, ": ", conditionMessage(e)),
                            type = "error", duration = 10); FALSE
         })
-        if (!isTRUE(ok)) { finish_run(); return(invisible(NULL)) }
+        if (!isTRUE(ok)) { announce(sprintf("Deliberation stopped on round %d.", r)); finish_run(); return(invisible(NULL)) }
         stop_now <- isTRUE(input$auto_stop) && !staged_mode && r >= 3 &&
           auto_stop_reached(rv$analytics, length(active_agents))
         if (stop_now) {
@@ -3133,6 +3178,7 @@ server <- function(input, output, session) {
           showNotification(paste("Auto-stopped at round", r, "-- novelty plateaued."), type = "message")
         }
         if (r >= n_rounds || stop_now) {
+          announce(sprintf("Deliberation complete after %d round%s.", r, if (r == 1) "" else "s"))
           log_event("INFO", paste0("Deliberation finished at round ", r, "."))
           if (cae_on) cae_finish()
           finish_run()
@@ -3302,7 +3348,9 @@ server <- function(input, output, session) {
     if (!isTRUE(res$ok)) {
       log_event("ERROR", paste("Consensus failed:", res$error))
       showNotification(paste("Consensus failed:", res$error), type = "error")
+      announce("Consensus failed.")
     } else {
+      announce("Consensus ready.")
       con <- res$data
       if (cae_for_synthesis(rv$cae)) {
         con$claim_audit <- cae_synthesis_audit(rv$cae, con)

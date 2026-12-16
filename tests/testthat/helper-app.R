@@ -24,6 +24,8 @@ if (dir.exists(.lib)) .libPaths(.lib)
 # fake fetch with recorded replies (fixtures/sources/).
 # Background jobs (R/bg_jobs.R) run in-process and synchronously in the suite.
 Sys.setenv(DELIB_BG_SYNC = "1")
+# Spoken announcements (R/speech.R) stay silent in the suite.
+Sys.setenv(DELIB_SPEAK = "0")
 Sys.setenv(DELIB_SOURCE_OFFLINE = "1",
            DELIB_SOURCE_CACHE = file.path(tempdir(), "delib_source_cache"))
 
@@ -48,7 +50,8 @@ APP <- app_dir()
               "agent_factory.R", "moderator.R", "knowledge_graph.R",
               "debate_engine.R", "synthesis_engine.R", "integrity.R",
               "memory.R", "ui_helpers.R", "reports.R", "topic_finder.R", "issue_map.R", "workbench.R",
-              "claim_registry.R", "evidence_grader.R", "claim_adjudicator.R", "methodology_auditor.R", "invention_engine.R", "bg_jobs.R")
+              "claim_registry.R", "evidence_grader.R", "claim_adjudicator.R", "methodology_auditor.R", "invention_engine.R", "bg_jobs.R",
+              "speech.R")
 for (f in .MODULES) {
   p <- file.path(APP, "R", f)
   if (file.exists(p)) sys.source(p, envir = globalenv(), chdir = TRUE)
