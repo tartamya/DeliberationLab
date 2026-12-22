@@ -849,6 +849,11 @@ test_that("the Invention tab: Draft the brief with only documents fills the prob
 # ---- job progress beside the button that started it (2026-12-16) ----------------------------------------------
 test_that("a running invention job shows its status and a progress bar beside its own button (testServer)", {
   e <- load_app_env()
+  # load_app_env() caches ONE app environment for the whole session, so a stub
+  # left here would make every later job-based testServer test -- in this file
+  # and in others -- see its job stuck "running" and never finish.
+  orig_status <- get("bg_status", envir = e)
+  withr::defer(assign("bg_status", orig_status, envir = e))
   assign("bg_status", function(job) list(state = "running", progress = job$msg, elapsed = 4), envir = e)   # no real process
   shiny::testServer(e$server, {
     html <- function(o) paste(as.character(o$html), collapse = "")
@@ -1000,4 +1005,36 @@ test_that("SIT templates and SCAMPER operators come only from their lists; all m
   expect_equal(c(d$sit_template, d$scamper, d$biological_model, d$rival_hypotheses),
                c("division", "eliminate", "Termite mound: passive ventilation", "Incretin saturation | Assay drift"))
   expect_equal(inv_method_text(c("SIT", "SCAMPER", "STRONG_INFERENCE", "BIOMIMICRY")), c("SIT", "SCAMPER", "strong inference", "biomimicry"))
+})
+
+# ---- TRIZ: abstract the contradiction before choosing principles (2026-12-17) ----------------
+test_that("the abstracted contradiction is kept, however the seat phrases it", {
+  expect_equal(.inv_contradiction(NULL), list(improving = "", worsens = ""))
+  o <- .inv_contradiction(list(improving = "a store of cold lasts longer", worsens = "the thing stays cheap"))
+  expect_equal(o$improving, "a store of cold lasts longer"); expect_equal(o$worsens, "the thing stays cheap")
+  for (one in c("longer cold store versus lower cost", "longer cold store vs. lower cost",
+                "longer cold store against lower cost", "longer cold store / lower cost")) {
+    p <- .inv_contradiction(one)
+    expect_equal(p$improving, "longer cold store", info = one); expect_equal(p$worsens, "lower cost", info = one)
+  }
+  expect_equal(.inv_contradiction("just one property")$improving, "just one property")
+})
+
+test_that("a TRIZ idea records its contradiction, and the prompt demands the abstraction first", {
+  seat <- list(seat = "ENGINEER", label = "Engineer", provider = "deepseek", methods = c("TRADEOFF", "TRIZ_PRINCIPLES"))
+  i <- .inv_idea(list(title = "Swap-brick cold library", mechanism = "bricks are frozen centrally and swapped",
+                      method = "TRIZ_PRINCIPLES", principles = list(1, "40. composite", 99, 1),
+                      contradiction = list(improving = "cold held for longer", worsens = "unit stays cheap and light")),
+                 seat, list(), 1L, seat$methods, character(0))
+  expect_equal(i$principles, c(1L, 40L))                      # out of range and duplicates dropped
+  expect_equal(i$contradiction$improving, "cold held for longer")
+  n <- inv_method_notes(i)
+  expect_match(n[["Contradiction (abstracted)"]], "cold held for longer  versus  unit stays cheap")
+  expect_match(n[["TRIZ principles"]], "^1 Segmentation")
+  how <- INV_METHODS$TRIZ_PRINCIPLES$how
+  expect_match(how, "ABSTRACT it")
+  expect_match(how, "domain-free terms")
+  expect_match(how, "judge them against the general form")
+  expect_lt(regexpr("ABSTRACT it", how), regexpr("Choose, from the 40", how))    # abstraction comes first
+  expect_match(INV_METHOD_FIELDS$TRIZ_PRINCIPLES, '"contradiction"')
 })

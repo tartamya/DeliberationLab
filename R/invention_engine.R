@@ -48,10 +48,18 @@ INV_METHODS <- list(
   # TRIZ (Altshuller). TRADEOFF above carries TRIZ's separation principles; these
   # two add the 40 inventive principles and the Ideal Final Result.
   TRIZ_PRINCIPLES = list(label = "TRIZ inventive principles",
-    how = paste("Pick one trade-off (a contradiction) from the brief: improving A worsens B. From the 40 TRIZ inventive",
-                "principles listed below, choose the 2 or 3 that best attack this contradiction and apply them",
-                "concretely -- for a non-physical invention, by analogy (segmenting a service, feedback in a policy,",
-                "an intermediary in a process). Name the principles you used, by number, in 'principles'.")),
+    how = paste("Pick one trade-off (a contradiction) from the brief: improving A worsens B. Work in three steps.",
+                "(1) ABSTRACT it: restate the two conflicting properties in general, domain-free terms -- the words",
+                "an engineer in ANY field would use. Do not reuse the brief's own wording, and do not copy the",
+                "example that follows; it comes from a different field only to show the move. (In bridge design,",
+                "'the span must carry more load' against 'the structure must not get heavier' -- neither phrase",
+                "names a bridge.) Give the two properties in 'contradiction'.",
+                "(2) Choose, from the 40 inventive principles below, the 2 or 3 that best attack the ABSTRACTED",
+                "contradiction -- judge them against the general form, not the original wording, and do not settle",
+                "for the principles that come to mind first. Name them by number in 'principles'.",
+                "(3) Come back to this problem and apply those principles concretely -- for a non-physical invention,",
+                "by analogy (segmenting a service, feedback in a policy, an intermediary in a process).",
+                "The abstraction is the point: it is what lets a principle from a distant field reach this problem.")),
   IFR = list(label = "Ideal Final Result",
     how = paste("First state the Ideal Final Result: the needed function is delivered by the system ITSELF, with no",
                 "added cost, no added complexity and no harm ('the window cleans itself'). List the resources",
@@ -88,7 +96,8 @@ INV_SCAMPER_OPS <- c("SUBSTITUTE", "COMBINE", "ADAPT", "MODIFY", "PUT_TO_OTHER_U
 
 # What each method asks an idea to record, as it appears in the reply schema.
 INV_METHOD_FIELDS <- list(
-  TRIZ_PRINCIPLES  = '"principles": [principle numbers, for TRIZ_PRINCIPLES ideas]',
+  TRIZ_PRINCIPLES  = paste('"contradiction": { "improving": string, "worsens": string } (the ABSTRACTED,',
+                           'domain-free properties), "principles": [principle numbers] -- both for TRIZ_PRINCIPLES ideas'),
   IFR              = '"ideal_final_result": string (for IFR ideas)',
   SIT              = paste0('"template": "', paste(INV_SIT_TEMPLATES, collapse = "|"), '" (for SIT ideas)'),
   BIOMIMICRY       = '"biological_model": string (organism and strategy, for BIOMIMICRY ideas)',
@@ -142,7 +151,10 @@ inv_triz_label <- function(k) paste0(k, " ", sub(" -- .*$", "", INV_TRIZ_PRINCIP
 #' What an idea's method made it record, as labelled lines for the detail panel
 #' and the report (empty fields left out). @return named character vector
 inv_method_notes <- function(i) {
-  v <- c("TRIZ principles" = paste(vapply(i$principles %||% integer(0), inv_triz_label, ""), collapse = "; "),
+  cd <- i$contradiction %||% list(improving = "", worsens = "")
+  v <- c("Contradiction (abstracted)" = if (nzchar(cd$improving %||% ""))
+           paste0(cd$improving, if (nzchar(cd$worsens %||% "")) paste0("  versus  ", cd$worsens) else "") else "",
+         "TRIZ principles" = paste(vapply(i$principles %||% integer(0), inv_triz_label, ""), collapse = "; "),
          "Ideal final result" = i$ideal %||% "",
          "SIT template" = inv_method_text(i$template %||% ""),
          "SCAMPER" = inv_method_text(i$scamper %||% ""),
@@ -432,7 +444,8 @@ inv_shuffle_perm <- function(n, providers, current = NULL, tries = 100) {
   pick <- function(v, set) { v <- gsub("[^A-Z]+", "_", toupper(.cae_str(v))); v <- gsub("^_|_$", "", v)
                              hit <- set[nzchar(v) & (startsWith(set, v) | startsWith(v, set))]; if (length(hit)) hit[1] else "" }
   list(title = substr(title, 1, 160), summary = .cae_str(x$summary), mechanism = mech,
-       principles = pr, ideal = .cae_str(x$ideal_final_result),
+       principles = pr, contradiction = .inv_contradiction(x$contradiction),
+       ideal = .cae_str(x$ideal_final_result),
        template = pick(x$template, INV_SIT_TEMPLATES), scamper = pick(x$scamper, INV_SCAMPER_OPS),
        bio_model = .cae_str(x$biological_model), rivals = head(.cae_chr(x$rival_hypotheses), 5),
        crucial_experiment = .cae_str(x$crucial_experiment),
@@ -441,6 +454,15 @@ inv_shuffle_perm <- function(n, providers, current = NULL, tries = 100) {
        parents = intersect(.cae_chr(x$parents), parents_ok), round = as.integer(round),
        seat = seat$seat, seat_label = seat$label, seats = seat$seat,
        provider = r$provider %||% seat$provider, model = r$model %||% "", merged_into = NULL, created_at = Sys.time())
+}
+#' The abstracted contradiction a TRIZ idea worked from: the two conflicting
+#' properties in general terms. "" / "" when the seat gave none.
+.inv_contradiction <- function(x) {
+  if (is.null(x)) return(list(improving = "", worsens = ""))
+  if (!is.list(x)) { t <- .cae_str(x)                      # given as one line: "more X without more Y"
+    p <- trimws(strsplit(t, "\\bversus\\b|\\bvs\\b\\.?|\\bagainst\\b|\\bbut\\b| / ")[[1]])
+    return(list(improving = p[1] %||% "", worsens = if (length(p) > 1) paste(p[-1], collapse = "; ") else "")) }
+  list(improving = .cae_str(x$improving), worsens = .cae_str(x$worsens))
 }
 .inv_add_idea <- function(inv, idea) .cae_add(inv, "ideas", "IDEA", idea, "idea_id")
 
@@ -950,6 +972,8 @@ inv_ideas_df <- function(inv) {
     method = g(function(i) i$method), round = vapply(inv$ideas, function(i) as.integer(i$round), integer(1)),
     manual = vapply(inv$ideas, function(i) isTRUE(i$manual), logical(1)),
     triz_principles = g(function(i) paste(vapply(i$principles %||% integer(0), inv_triz_label, ""), collapse = "; ")),
+    contradiction = g(function(i) { cd <- i$contradiction %||% list()
+      if (nzchar(cd$improving %||% "")) paste0(cd$improving, " vs ", cd$worsens) else "" }),
     ideal_final_result = g(function(i) i$ideal %||% ""),
     sit_template = g(function(i) inv_method_text(i$template %||% "")),
     scamper = g(function(i) inv_method_text(i$scamper %||% "")),

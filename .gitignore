@@ -41,3 +41,6 @@ cache/
 
 # The user's interface preferences (which tabs are shown) -- personal to this machine
 prefs/
+
+# Word's temporary lock files (created while a document is open; hold only the user name)
+~$*
