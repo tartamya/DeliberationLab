@@ -132,3 +132,11 @@ test_that("the structured meta calls get a budget a reasoning model can finish o
     expect_gte(cap, META_MAX_TOKENS, label = paste(p$id, "ceiling vs META_MAX_TOKENS"))
   }
 })
+
+test_that("Sarvam offers only sarvam-105b-conversations (the user's choice, 2026-12-22), and it is priced", {
+  p <- provider_by_id(CFG, "sarvam")
+  expect_equal(unlist(p$models), "sarvam-105b-conversations")
+  expect_equal(p$default_model, "sarvam-105b-conversations")
+  expect_equal(provider_models(CFG, "sarvam")$models, "sarvam-105b-conversations")      # what the model menus offer
+  expect_false(is.null(CFG$pricing$models[["sarvam-105b-conversations"]]))
+})

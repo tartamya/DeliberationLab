@@ -28,7 +28,7 @@ Each provider's key comes from the **first** of:
 
 1. an environment variable — `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`,
    `GROK_API_KEY`, `SARVAM_API_KEY`, `GEMINI_API_KEY`, `CELERIS_API_KEY`,
-   `DEEPSEEK_API_KEY`, `MISTRAL_API_KEY`, `PERPLEXITY_API_KEY`;
+   `DEEPSEEK_API_KEY`, `MISTRAL_API_KEY`, `ZAI_API_KEY` (GLM), `PERPLEXITY_API_KEY`;
 2. a key typed on the **Settings** tab (this session only, never saved);
 3. `.secrets/keys.txt` — one `provider=key` line per provider, `#` comments
    allowed. The folder is hidden and git-ignored.

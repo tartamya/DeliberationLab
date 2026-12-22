@@ -208,6 +208,13 @@ llm_count_tokens <- function(text) {
   body <- .with_live_search(body, prov)
 
   legal_levels <- unlist(prov$reasoning_effort_levels %||% list())
+  # A provider whose scale differs from the app's (minimal/low/medium/high) maps
+  # them in providers.json `reasoning_effort_map` -- GLM accepts only low/high/max
+  # and, sent nothing, defaults to max, its slowest and costliest setting.
+  if (!is.null(reasoning_effort) && length(reasoning_effort) == 1 && !is.na(reasoning_effort)) {
+    mapped <- prov$reasoning_effort_map[[reasoning_effort]]
+    if (!is.null(mapped)) reasoning_effort <- as.character(mapped)
+  }
   if (!is.null(reasoning_effort) && nchar(trimws(reasoning_effort)) > 0 &&
       reasoning_effort %in% legal_levels) {
     body$reasoning_effort <- reasoning_effort

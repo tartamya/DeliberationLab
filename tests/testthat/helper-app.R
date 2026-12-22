@@ -26,6 +26,8 @@ if (dir.exists(.lib)) .libPaths(.lib)
 Sys.setenv(DELIB_BG_SYNC = "1")
 # Spoken announcements (R/speech.R) stay silent in the suite.
 Sys.setenv(DELIB_SPEAK = "0")
+# Interface preferences (R/ui_prefs.R) go to a temp folder, never the project's prefs/.
+Sys.setenv(DELIB_PREFS_DIR = file.path(tempdir(), "delib_prefs"))
 Sys.setenv(DELIB_SOURCE_OFFLINE = "1",
            DELIB_SOURCE_CACHE = file.path(tempdir(), "delib_source_cache"))
 
@@ -51,7 +53,7 @@ APP <- app_dir()
               "debate_engine.R", "synthesis_engine.R", "integrity.R",
               "memory.R", "ui_helpers.R", "reports.R", "topic_finder.R", "issue_map.R", "workbench.R",
               "claim_registry.R", "evidence_grader.R", "claim_adjudicator.R", "methodology_auditor.R", "invention_engine.R", "bg_jobs.R",
-              "speech.R")
+              "speech.R", "ui_prefs.R")
 for (f in .MODULES) {
   p <- file.path(APP, "R", f)
   if (file.exists(p)) sys.source(p, envir = globalenv(), chdir = TRUE)

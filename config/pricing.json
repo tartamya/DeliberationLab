@@ -1,5 +1,5 @@
 {
-  "_comment": "Token pricing in USD per 1,000,000 tokens. `input` = prompt tokens; `output` = completion tokens (hidden reasoning tokens are already inside the provider's output total, so no separate line is needed). OPTIONAL `request` = a FLAT per-call fee added on top of tokens (e.g. Perplexity's web-search fee). ANY model not listed under `models` uses `_default`, which makes its cost figure FICTION -- the Run Integrity report flags a run whose total includes such a call. Local models are 0. PROVENANCE: rates for the gpt-6.x, claude-5-5, grok-4.6/4.7, deepseek-v4 and mistral-large-4 families were gathered on 2026-11-27 from third-party pricing aggregators that agreed with each other, NOT from the providers' own pricing pages -- verify before quoting a client. Rates for the older models predate that and were authored. Models still absent are absent ON PURPOSE: sources either disagreed or said nothing, and a guessed number would silence a warning that is correct.",
+  "_comment": "Token pricing in USD per 1,000,000 tokens. `input` = prompt tokens; `output` = completion tokens (hidden reasoning tokens are already inside the provider's output total, so no separate line is needed). OPTIONAL `request` = a FLAT per-call fee added on top of tokens (e.g. Perplexity's web-search fee). ANY model not listed under `models` uses `_default`, which makes its cost figure FICTION -- the Run Integrity report flags a run whose total includes such a call. Local models are 0. PROVENANCE: rates for the gpt-6.x, claude-5-5, grok-4.6/4.7, deepseek-v4 and mistral-large-4 families were gathered on 2026-11-27 from third-party pricing aggregators that agreed with each other, NOT from the providers' own pricing pages -- verify before quoting a client. Rates for the older models predate that and were authored. The glm-5.x rates are from Z.ai's OWN pricing page (docs.z.ai/guides/overview/pricing, read 2026-12-22); cached input, when Z.ai bills it, is cheaper (glm-5.4 / 5.3 / 5.2 $0.26, glm-5.3-flash $0.03, glm-5.3-flashx $0.075 per 1M) but is not modelled here. sarvam-105b-conversations is priced the same as sarvam-105b because Sarvam's own pricing page charges the two at one rate (docs.sarvam.ai, read 2026-12-22: INR 10 input / INR 25 output per 1M, introductory to the end of 2026). Models still absent are absent ON PURPOSE: sources either disagreed or said nothing, and a guessed number would silence a warning that is correct.",
   "_default": {
     "input": 1.0,
     "output": 3.0
@@ -46,6 +46,10 @@
       "output": 10.0
     },
     "sarvam-105b": {
+      "input": 0.5,
+      "output": 1.5
+    },
+    "sarvam-105b-conversations": {
       "input": 0.5,
       "output": 1.5
     },
@@ -196,6 +200,26 @@
     "mistral-large-4": {
       "input": 0.7,
       "output": 2.1
+    },
+    "glm-5.4": {
+      "input": 1.4,
+      "output": 4.4
+    },
+    "glm-5.3": {
+      "input": 1.4,
+      "output": 4.4
+    },
+    "glm-5.3-flashx": {
+      "input": 0.37,
+      "output": 1.25
+    },
+    "glm-5.3-flash": {
+      "input": 0.15,
+      "output": 0.5
+    },
+    "glm-5.2": {
+      "input": 1.4,
+      "output": 4.4
     }
   }
 }

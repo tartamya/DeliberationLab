@@ -43,19 +43,26 @@ test_that("the token slider's range is coherent and covers the measured need", {
   expect_gte(mx, 4096)
 })
 
-test_that("the thinking-token guard fires at the slider default", {
+test_that("the thinking-token guard fires at the budget that failed, and not at the slider default", {
   src <- readLines(file.path(APP, "app.R"), warn = FALSE)
   th <- as.numeric(sub(".*<-\\s*", "", grep("^THINKING_MIN_TOKENS <-", src, value = TRUE)))
   val <- as.numeric(sub('.*value = ([0-9]+).*', '\\1',
                         grep('sliderInput\\("max_tokens"', src, value = TRUE)))
   thinking <- Filter(function(p) isTRUE(p$thinking), CFG$providers)
-  fires <- vapply(thinking, function(p) provider_max_tokens(CFG, p$id, val) < th, logical(1))
   # deepseek-reasoner, gpt-5.5 and sarvam-105b each burned ~2500 reasoning
   # tokens at a 2500 budget and returned EMPTY. At the old threshold of 1000
-  # the guard warned about none of them.
+  # the guard warned about none of them. (2560 was the slider default until
+  # 2026-12-16.)
+  fires <- vapply(thinking, function(p) provider_max_tokens(CFG, p$id, 2560) < th, logical(1))
   expect_true(all(fires),
               info = paste("guard silent for:", paste(vapply(thinking, function(p) p$id,
                            character(1))[!fires], collapse = ", ")))
+  # The default (4096 since 2026-12-16) is above the threshold: a new session
+  # starts without the warning, for every thinking provider.
+  expect_gte(val, th)
+  quiet <- vapply(thinking, function(p) provider_max_tokens(CFG, p$id, val) >= th, logical(1))
+  expect_true(all(quiet), info = paste("warned at the default for:",
+              paste(vapply(thinking, function(p) p$id, character(1))[!quiet], collapse = ", ")))
 })
 
 test_that("greedy sampling sends top_p so Mistral accepts it", {

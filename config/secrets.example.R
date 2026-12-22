@@ -22,6 +22,7 @@ API_KEYS <- list(
   celeris = "",  # Celeris key (also set its endpoint in config/providers.json)
   deepseek = "", # https://platform.deepseek.com/api_keys
   mistral = "",  # https://console.mistral.ai/
+  glm = "",      # Z.ai GLM -- create a standard API key (not a Coding Plan key): https://docs.z.ai/guides/overview/quick-start
   perplexity = "", # https://www.perplexity.ai/settings/api  (web-connected Sonar models)
   local  = ""    # usually blank for Ollama / LM Studio
 )

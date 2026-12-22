@@ -95,9 +95,9 @@
       "label": "Sarvam AI",
       "api_type": "openai_chat",
       "endpoint": "https://api.sarvam.ai/v1/chat/completions",
-      "default_model": "sarvam-105b",
+      "_models_note": "Only sarvam-105b-conversations is offered (the user's choice, 2026-12-22); sarvam-105b was removed. A saved session that names it falls back to this model in the model menu.",
+      "default_model": "sarvam-105b-conversations",
       "models": [
-        "sarvam-105b",
         "sarvam-105b-conversations"
       ],
       "max_tokens": 16384,
@@ -206,6 +206,33 @@
       "key_name": "deepseek",
       "key_env": "DEEPSEEK_API_KEY",
       "reasoning_effort_levels": [],
+      "timeout_sec": 300
+    },
+    {
+      "id": "glm",
+      "web_search": "none",
+      "label": "GLM (Z.ai)",
+      "api_type": "openai_chat",
+      "endpoint": "https://api.z.ai/api/paas/v4/chat/completions",
+      "_note": "Z.ai (Zhipu) GLM models; OpenAI-compatible chat endpoint per docs.z.ai (read 2026-12-22). Key `glm` in .secrets/keys.txt or env ZAI_API_KEY. A standard API key is needed: GLM Coding Plan keys belong to a different endpoint (api.z.ai/api/coding/paas/v4) and are managed separately. Temperature must be 0-1, the sidebar slider's range. All models listed have a 1M-token context and up to 128K output.",
+      "default_model": "glm-5.4",
+      "_thinking_note": "Every model listed reasons before answering. On glm-5.4, glm-5.3 and the 5.3 Flash models thinking cannot be switched off, and reasoning_effort accepts only low, high or max and DEFAULTS TO max -- the slowest and costliest. reasoning_effort_map therefore sends the app's levels as low or high, so a turn is never left at max by accident.",
+      "thinking_models": ["glm-5.4", "glm-5.3", "glm-5.3-flashx", "glm-5.3-flash", "glm-5.2"],
+      "models": [
+        "glm-5.4",
+        "glm-5.3",
+        "glm-5.3-flashx",
+        "glm-5.3-flash",
+        "glm-5.2"
+      ],
+      "max_tokens": 131072,
+      "context_window": 1000000,
+      "thinking": true,
+      "needs_key": true,
+      "key_name": "glm",
+      "key_env": "ZAI_API_KEY",
+      "reasoning_effort_levels": ["low", "high", "max"],
+      "reasoning_effort_map": { "minimal": "low", "low": "low", "medium": "high", "high": "high" },
       "timeout_sec": 300
     },
     {

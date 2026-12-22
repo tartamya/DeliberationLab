@@ -38,3 +38,6 @@ config/roles.backup-*.json
 
 # Claim adjudication: scholarly-database lookup cache (step 3)
 cache/
+
+# The user's interface preferences (which tabs are shown) -- personal to this machine
+prefs/

@@ -54,7 +54,7 @@ for (f in c("config_loader.R", "llm_api.R", "prompt_templates.R", "planner.R",
             "synthesis_engine.R", "integrity.R", "memory.R", "ui_helpers.R", "reports.R",
             "topic_finder.R", "issue_map.R", "workbench.R",
             "claim_registry.R", "evidence_grader.R", "claim_adjudicator.R", "methodology_auditor.R", "invention_engine.R", "bg_jobs.R",
-            "speech.R")) {
+            "speech.R", "ui_prefs.R")) {
   # local = TRUE sources into THIS (the app's) environment. Under runApp the
   # app body runs in its own env, not globalenv -- so sourcing modules/secrets
   # here (rather than into globalenv with local = FALSE) is what lets
@@ -81,28 +81,62 @@ if (file.exists(keys_txt)) {
   source(file.path(CONFIG_DIR, "secrets.example.R"), local = TRUE)
 }
 
+# .secrets/keys.txt is re-read when it changes, so a key added (or removed) while
+# the app runs takes effect without a restart. Checked at most every 2 seconds
+# (a file-time look, nothing more); a file that vanishes -- e.g. mid-save by an
+# editor -- leaves the keys as they were.
+KEYS_STATE <- new.env()
+KEYS_STATE$mtime <- if (file.exists(keys_txt)) file.mtime(keys_txt) else NA
+KEYS_STATE$checked <- Sys.time()
+KEYS_STATE$version <- 0L          # +1 on each reload; sessions compare it with the last one they saw
+KEYS_STATE$previous <- list()     # the keys before the latest reload
+#' TRUE when the keys were just reloaded from a changed keys.txt.
+refresh_api_keys <- function(force = FALSE) {
+  now <- Sys.time()
+  if (!force && difftime(now, KEYS_STATE$checked, units = "secs") < 2) return(FALSE)
+  KEYS_STATE$checked <- now
+  if (!file.exists(keys_txt)) return(FALSE)
+  mt <- file.mtime(keys_txt)
+  if (!is.na(KEYS_STATE$mtime) && identical(mt, KEYS_STATE$mtime)) return(FALSE)
+  fresh <- tryCatch(read_keys_file(keys_txt), error = function(e) NULL)
+  if (is.null(fresh)) return(FALSE)
+  KEYS_STATE$mtime <- mt
+  KEYS_STATE$previous <- API_KEYS
+  KEYS_STATE$version <- KEYS_STATE$version + 1L
+  API_KEYS <<- fresh
+  TRUE
+}
+
 # Resolve a provider's key: env var > runtime UI key > secrets file.
-resolve_api_key <- function(cfg, provider_id, ui_keys = list()) {
+# `file_keys` defaults to the keys file's current contents (another set is only
+# passed to compare availability before and after a reload).
+resolve_api_key <- function(cfg, provider_id, ui_keys = list(), file_keys = NULL) {
+  refresh_api_keys()
+  if (is.null(file_keys)) file_keys <- if (exists("API_KEYS")) API_KEYS else list()
   prov <- provider_by_id(cfg, provider_id)
   if (is.null(prov)) return("")
   env_val <- if (nzchar(prov$key_env %||% "")) Sys.getenv(prov$key_env) else ""
   if (nzchar(env_val)) return(env_val)
   kn <- prov$key_name %||% provider_id
   if (!is.null(ui_keys[[kn]]) && nzchar(ui_keys[[kn]])) return(ui_keys[[kn]])
-  if (exists("API_KEYS") && !is.null(API_KEYS[[kn]]) && nzchar(API_KEYS[[kn]])) return(API_KEYS[[kn]])
+  if (!is.null(file_keys[[kn]]) && nzchar(file_keys[[kn]])) return(file_keys[[kn]])
   ""
 }
 
 # Providers usable at startup (needs no key, or a key resolves). Drives the
 # default Active Providers selection.
-available_providers <- function(cfg, ui_keys = list()) {
+available_providers <- function(cfg, ui_keys = list(), file_keys = NULL) {
   Filter(function(id) {
     prov <- provider_by_id(cfg, id)
-    !isTRUE(prov$needs_key) || nzchar(resolve_api_key(cfg, id, ui_keys))
+    !isTRUE(prov$needs_key) || nzchar(resolve_api_key(cfg, id, ui_keys, file_keys))
   }, provider_ids(cfg))
 }
 
 REASONING_EFFORT_LEVELS <- c("minimal", "low", "medium", "high")
+# Order in which a failed seat or meta call is moved to another provider (cheapest
+# first, as the user set it); GLM was added at the end on 2026-12-22. Keyed providers
+# not listed come after, in config order; local servers and Perplexity never.
+PROVIDER_PRIORITY <- c("deepseek", "mistral", "celeris", "claude", "openai", "glm")
 # Minimum output budget below which a thinking-mode provider is likely to spend
 # the whole allowance on hidden reasoning and return an EMPTY turn. Raised from
 # 1000 to 2600 on 2026-11-20: in the 29 Aug run deepseek-reasoner, gpt-5.5 and
@@ -117,12 +151,14 @@ THINKING_MIN_TOKENS <- 2600
 # wanted). Each exclusion falls back gracefully if it would leave nothing:
 # if only local / only openai+claude are available, they are used so the app
 # always has a sensible default selection.
+# Opt-in providers: never ticked automatically, at start or when a key appears.
+OPT_IN_PROVIDERS <- c("local", "gpt4all", "openai", "claude", "perplexity")
 DEFAULT_ACTIVE <- local({
   av   <- available_providers(CONFIG)
   pref <- setdiff(av, c("local", "gpt4all"))   # local servers: opt-in (may be off)
   # openai/claude (premium) and perplexity (per-request web-search fee) are left
   # unchecked by default -- opt in when wanted.
-  pref_no_premium <- setdiff(pref, c("openai", "claude", "perplexity"))
+  pref_no_premium <- setdiff(pref, OPT_IN_PROVIDERS)
   if (length(pref_no_premium)) pref_no_premium
   else if (length(pref)) pref
   else if (length(av)) av
@@ -938,6 +974,15 @@ ui <- page_navbar(
     "Settings", icon = icon("gear"),
     layout_columns(
       col_widths = c(6),
+      # R/ui_prefs.R: which tabs are shown, saved to prefs/ui_prefs.json and applied
+      # whenever the app starts. Home and Settings are always shown.
+      card(card_header("Tabs to show"), card_body(
+        checkboxGroupInput("visible_tabs", NULL, choices = OPTIONAL_TABS, selected = OPTIONAL_TABS, inline = TRUE, width = "100%"),
+        div(actionLink("tabs_all", "Check all"), " | ", actionLink("tabs_none", "Uncheck all"), " | ", actionLink("tabs_debate", "Debate only"), " | ",
+            actionLink("tabs_invention", "Invention only")),
+        p(class = "small text-muted", style = "margin-top:6px;",
+          "Unticked tabs are hidden, and your choice is remembered the next time the app starts. Home and Settings are always shown. ",
+          "Hiding a tab only hides it: nothing it does is switched off, and the app shows it again if it needs to take you there."))),
       card(card_header("API keys (session only)"), card_body(
         # Must match resolve_api_key(): env var > key typed here > keys file.
         p(class = "text-muted", "Each provider's key comes from the first of: an environment variable, a key typed here, then .secrets/keys.txt. Keys typed here last for this session only and are never saved."),
@@ -980,6 +1025,7 @@ server <- function(input, output, session) {
     running = FALSE, stop_requested = FALSE,
     current_speaker = NULL, formatted_output = "",
     ui_keys = list(),
+    keys_rev = 0,            # bumped when .secrets/keys.txt is reloaded (refresh_api_keys)
     usage_log = list(),  # one record per LLM call, for token/cost accounting
     run_log = list(),    # activity log: run clicks, API calls, warnings/errors (Debate Setup tab)
     loaded_providers = NULL,  # one-shot: providers a just-loaded debate needs active
@@ -1006,6 +1052,62 @@ server <- function(input, output, session) {
     if (!speech_available()) { showNotification("Speech is not available on this system.", type = "warning"); return() }
     speak_loudly("The Deliberation Lab will announce completed stages like this.")
   })
+  # ---- keys added or removed while the app runs ------------------------------
+  # Providers with a usable key, re-read whenever keys.txt was reloaded: every
+  # provider list and fallback order goes through this.
+  keyed_now <- function() { rv$keys_rev; available_providers(cfg, rv$ui_keys) }
+  # Reacts to a reload of the FILE only -- a key typed in Settings has its own
+  # handler -- comparing the file's keys before and after, with this session's typed keys.
+  keys_version_seen <- KEYS_STATE$version
+  observe({
+    invalidateLater(3000, session)
+    refresh_api_keys()                                   # shared by all sessions; cheap when nothing changed
+    if (identical(KEYS_STATE$version, keys_version_seen)) return()
+    keys_version_seen <<- KEYS_STATE$version
+    ui <- isolate(rv$ui_keys)
+    was <- available_providers(cfg, ui, file_keys = KEYS_STATE$previous)
+    now_av <- available_providers(cfg, ui)
+    added <- setdiff(now_av, was); removed <- setdiff(was, now_av)
+    rv$keys_rev <- isolate(rv$keys_rev) + 1
+    # A new key ticks its provider by the start-up rule (opt-in ones stay unticked);
+    # a removed key unticks its provider, which could no longer answer.
+    cur <- isolate(input$active_providers) %||% character(0)
+    updateCheckboxGroupInput(session, "active_providers",
+                             selected = union(setdiff(cur, removed), setdiff(added, OPT_IN_PROVIDERS)))
+    lab <- function(ids) paste(vapply(ids, function(p) provider_by_id(cfg, p)$label %||% p, ""), collapse = ", ")
+    msg <- paste0("Keys reloaded from .secrets/keys.txt.",
+                  if (length(added)) paste0(" Now available: ", lab(added), ".") else "",
+                  if (length(removed)) paste0(" No longer available: ", lab(removed), ".") else "")
+    log_event("INFO", msg); showNotification(msg, type = "message", duration = 10)
+  })
+  # ---- tabs shown (R/ui_prefs.R) -------------------------------------------
+  # At start: the saved choice goes into the checkboxes and the other tabs are
+  # hidden. Each change is applied at once and saved for the next start.
+  apply_tabs <- function(show) for (t in OPTIONAL_TABS) if (t %in% show) nav_show("navbar", t) else nav_hide("navbar", t)
+  local({
+    saved <- read_ui_prefs()$visible_tabs
+    updateCheckboxGroupInput(session, "visible_tabs", selected = saved)
+    apply_tabs(saved)
+  })
+  observeEvent(input$visible_tabs, {
+    show <- input$visible_tabs %||% character(0)
+    apply_tabs(show)
+    if (!isTRUE(write_ui_prefs(show))) showNotification("Could not save the tab choice; it applies to this session only.", type = "warning")
+  }, ignoreInit = TRUE, ignoreNULL = FALSE)
+  for (pr in names(TAB_PRESETS)) local({
+    p <- pr
+    observeEvent(input[[paste0("tabs_", p)]], updateCheckboxGroupInput(session, "visible_tabs", selected = TAB_PRESETS[[p]]))
+  })
+  # Go to a tab, showing it first if it is hidden (the app moves the user to the
+  # Planner and to Participants itself).
+  go_tab <- function(tab) {
+    if (tab %in% OPTIONAL_TABS && !tab %in% (isolate(input$visible_tabs) %||% character(0))) {
+      nav_show("navbar", tab)
+      showNotification(paste0("The ", tab, " tab was hidden; it is shown for now. Tick it in Settings > Tabs to show to keep it."), type = "message")
+    }
+    nav_select("navbar", tab)
+  }
+
   job_stage <- new.env()                              # last announced-stage key per job kind
   job_running <- function(kind) !is.null(jobs$list[[kind]])
   job_finish <- function(kind, job, st = bg_status(job)) {
@@ -1112,8 +1214,8 @@ server <- function(input, output, session) {
   # the heuristic. Same priority as agent failover (DeepSeek first = cheapest),
   # excluding the primary and `local` (slow/unreliable for structured JSON).
   meta_fallbacks <- function(primary) {
-    keyed  <- available_providers(cfg, rv$ui_keys)
-    pri    <- c("deepseek", "mistral", "celeris", "claude", "openai")
+    keyed  <- keyed_now()
+    pri    <- PROVIDER_PRIORITY
     # Exclude local and perplexity: neither is suited to the structured-JSON meta
     # calls (local is slow; perplexity's web models aren't tuned for strict JSON
     # and bill a per-request search fee).
@@ -1198,7 +1300,7 @@ server <- function(input, output, session) {
 
   # ---- Home status --------------------------------------------------------
   output$home_status <- renderUI({
-    avail <- available_providers(cfg, rv$ui_keys)
+    avail <- keyed_now()
     tags$div(
       labelled_list("Providers with keys", vapply(avail, function(id) provider_by_id(cfg, id)$label, character(1))),
       tags$p(tags$b("Agents: "), length(rv$agents)),
@@ -1315,7 +1417,7 @@ server <- function(input, output, session) {
   # refreshed when keys are entered on Settings. First pick defaults to the
   # sidebar's meta provider; after that the user's choice is kept.
   observe({
-    ids <- available_providers(cfg, rv$ui_keys)
+    ids <- keyed_now()
     pc  <- provider_choices(cfg)                    # display labels, as the sidebar uses
     ch  <- pc[pc %in% ids]
     cur <- isolate(input$tf_provider); meta <- isolate(input$meta_provider)
@@ -1689,7 +1791,7 @@ server <- function(input, output, session) {
       updateSliderInput(session, "n_rounds", value = s$rounds)
       applied <- paste0(" Structure applied: ", structure_label(s), ".")
     }
-    nav_select("navbar", "Planner")
+    go_tab("Planner")
     showNotification(paste0("Planner topic and problem details now hold the saved topic.", applied),
                      type = "message", duration = 10)
   })
@@ -1718,7 +1820,7 @@ server <- function(input, output, session) {
 
   # Debater and meta pickers: providers with a usable key, as elsewhere.
   observe({
-    ids <- available_providers(cfg, rv$ui_keys)
+    ids <- keyed_now()
     pc <- provider_choices(cfg); ch <- pc[pc %in% ids]
     cur <- isolate(input$wb_providers)
     # Default seats: active providers minus celeris, whose 8,192-token context
@@ -2031,7 +2133,7 @@ server <- function(input, output, session) {
     # fallback agent.
     rv$agents <- agents_from_plan(cfg_live(), rv$plan, provs)
     showNotification(paste("Built", length(rv$agents), "participants from the plan."), type = "message")
-    nav_select("navbar", "Participants")
+    go_tab("Participants")
   })
 
   observeEvent(input$apply_plan_setup, {
@@ -2964,8 +3066,8 @@ server <- function(input, output, session) {
     # `run_failed_keys` accumulates slots that errored so a known-bad one is
     # never re-picked. Slots are keyed "provider|model" (model resolved to the
     # provider default when unset) so tracking is consistent.
-    keyed_pool <- available_providers(cfg, rv$ui_keys)
-    realloc_priority <- c("deepseek", "mistral", "celeris", "claude", "openai")
+    keyed_pool <- keyed_now()
+    realloc_priority <- PROVIDER_PRIORITY
     cloud_ranked <- {
       pref  <- intersect(realloc_priority, keyed_pool)              # preferred, in order
       other <- setdiff(intersect(provider_ids(cfg), keyed_pool),        # remaining keyed, config
@@ -3467,7 +3569,7 @@ server <- function(input, output, session) {
   }
   cae_panel <- reactive(cae_panel_providers(rv$history, rv$agents))
   observe({
-    keyed <- available_providers(cfg, rv$ui_keys)
+    keyed <- keyed_now()
     ch <- provider_choices(cfg)
     ch <- ch[ch %in% keyed & !(ch %in% c("perplexity", "local", "gpt4all"))]
     indep <- ch[!(ch %in% cae_panel())]
@@ -3740,7 +3842,7 @@ server <- function(input, output, session) {
     p[nzchar(p)]
   })
   observe({
-    keyed <- available_providers(cfg, rv$ui_keys)
+    keyed <- keyed_now()
     ch <- provider_choices(cfg)
     ch <- ch[ch %in% keyed & !(ch %in% c("perplexity", "local", "gpt4all"))]
     indep <- ch[!(ch %in% cae_live_panel())]
@@ -3821,7 +3923,7 @@ server <- function(input, output, session) {
   observeEvent(input$cancel_job_inv, {
     lab <- isolate(jobs$list[["inv"]])$label %||% "Invention run"
     job_cancel("inv"); showNotification(paste(lab, "stopped."), type = "message") })
-  inv_keyed <- reactive(setdiff(available_providers(cfg, rv$ui_keys), c("perplexity", "local", "gpt4all")))
+  inv_keyed <- reactive(setdiff(keyed_now(), c("perplexity", "local", "gpt4all")))
   observe({
     ids <- inv_keyed(); pc <- provider_choices(cfg); ch <- pc[pc %in% ids]
     cur <- isolate(input$inv_provider); meta <- isolate(input$meta_provider)
@@ -4227,7 +4329,7 @@ server <- function(input, output, session) {
 
   # ---- Methodology audit (R/methodology_auditor.R) -----------------------------
   observe({
-    keyed <- available_providers(cfg, rv$ui_keys)
+    keyed <- keyed_now()
     ch <- provider_choices(cfg)
     ch <- ch[ch %in% keyed & !(ch %in% c("perplexity", "local", "gpt4all"))]
     indep <- ch[!(ch %in% cae_panel())]
