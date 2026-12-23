@@ -170,6 +170,24 @@ cannot browse audits from memory.
   is formed independently. The four seats ship with the app
   (`.BUILTIN_ROLES` in `R/agent_factory.R`), so curating your role library can
   never break this panel.
+  - **Each seat has its own provider order** (the user's choices):
+
+    | Seat | Provider order |
+    |---|---|
+    | Source Auditor | Grok, Claude, Perplexity |
+    | Proposer | GLM, DeepSeek, Claude, OpenAI |
+    | Challenger | DeepSeek, OpenAI, Sarvam, Mistral |
+    | Steelman | GLM, Claude, OpenAI, DeepSeek |
+
+  - **Seating:** seats are filled in speaking order. Each takes its first
+    *ticked* choice that another seat has not taken. It shares only when none of
+    its choices is free (so with Claude and OpenAI unticked, the Steelman shares
+    GLM with the Proposer).
+  - **Failover:** if a seat's provider fails mid-debate, it moves strictly in its
+    own order before the general failover order applies. Perplexity is allowed
+    only for the Source Auditor, whose order names it.
+  - The orders are set by each role's `preferred_providers` field, and a role in
+    your library can carry one too.
 - **Planner's free choice** — the Planner seats experts from your role library.
 
 The five-role panel fixes the mode at *Adversarial Scrutiny* in the plan, and
@@ -360,6 +378,51 @@ differs somewhat from run to run (paraphrased restatements are not always
 merged); most claims end *Unresolved* in a finished debate, because the
 judge's own objections can never be answered after the fact (adjudicating
 during the debate avoids this).
+
+## Token usage and cost
+
+Every request the app sends to an AI provider is recorded, as the provider
+reported it, in a permanent **ledger** under `usage/` (one CSV file per process
+and day; git-ignored). That covers:
+- debates, with their preparation (planner and role design before Run);
+- claim adjudication;
+- the Invention tab, the Topic Finder and the Workbench;
+- key tests.
+
+A logical call that needed a JSON retry or a failover is recorded as the two
+or three requests it really was, each at its own provider's price. A failed
+reply that still used tokens (a thinking model that spent its whole budget)
+is recorded and costed.
+
+Each row has:
+- the time, and the debate or run it belongs to;
+- the call type, participant and round;
+- the provider and model;
+- input tokens, with the part the provider served from its cache;
+- output tokens, with the reasoning part;
+- whether usage was reported at all;
+- the price rates used at that moment, and the cost.
+
+A request whose provider reported no usage has an **unknown** cost, flagged,
+never a silent $0. A model without its own price in `config/pricing.json` is
+costed at the default rate and flagged. Cached input is priced at the model's
+`cached_input` rate where the provider publishes one, otherwise at the full
+input rate.
+
+- **Live Debate → Token usage & cost of this debate:**
+  - the debate's total, including preparation, shown as its own line;
+  - tokens, with their cached and reasoning parts;
+  - any flags;
+  - a breakdown by call type;
+  - a download of the debate's calls.
+- **Report bundle:** every bundle gets a `usage.csv`, with the totals in
+  `manifest.json` and `index.csv`.
+- **Settings → Token and cost ledger:** one line per debate, Invention run,
+  Topic Finder day and Workbench run, the all-time and this-month totals, and
+  the full ledger as CSV.
+
+The Topic Finder, the Invention tab and the Workbench have their own records,
+so a debate's cost includes only that debate.
 
 ## Layout
 

@@ -44,3 +44,6 @@ prefs/
 
 # Word's temporary lock files (created while a document is open; hold only the user name)
 ~$*
+
+# The token/cost ledger (R/usage_ledger.R) -- the user's spending record, kept locally
+usage/

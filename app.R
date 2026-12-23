@@ -54,7 +54,7 @@ for (f in c("config_loader.R", "llm_api.R", "prompt_templates.R", "planner.R",
             "synthesis_engine.R", "integrity.R", "memory.R", "ui_helpers.R", "reports.R",
             "topic_finder.R", "issue_map.R", "workbench.R",
             "claim_registry.R", "evidence_grader.R", "claim_adjudicator.R", "methodology_auditor.R", "invention_engine.R", "bg_jobs.R",
-            "speech.R", "ui_prefs.R")) {
+            "speech.R", "ui_prefs.R", "usage_ledger.R")) {
   # local = TRUE sources into THIS (the app's) environment. Under runApp the
   # app body runs in its own env, not globalenv -- so sourcing modules/secrets
   # here (rather than into globalenv with local = FALSE) is what lets
@@ -153,6 +153,20 @@ THINKING_MIN_TOKENS <- 2600
 # always has a sensible default selection.
 # Opt-in providers: never ticked automatically, at start or when a key appears.
 OPT_IN_PROVIDERS <- c("local", "gpt4all", "openai", "claude", "perplexity")
+
+# ---- Strict token/cost ledger (R/usage_ledger.R) -----------------------------
+# llm_chat() records every request; in the app the row is held in the calling
+# session's buffer until log_usage() labels it (call type, agent, round, debate).
+.USAGE$route <- function(row) {
+  dom <- shiny::getDefaultReactiveDomain()
+  buf <- if (!is.null(dom)) dom$userData$usage_pending else NULL
+  if (!is.environment(buf)) return(FALSE)
+  buf$rows <- c(buf$rows, list(row))
+  TRUE
+}
+# Calls that PREPARE the next debate: they count toward it, as "preparation".
+PREP_CALL_TYPES <- c("planner", "role generation")
+new_debate_id <- function() paste0("debate-", format(Sys.time(), "%Y%m%d-%H%M%S"), "-", sample(100:999, 1))
 DEFAULT_ACTIVE <- local({
   av   <- available_providers(CONFIG)
   pref <- setdiff(av, c("local", "gpt4all"))   # local servers: opt-in (may be off)
@@ -841,12 +855,14 @@ ui <- page_navbar(
       card(card_header("Novelty"), card_body(plotlyOutput("plot_novelty", height = 260)))
     ),
     card(
-      card_header("Token usage & estimated cost"),
+      card_header("Token usage & cost of this debate"),
       card_body(
         uiOutput("cost_summary"),
-        div(actionButton("reset_cost", "Reset cost meter", class = "btn-sm"),
+        div(downloadButton("dl_debate_usage", "This debate's calls (CSV)", class = "btn-sm"),
+            actionButton("reset_cost", "Clear this meter", class = "btn-sm"),
             span(class = "text-muted", style = "font-size:85%; margin-left:8px;",
-                 "Estimates from config/pricing.json — update those rates for accuracy.")),
+                 "Every AI request, as the provider reported it, priced at the rates in config/pricing.json. ",
+                 "Clearing the meter does not touch the permanent ledger (Settings > Token and cost ledger).")),
         br(),
         DTOutput("cost_table")
       )
@@ -983,6 +999,15 @@ ui <- page_navbar(
         p(class = "small text-muted", style = "margin-top:6px;",
           "Unticked tabs are hidden, and your choice is remembered the next time the app starts. Home and Settings are always shown. ",
           "Hiding a tab only hides it: nothing it does is switched off, and the app shows it again if it needs to take you there."))),
+      # R/usage_ledger.R: every AI request the app has made, kept in usage/.
+      card(card_header("Token and cost ledger"), card_body(
+        p(class = "small text-muted", "Every AI request the app has made -- debates (with their preparation), the Invention tab, ",
+          "the Topic Finder, the Workbench, key tests -- recorded as the provider reported it and priced at the rates in ",
+          "config/pricing.json when it was made. Kept in the usage/ folder, whether or not a session is saved."),
+        uiOutput("ledger_totals"),
+        DTOutput("ledger_table"),
+        div(style = "margin-top:6px;", actionButton("ledger_refresh", "Refresh", class = "btn-sm"),
+            downloadButton("dl_ledger", "Full ledger (CSV, one row per request)", class = "btn-sm")))),
       card(card_header("API keys (session only)"), card_body(
         # Must match resolve_api_key(): env var > key typed here > keys file.
         p(class = "text-muted", "Each provider's key comes from the first of: an environment variable, a key typed here, then .secrets/keys.txt. Keys typed here last for this session only and are never saved."),
@@ -1026,7 +1051,9 @@ server <- function(input, output, session) {
     current_speaker = NULL, formatted_output = "",
     ui_keys = list(),
     keys_rev = 0,            # bumped when .secrets/keys.txt is reloaded (refresh_api_keys)
-    usage_log = list(),  # one record per LLM call, for token/cost accounting
+    usage_log = list(),  # the debate's meter: one record per AI request (from the strict ledger)
+    debate_id = NULL,    # the debate the current transcript belongs to (set by Run, or by loading one)
+    next_debate_id = new_debate_id(),   # the debate being prepared: planner / role calls count toward it
     run_log = list(),    # activity log: run clicks, API calls, warnings/errors (Debate Setup tab)
     loaded_providers = NULL,  # one-shot: providers a just-loaded debate needs active
     cae = NULL,              # Claim Adjudication Engine store for the current debate (R/claim_*.R)
@@ -1110,7 +1137,9 @@ server <- function(input, output, session) {
 
   job_stage <- new.env()                              # last announced-stage key per job kind
   job_running <- function(kind) !is.null(jobs$list[[kind]])
+  job_last <- new.env()                                # the job each kind finished last (record_job_usage)
   job_finish <- function(kind, job, st = bg_status(job)) {
+    job_last[[kind]] <- job
     # Spoken: the job's end -- not when the user cancelled it.
     lab <- job$label %||% isolate(jobs$list[[kind]])$label %||% "Background job"
     if (identical(st$state, "done")) announce(paste0(lab, " complete."))
@@ -1130,7 +1159,9 @@ server <- function(input, output, session) {
       showNotification(paste0(busy, " is still running: wait for it, or cancel it, before starting ", tolower(label), "."), type = "warning")
       return(FALSE)
     }
-    job <- tryCatch(bg_start(task, args, secrets, app_dir = APP_DIR, label = label), error = function(e) e)
+    # The job's AI calls go to the strict ledger under its debate / invention run / Topic Finder.
+    uctx <- usage_ctx_for(switch(kind, inv = "invention", tf = "topic", "claim adjudication"))
+    job <- tryCatch(bg_start(task, args, secrets, app_dir = APP_DIR, label = label, usage_ctx = uctx), error = function(e) e)
     if (inherits(job, "error")) {
       showNotification(paste0("Could not start ", label, ": ", conditionMessage(job)), type = "error"); return(FALSE)
     }
@@ -1231,27 +1262,98 @@ server <- function(input, output, session) {
     if (is.null(v) || !nzchar(v)) NULL else v
   }
 
-  # Append one call's token usage + estimated cost to the ledger. Called after
-  # every LLM call (agent turn, moderator, planner, consensus, export). Cached
-  # calls are billed at 0. Priced via config/pricing.json (cfg$pricing).
-  log_usage <- function(call_type, provider, model, usage, cached, agent = NA, round = NA) {
-    u  <- usage %||% list()
-    pt <- suppressWarnings(as.numeric(u$prompt_tokens %||% NA))
-    ct <- suppressWarnings(as.numeric(u$completion_tokens %||% NA))
-    cost <- if (isTRUE(cached)) 0 else llm_cost(cfg$pricing, model, pt, ct)
-    rv$usage_log <- c(rv$usage_log, list(list(
-      call_type = call_type, agent = agent, round = round, provider = provider %||% NA_character_,
-      model = model %||% NA_character_, prompt_tokens = pt, completion_tokens = ct,
-      cached = isTRUE(cached), cost = cost)))
-    # Also surface every API call in the Run log (level "API" -- not counted as an
-    # error/warning). Shows what ran, on which provider/model, tokens and cost.
-    det  <- paste0(call_type,
-                   if (!is.na(round)) paste0(" R", round) else "",
-                   if (!is.na(agent) && nzchar(as.character(agent))) paste0(" [", agent, "]") else "")
-    toks <- if (is.na(pt) && is.na(ct)) "" else
-      sprintf(" | %s+%s tok", ifelse(is.na(pt), "?", round(pt)), ifelse(is.na(ct), "?", round(ct)))
-    money <- if (isTRUE(cached)) " | cached" else if (!is.na(cost) && cost > 0) sprintf(" | $%.4f", cost) else ""
-    log_event("API", paste0(det, " | ", provider %||% "?", "/", model %||% "?", toks, money))
+  # ---- strict token/cost ledger (R/usage_ledger.R) ------------------------
+  # llm_chat() records every request it made into this session's buffer; the
+  # code that made the call then reports it with log_usage(), which LABELS those
+  # rows (call type, agent, round, and the debate or job they belong to), writes
+  # them to the permanent ledger and -- for the debate's own calls -- adds them to
+  # the debate's meter. So one logical call that took a JSON retry or a failover
+  # is recorded as the two or three requests it really was, each at its own
+  # provider's price.
+  session$userData$usage_pending <- new.env()
+  session$userData$usage_pending$rows <- list()
+  # Which record a call belongs to, by its type.
+  usage_ctx_for <- function(call_type) {
+    topic <- isolate(input$topic) %||% ""
+    if (call_type %in% PREP_CALL_TYPES)
+      return(list(context_type = "debate", context_id = isolate(rv$next_debate_id), context_label = topic, phase = "preparation"))
+    if (startsWith(call_type, "topic"))
+      return(list(context_type = "topic_finder", context_id = paste0("topics-", format(Sys.Date())),
+                  context_label = isolate(tf$doc_name) %||% "", phase = ""))
+    if (startsWith(call_type, "invention"))
+      return(list(context_type = "invention", context_id = inv_usage_id(), context_label = isolate(rv$inv$type) %||% "", phase = ""))
+    if (call_type %in% c("key test", "other"))
+      return(list(context_type = "maintenance", context_id = "maintenance", context_label = call_type, phase = ""))
+    list(context_type = "debate", context_id = isolate(rv$debate_id) %||% isolate(rv$next_debate_id), context_label = topic,
+         phase = if (isTRUE(isolate(rv$running))) "run" else "after run")
+  }
+  # Label rows, write them to the ledger, add the debate's to its meter, and show
+  # each request in the Run log (level "API").
+  usage_commit <- function(rows, write = TRUE) {
+    if (!length(rows)) return(invisible())
+    df <- do.call(rbind, rows)
+    if (write && !isTRUE(usage_write(df))) log_event("WARN", "The usage ledger could not be written (usage/); the debate's record keeps these calls.")
+    for (k in seq_len(nrow(df))) {
+      x <- df[k, ]
+      if (identical(x$context_type, "debate") && x$context_id %in% c(isolate(rv$debate_id), isolate(rv$next_debate_id)))
+        rv$usage_log <- c(isolate(rv$usage_log), list(usage_row_to_record(x)))
+      det <- paste0(x$call_type, if (!is.na(x$round)) paste0(" R", x$round) else "", if (nzchar(x$agent)) paste0(" [", x$agent, "]") else "")
+      toks <- if (!isTRUE(x$usage_reported)) " | usage NOT reported" else
+        sprintf(" | %s+%s tok%s", format(x$prompt_tokens, big.mark = ","), format(x$completion_tokens, big.mark = ","),
+                if (!is.na(x$cached_prompt_tokens) && x$cached_prompt_tokens > 0) sprintf(" (%s cached in)", format(x$cached_prompt_tokens, big.mark = ",")) else "")
+      money <- switch(x$status, app_cache = " | from the app's cache, free", failed = " | failed, not billed",
+                      if (!is.na(x$cost_usd)) sprintf(" | $%.5f%s", x$cost_usd, if (!isTRUE(x$priced)) " (model not priced: default rate)" else "") else "")
+      log_event("API", paste0(det, " | ", x$provider, "/", x$model, if (x$status == "failed_billed") " | FAILED but billed" else "", toks, money))
+    }
+    invisible()
+  }
+  log_usage <- function(call_type, provider, model, usage, cached, agent = NA, round = NA, ctx = NULL) {
+    ctx <- ctx %||% usage_ctx_for(call_type)
+    note <- list(call_type = call_type, agent = if (is.na(agent)) NULL else as.character(agent),
+                 round = if (is.na(round)) NULL else round)
+    buf <- session$userData$usage_pending
+    rows <- buf$rows; buf$rows <- list()
+    if (length(rows)) {
+      rows <- lapply(rows, function(r) {
+        for (k in c("context_type", "context_id", "context_label", "phase")) r[[k]] <- as.character(ctx[[k]] %||% "")
+        r$call_type <- call_type; r$agent <- note$agent %||% ""; r$round <- if (is.null(note$round)) NA_real_ else as.numeric(note$round)
+        r })
+    } else {
+      # Nothing was captured (the call bypassed llm_chat, e.g. a stubbed model in
+      # the tests, or a job whose own rows are missing): record what was reported.
+      if (is.null(usage) && !isTRUE(cached) && is.null(model)) return(invisible())
+      rows <- list(usage_row(cfg$pricing, provider, model, usage, app_cached = isTRUE(cached), ok = TRUE, ctx = ctx, note = note))
+    }
+    usage_commit(rows)
+  }
+  # Rows nobody labelled (a call with no log_usage after it) are written as "other"
+  # rather than lost.
+  observe({
+    invalidateLater(5000, session)
+    buf <- session$userData$usage_pending
+    if (length(buf$rows)) { rows <- buf$rows; buf$rows <- list()
+      ctx <- usage_ctx_for("other")
+      usage_commit(lapply(rows, function(r) { r$context_type <- ctx$context_type; r$context_id <- ctx$context_id
+                                              r$context_label <- "unlabelled call"; r$call_type <- "other"; r })) }
+  })
+  # A background job's calls were written to the ledger by the job itself:
+  # read them back (for the debate's meter and the Run log); if the job wrote none
+  # (it bypassed llm_chat), record what it reported instead.
+  record_job_usage <- function(kind, reported) {
+    job <- job_last[[kind]]
+    rows <- if (!is.null(job$usage_ctx)) tryCatch({
+      d <- usage_read(since = job$started); d[d$job_id == job$id, , drop = FALSE] }, error = function(e) NULL) else NULL
+    if (!is.null(rows) && nrow(rows)) {
+      # already in the ledger: meter and Run log only
+      usage_commit(lapply(seq_len(nrow(rows)), function(k) rows[k, ]), write = FALSE)
+      return(invisible())
+    }
+    for (u in reported) log_usage(u$call_type %||% job$label %||% "job", u$provider, u$model, u$usage, u$cached,
+                                  round = u$round %||% NA, ctx = job$usage_ctx)
+  }
+  inv_usage_id <- function() {
+    inv <- isolate(rv$inv)
+    if (!is.null(inv$created_at)) paste0("invention-", format(inv$created_at, "%Y%m%d-%H%M%S")) else "invention"
   }
 
   # Append an entry to the Run log (Debate Setup tab). level is
@@ -1551,13 +1653,13 @@ server <- function(input, output, session) {
     }
     out <- js$result; res <- out$result; mres <- out$map; st <- out$structures
     tf$result <- res; tf$issues <- res$issues
-    log_usage(if (deep) "topic deep read" else "topic extraction", res$provider %||% p, res$model, res$usage, res$cached)
+    rep_u <- function(ct, x) if (!is.null(x)) list(call_type = ct, provider = x$provider %||% p, model = x$model, usage = x$usage, cached = x$cached)
+    record_job_usage("tf", Filter(Negate(is.null), list(rep_u(if (deep) "topic deep read" else "topic extraction", res),
+                                                     rep_u("topic map", mres), rep_u("topic structures", st))))
     if (!is.null(mres)) {
-      log_usage("topic map", mres$provider %||% p, mres$model, mres$usage, mres$cached)
       if (isTRUE(mres$ok)) tf$map <- mres$map else log_event("WARN", paste("Topic Finder map:", mres$error))
     }
     if (!is.null(st)) {
-      log_usage("topic structures", st$provider %||% p, st$model, st$usage, st$cached)
       tf$issues <- st$issues
       if (!isTRUE(st$ok)) log_event("WARN", paste("Topic Finder structures:", st$error))
     }
@@ -2431,7 +2533,8 @@ server <- function(input, output, session) {
     if (length(provs) == 0) { showNotification("No active providers to assign.", type = "error"); return() }
     r <- role_lib()[[sel]]
     cleared <- clear_seeded_roster()   # the user's first own pick replaces the starter pair
-    a <- agent_from_role_record(cfg, r, provider = provs[[1]])
+    a <- agent_from_role_record(cfg, r, provider = preferred_seat_provider(cfg, r$name, provs,
+                                       taken = vapply(rv$agents, function(x) x$provider %||% "", "")) %||% provs[[1]])
     a$name <- unique_agent_name(r$name %||% "Agent", rv$agents)
     rv$agents <- c(rv$agents, list(a))
     idx <- length(rv$agents)
@@ -2976,14 +3079,17 @@ server <- function(input, output, session) {
                              paste(vapply(active_agents, function(a)
                                paste0(a$name, "/", a$provider), character(1)), collapse = ", "), "."))
     # Fresh run: clear prior state so round numbering and the KG start clean.
-    # usage_log is reset too, so the cost meter reflects THIS debate (planner
-    # cost from before the run is intentionally not carried in).
+    # The cost meter starts afresh for THIS debate -- except its preparation: the
+    # planner and role-design calls made since the last debate were filed under
+    # the id this debate now takes, and stay in its record (the user's choice,
+    # 2026-12-22). The permanent ledger (usage/) keeps every call regardless.
     rv$history <- list(); rv$kg <- empty_kg(); rv$analytics <- NULL; rv$consensus <- NULL
     rv$cae <- NULL   # claim adjudication belongs to the previous debate
     if (job_running("cae")) job_cancel("cae")             # ... and so does any judging still running
     rv$mth_attachments <- list()
     rv$debate_token <- rv$debate_token + 1
-    rv$usage_log <- list()
+    rv$debate_id <- rv$next_debate_id; rv$next_debate_id <- new_debate_id()
+    rv$usage_log <- Filter(function(r) identical(r$debate_id, rv$debate_id) && identical(r$phase, "preparation"), rv$usage_log)
     rv$stop_requested <- FALSE; rv$running <- TRUE
     log_event("INFO", paste0("Started: mode=", input$mode, ", moderator=", input$moderator,
                              ", ", length(active_agents), " agents, ", input$n_rounds, " rounds."))
@@ -3085,9 +3191,19 @@ server <- function(input, output, session) {
     run_failed_keys <- character(0)
     used_slot_keys <- function()
       vapply(active_agents, function(x) slot_key(x$provider, x$model), character(1))
-    pick_replacement <- function(cur_p, cur_m, failed_keys, in_use_keys = character(0)) {
-      cands <- if (identical(cur_p, "local")) c(local_slots, cloud_slots) else cloud_slots
+    pick_replacement <- function(cur_p, cur_m, failed_keys, in_use_keys = character(0), order = character(0)) {
       ck <- slot_key(cur_p, cur_m)
+      # A role with its own provider order (the Source Auditor: Grok, Claude,
+      # Perplexity -- the user's choice) tries those first, in that order, even
+      # if another seat already uses one; Perplexity is allowed here although the
+      # general pool leaves it out. Never the claim judge.
+      if (length(order)) {
+        own <- intersect(order, setdiff(keyed_pool, if (cae_on) cae_prov else character(0)))
+        own <- Filter(function(s) { k <- slot_key(s$provider, s$model); !identical(k, ck) && !(k %in% failed_keys) },
+                      lapply(own, function(p) list(provider = p, model = model_for(p))))
+        if (length(own)) return(own[[1]])
+      }
+      cands <- if (identical(cur_p, "local")) c(local_slots, cloud_slots) else cloud_slots
       cands <- Filter(function(s) {
         k <- slot_key(s$provider, s$model); !identical(k, ck) && !(k %in% failed_keys)
       }, cands)
@@ -3134,7 +3250,7 @@ server <- function(input, output, session) {
             # Pre-emptive swap: if this agent's (provider|model) already failed
             # earlier this run, move it before wasting a guaranteed error.
             if (slot_key(a$provider, a$model) %in% run_failed_keys) {
-              rp <- pick_replacement(a$provider, a$model, run_failed_keys, used_slot_keys())
+              rp <- pick_replacement(a$provider, a$model, run_failed_keys, used_slot_keys(), order = role_provider_order(cfg, a$role))
               if (!is.null(rp)) {
                 old <- slot_key(a$provider, a$model)
                 a$provider <- rp$provider; a$model <- resolve_model(rp$provider, rp$model)
@@ -3190,7 +3306,7 @@ server <- function(input, output, session) {
                                critical_rules = agent_rules(a, crules))
               if (isTRUE(turn$ok)) break
               run_failed_keys <<- union(run_failed_keys, slot_key(a$provider, a$model))
-              rp <- pick_replacement(a$provider, a$model, run_failed_keys, used_slot_keys())
+              rp <- pick_replacement(a$provider, a$model, run_failed_keys, used_slot_keys(), order = role_provider_order(cfg, a$role))
               if (is.null(rp)) break   # no working alternative -- keep the error turn
               old  <- slot_key(a$provider, a$model)
               a$provider <- rp$provider; a$model <- resolve_model(rp$provider, rp$model)
@@ -3373,26 +3489,63 @@ server <- function(input, output, session) {
   usage_df <- reactive(usage_to_df(rv$usage_log, cfg$pricing))
   observeEvent(input$reset_cost, {
     rv$usage_log <- list()
-    showNotification("Cost meter reset.", type = "message")
+    showNotification("Meter cleared. The permanent ledger still has every call.", type = "message")
   })
+  ledger_now <- reactive({
+    input$ledger_refresh; rv$usage_log; rv$inv; jobs$list             # re-read after new calls
+    tryCatch(usage_read(), error = function(e) usage_read(tempfile()))
+  })
+  output$ledger_totals <- renderUI({
+    d <- ledger_now(); if (!nrow(d)) return(p(class = "text-muted", "No requests recorded yet."))
+    month <- d[substr(d$time, 1, 7) == format(Sys.Date(), "%Y-%m"), , drop = FALSE]
+    p(tags$b(sprintf("$%.4f", sum(d$cost_usd, na.rm = TRUE))), sprintf(" over %s requests in all", format(nrow(d), big.mark = ",")),
+      span(class = "text-muted", sprintf("  \u2022  this month $%.4f (%s requests)", sum(month$cost_usd, na.rm = TRUE), nrow(month))))
+  })
+  output$ledger_table <- renderDT({
+    sm <- usage_summary(ledger_now())
+    show <- data.frame(When = substr(sm$first, 1, 16), What = gsub("_", " ", sm$context_type), Subject = substr(sm$context_label, 1, 70),
+                       Requests = sm$calls, `Input tok` = sm$prompt_tokens, `Output tok` = sm$completion_tokens,
+                       `Cost (USD)` = sprintf("$%.5f", sm$cost_usd),
+                       Flags = paste0(ifelse(sm$unreported > 0, paste0(sm$unreported, " without usage; "), ""),
+                                      ifelse(sm$unpriced > 0, paste0(sm$unpriced, " unpriced; "), ""),
+                                      ifelse(sm$failed > 0, paste0(sm$failed, " failed"), "")),
+                       check.names = FALSE, stringsAsFactors = FALSE)
+    datatable(show, rownames = FALSE, options = list(pageLength = 10, dom = "tip", order = list()))
+  })
+  output$dl_ledger <- downloadHandler(
+    filename = function() out_filename("UsageLedger", "csv"),
+    content = function(file) { ensure_writable(file); utils::write.csv(ledger_now(), file, row.names = FALSE) })
+  output$dl_debate_usage <- downloadHandler(
+    filename = function() out_filename("DebateUsage", "csv"),
+    content = function(file) { ensure_writable(file); utils::write.csv(usage_to_df(rv$usage_log, cfg$pricing), file, row.names = FALSE) })
   output$cost_summary <- renderUI({
     df <- usage_df()
-    if (nrow(df) == 0) return(p(class = "text-muted", "No LLM calls billed yet. Run a deliberation."))
+    if (nrow(df) == 0) return(p(class = "text-muted", "No AI calls for this debate yet."))
+    f <- function(x) format(round(sum(x, na.rm = TRUE)), big.mark = ",")
     total <- sum(df$cost, na.rm = TRUE)
-    pt <- sum(df$prompt_tokens, na.rm = TRUE); ct <- sum(df$completion_tokens, na.rm = TRUE)
+    prep <- df$phase %in% "preparation"
+    n_unrep <- sum(df$status %in% "no_usage_reported")
+    n_unpriced <- sum(!df$priced & !df$status %in% c("app_cache", "failed"), na.rm = TRUE)
+    n_failbill <- sum(df$status %in% "failed_billed")
+    flag <- function(n, txt) if (n > 0) tags$li(style = "color:#B26A00;", sprintf(txt, n, if (n > 1) "s" else ""))
     tags$div(
-      tags$span(style = "font-size:150%; font-weight:600; color:#2C5F8A;",
-                sprintf("~$%.4f", total)),
+      tags$span(style = "font-size:150%; font-weight:600; color:#2C5F8A;", sprintf("$%.4f", total)),
       tags$span(class = "text-muted", style = "margin-left:10px;",
-                sprintf("estimated  •  %s calls (%s cached)  •  %s prompt + %s completion tokens",
-                        nrow(df), sum(df$cached), format(pt, big.mark = ","), format(ct, big.mark = ",")))
+                sprintf("%s AI requests%s  \u2022  %s input tokens (%s cached)  \u2022  %s output tokens (%s reasoning)",
+                        nrow(df), if (any(prep)) sprintf(", incl. preparation $%.4f", sum(df$cost[prep], na.rm = TRUE)) else "",
+                        f(df$prompt_tokens), f(df$cached_prompt_tokens), f(df$completion_tokens), f(df$reasoning_tokens))),
+      if (n_unrep + n_unpriced + n_failbill > 0) tags$ul(class = "small", style = "margin:6px 0 0 0;",
+        flag(n_unrep, "%d request%s with no usage reported by the provider: its cost is unknown and NOT in the total."),
+        flag(n_unpriced, "%d request%s on a model with no price in config/pricing.json: costed at the default rate."),
+        flag(n_failbill, "%d failed request%s that still used (and was billed for) tokens: included in the total."))
     )
   })
   output$cost_table <- renderDT({
     bd <- cost_breakdown(usage_df())
-    if (nrow(bd) > 0) bd$cost_usd <- sprintf("$%.4f", bd$cost_usd)
-    datatable(bd, rownames = FALSE, options = list(dom = "t"),
-              colnames = c("Call type", "Calls", "Cached", "Prompt tok", "Completion tok", "Cost (USD)"))
+    if (nrow(bd) > 0) bd$cost_usd <- sprintf("$%.5f", bd$cost_usd)
+    datatable(bd, rownames = FALSE, options = list(dom = "t", pageLength = 50),
+              colnames = c("Call type", "Requests", "From app cache", "Input tok", "of which cached", "Output tok",
+                           "of which reasoning", "Usage not reported", "Cost (USD)"))
   })
 
   # =========================================================================
@@ -3632,7 +3785,7 @@ server <- function(input, output, session) {
     cae <- if (identical(js$state, "done")) js$result else
       list(ok = FALSE, error = paste("unexpected error --", js$error %||% "?"), usage = list(), notes = character(0))
     if (!isTRUE(cae$ok)) log_event("ERROR", paste0("Claim adjudication failed: ", cae$error))
-    for (u in cae$usage) log_usage(u$call_type, u$provider, u$model, u$usage, u$cached, round = u$round)
+    record_job_usage("cae", cae$usage)
     for (n in cae$notes) log_event("WARN", paste0("Claim adjudication: ", n))
     if (!isTRUE(cae$ok)) {
       showNotification(paste0("Adjudication failed: ", cae$error), type = "error", duration = 10); return()
@@ -3902,7 +4055,7 @@ server <- function(input, output, session) {
       return(invisible())
     }
     res <- js$result
-    for (u in res$usage[seq_len(max(0, length(res$usage) - n_usage)) + n_usage]) log_usage(u$call_type, u$provider, u$model, u$usage, u$cached)
+    record_job_usage("cae", res$usage[seq_len(max(0, length(res$usage) - n_usage)) + n_usage])
     for (n in res$notes[seq_len(max(0, length(res$notes) - n_notes)) + n_notes]) log_event("WARN", paste0("Claim adjudication: ", n))
     rv$cae <- res
     m <- res$metrics
@@ -3971,7 +4124,7 @@ server <- function(input, output, session) {
       showNotification(paste0(label, " failed: ", js$error), type = "error", duration = 10); return(NULL)
     }
     res <- js$result
-    for (u in res$usage[seq_len(max(0, length(res$usage) - n_usage)) + n_usage]) log_usage(u$call_type, u$provider, u$model, u$usage, u$cached)
+    record_job_usage("inv", res$usage[seq_len(max(0, length(res$usage) - n_usage)) + n_usage])
     for (n in res$notes[seq_len(max(0, length(res$notes) - n_notes)) + n_notes]) log_event("WARN", paste0("Invention: ", n))
     res
   }
@@ -3994,7 +4147,7 @@ server <- function(input, output, session) {
         return(invisible())
       }
       res <- js$result
-      for (u in res$usage) log_usage(u$call_type, u$provider, u$model, u$usage, u$cached)
+      record_job_usage("inv", res$usage)
       if (!isTRUE(res$ok)) { showNotification(paste("Profile drafting failed:", res$error), type = "error"); return(invisible()) }
       rv$inv_custom <- res$profile; rv$inv_brief_rev <- rv$inv_brief_rev + 1
       if (length(res$problems)) showNotification(paste("Profile adjusted:", paste(res$problems, collapse = "; ")), type = "message")
@@ -4405,7 +4558,7 @@ server <- function(input, output, session) {
         showNotification(paste0("Methodology audit failed: ", js$error), type = "error", duration = 10); return(invisible())
       }
       res <- js$result
-      for (u in res$usage[seq_len(max(0, length(res$usage) - n_usage)) + n_usage]) log_usage(u$call_type, u$provider, u$model, u$usage, u$cached)
+      record_job_usage("cae", res$usage[seq_len(max(0, length(res$usage) - n_usage)) + n_usage])
       for (n in res$notes[seq_len(max(0, length(res$notes) - n_notes)) + n_notes]) log_event("WARN", paste0("Methodology audit: ", n))
       rv$cae <- res
       ms <- method_summary(res); bs <- ms$by_severity
@@ -4644,6 +4797,7 @@ server <- function(input, output, session) {
                       max_tokens = 768, temperature = 0, reasoning_effort = NULL, use_cache = FALSE)
         log_event("API", paste0("key test | ", p, "/", r$model %||% "?", " | ",
                                 if (isTRUE(r$ok)) "OK" else paste0("FAILED: ", r$error %||% "unknown error")))
+        log_usage("key test", p, r$model, r$usage, r$cached)
         list(id = p, label = provider_by_id(cfg, p)$label, ok = isTRUE(r$ok),
              msg = if (isTRUE(r$ok)) "working" else (r$error %||% "unknown error"))
       })
@@ -4715,7 +4869,7 @@ server <- function(input, output, session) {
       apply_rules_debate = input$apply_rules_debate, apply_rules_consensus = input$apply_rules_consensus,
       plan = rv$plan, agents = rv$agents, history = rv$history,
       kg = rv$kg, analytics = rv$analytics, consensus = rv$consensus,
-      usage_log = rv$usage_log, formatted_output = rv$formatted_output,
+      usage_log = rv$usage_log, debate_id = rv$debate_id, formatted_output = rv$formatted_output,
       cae = rv$cae,   # claim adjudication (NULL if never adjudicated)
       inv = rv$inv,   # the invention run (NULL if none); documents are not saved
       # ---- full configuration ----
@@ -4794,15 +4948,26 @@ server <- function(input, output, session) {
     }
     # -- full reloadable session --
     put("debate.rds", saveRDS(session_state(), fp("debate.rds")))
+    # -- every AI request of this debate (preparation included), as recorded --
+    udf <- tryCatch(usage_to_df(rv$usage_log, cfg$pricing), error = function(e) NULL)
+    if (!is.null(udf)) put("usage.csv", utils::write.csv(udf, fp("usage.csv"), row.names = FALSE))
 
     rounds <- if (length(rv$history)) max(vapply(rv$history, function(h) as.integer(h$round), integer(1))) else 0L
-    cost   <- tryCatch(sum(usage_to_df(rv$usage_log, cfg$pricing)$cost, na.rm = TRUE), error = function(e) NA_real_)
+    cost   <- if (is.null(udf)) NA_real_ else sum(udf$cost, na.rm = TRUE)
     now    <- format(Sys.time(), "%Y-%m-%d %H:%M:%S")
 
     write_report_manifest(folder, list(
       topic = topic, saved_at = now, coordinator = input$coordinator %||% "",
       mode = input$mode, moderator = input$moderator, agents = length(rv$agents),
       rounds = rounds, estimated_cost_usd = if (is.na(cost)) NULL else round(cost, 6),
+      debate_id = rv$debate_id %||% "",
+      usage = if (is.null(udf)) NULL else list(
+        requests = nrow(udf), cost_usd = round(cost, 6),
+        preparation_cost_usd = round(sum(udf$cost[udf$phase %in% "preparation"], na.rm = TRUE), 6),
+        input_tokens = sum(udf$prompt_tokens, na.rm = TRUE), cached_input_tokens = sum(udf$cached_prompt_tokens, na.rm = TRUE),
+        output_tokens = sum(udf$completion_tokens, na.rm = TRUE), reasoning_tokens = sum(udf$reasoning_tokens, na.rm = TRUE),
+        usage_not_reported = sum(udf$status %in% "no_usage_reported"),
+        unpriced_requests = sum(!udf$priced & !udf$status %in% c("app_cache", "failed"), na.rm = TRUE)),
       files = as.list(files)))
     tryCatch(append_report_index(REPORTS_DIR, data.frame(
       saved_at = now, topic = topic, mode = input$mode %||% "", moderator = input$moderator %||% "",
@@ -4863,6 +5028,9 @@ server <- function(input, output, session) {
     rv$analytics <- state$analytics
     rv$consensus <- state$consensus
     rv$usage_log <- state$usage_log %||% list()
+    # Calls made on this debate from now on (a new consensus, an export) go on its
+    # record; a session saved before ids existed gets one from its save time.
+    rv$debate_id <- state$debate_id %||% paste0("debate-loaded-", format(state$saved_at %||% Sys.time(), "%Y%m%d-%H%M%S"))
     rv$formatted_output <- state$formatted_output %||% ""
     # Sessions saved before the claim engine existed have no `cae`: not adjudicated.
     if (job_running("cae")) job_cancel("cae")

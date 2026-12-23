@@ -66,6 +66,6 @@ test_that("Topic Finder runs as a job and its result is applied (testServer, in-
     session$setInputs(tf_extract = 1)
     expect_false(is.null(tf$issues)); expect_equal(nrow(tf$issues), 1L)
     expect_false(job_running("tf"))
-    expect_true(any(vapply(rv$usage_log, function(u) identical(u$call_type, "topic extraction"), logical(1))))
+    expect_true("topic extraction" %in% usage_read()$call_type)                # its own record in the ledger, not the debate's meter
   })
 })

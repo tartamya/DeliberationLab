@@ -25,7 +25,7 @@ WB_STATUSES <- c("settled", "contested", "unknown")
 WB_DONE     <- c(WB_STATUSES, "skipped")
 WB_MODULES  <- c("config_loader.R", "llm_api.R", "prompt_templates.R", "planner.R", "agent_factory.R",
                  "moderator.R", "knowledge_graph.R", "debate_engine.R", "synthesis_engine.R",
-                 "integrity.R", "memory.R", "reports.R", "topic_finder.R", "issue_map.R", "workbench.R")
+                 "integrity.R", "memory.R", "reports.R", "topic_finder.R", "issue_map.R", "workbench.R", "usage_ledger.R")
 
 # ---- nodes and context --------------------------------------------------------
 
@@ -171,6 +171,7 @@ run_node_debate <- function(cfg, node, agents, problem_details, keys, meta, opts
                         r <= (a$digest_rounds %||% 0)) claims_digest(hfor) else ""
       audit_view <- nzchar(digest_txt)
       confs <- suppressWarnings(as.numeric(vapply(hist, function(h) as.character(h$confidence %||% NA), "")))
+      if (exists("usage_note", mode = "function")) usage_note("agent turn", a$name, r)
       tn <- run_turn(cfg, a, select_phase(mode_cfg, r, rounds, i), topic, hfor, kg, node$mode, obj, "",
                      r, keys[[a$provider]] %||% "", opts$max_tokens %||% 4096L, opts$temperature %||% 0.6,
                      opts$reasoning_effort %||% "low",
@@ -185,6 +186,7 @@ run_node_debate <- function(cfg, node, agents, problem_details, keys, meta, opts
       round_texts[[a$name]] <- tn$text
       use("agent turn", tn)
     }
+    if (exists("usage_note", mode = "function")) usage_note("moderator", NULL, r)
     mod <- moderator_call(cfg, topic, round_texts, r, meta$provider, meta$key, node$mode, node$moderator,
                           fallbacks = meta$fallbacks %||% list(), model = meta$model)
     kg <- kg_add_round(kg, mod$data$nodes %||% list(), mod$data$edges %||% list(), r)
@@ -193,6 +195,7 @@ run_node_debate <- function(cfg, node, agents, problem_details, keys, meta, opts
   }
   transcript <- paste(vapply(hist, function(h) paste0("[Round ", h$round, "] ", h$agent, ": ", h$text), ""),
                       collapse = "\n\n")
+  if (exists("usage_note", mode = "function")) usage_note("consensus")
   con <- consensus_engine(cfg, topic, transcript, meta$provider, meta$key,
                           fallbacks = meta$fallbacks %||% list(), critical_rules = opts$critical_rules,
                           problem_details = problem_details, model = meta$model)
@@ -295,7 +298,13 @@ run_workbench <- function(dir, cfg, keys) {
     }
     st$current <- node$id; st <- .wb_log(st, paste0(node$id, ": ", node$mode, ", ", node$rounds, " rounds"))
     wb_save_state(st, dir)
-    res <- tryCatch({
+    # Strict ledger (R/usage_ledger.R): every call of this node's debate and verdict
+    # is recorded under the run and the node; its cost is read back from there.
+    node_ctx <- list(context_type = "workbench", context_id = basename(dir), context_label = node$question,
+                     phase = node$id, job_id = basename(dir), process = "workbench", call_type = "workbench")
+    in_node <- function(expr) if (exists("with_usage_context", mode = "function")) with_usage_context(node_ctx, expr) else expr
+    node_started <- Sys.time()
+    res <- in_node(tryCatch({
       agents <- wb_build_panel(cfg, node, s$providers, models)
       pd <- node_context(node, m, st$results)
       d <- run_node_debate(cfg, node, agents, pd, keys, meta, opts, stop_file = stop_file)
@@ -304,7 +313,7 @@ run_workbench <- function(dir, cfg, keys) {
               file.path(dir, "nodes", paste0(node$id, ".rds")))
       d$panel <- vapply(agents, function(a) paste0(a$name, " [", a$provider, "]"), "")
       d
-    }, error = function(e) list(error = conditionMessage(e)))
+    }, error = function(e) list(error = conditionMessage(e))))
     # [["error"]], not $error: `$` partially matches the result's `errors` count
     # (0 on success), which would turn every successful debate into a failure.
     if (!is.null(res[["error"]])) {
@@ -316,11 +325,17 @@ run_workbench <- function(dir, cfg, keys) {
       st$run_status <- "stopped"; st$current <- ""; st <- .wb_log(st, paste0(node$id, ": stopped mid-debate (will rerun on resume)"))
       wb_save_state(st, dir); return(invisible(st))
     }
-    v <- node_verdict(cfg, node, res$consensus, res$consensus_ok, meta)
+    v <- in_node({ if (exists("usage_note", mode = "function")) usage_note("verdict"); node_verdict(cfg, node, res$consensus, res$consensus_ok, meta) })
     u <- c(res$usage, if (!is.null(v$usage)) list(list(call_type = "verdict", provider = v$provider, model = v$model,
              prompt_tokens = v$usage$prompt_tokens %||% NA, completion_tokens = v$usage$completion_tokens %||% NA,
              cached = FALSE)))
-    cost <- tryCatch(sum(usage_to_df(u, cfg$pricing)$cost, na.rm = TRUE), error = function(e) NA_real_)
+    # The node's cost from the ledger -- every request, retries and failovers
+    # included -- falling back to the debate's own tally if the ledger is unreadable.
+    cost <- tryCatch({
+      led <- usage_read(since = node_started)
+      led <- led[led$job_id == basename(dir) & led$phase == node$id, , drop = FALSE]
+      if (nrow(led)) sum(led$cost_usd, na.rm = TRUE) else stop("no ledger rows")
+    }, error = function(e) tryCatch(sum(usage_to_df(u, cfg$pricing)$cost, na.rm = TRUE), error = function(e) NA_real_))
     st$results[[node$id]] <- list(status = v$status, conclusion = v$conclusion, confidence = v$confidence,
                                   dissent = v$dissent, cost = round(cost, 4), turns = res$turns, errors = res$errors,
                                   mode = node$mode, rounds = node$rounds, panel = as.list(res$panel),
@@ -330,7 +345,11 @@ run_workbench <- function(dir, cfg, keys) {
     wb_save_state(st, dir)
   }
   st$current <- ""
-  st$summary <- tryCatch(workbench_summary(cfg, m, st$results, meta, st$source, s$language), error = function(e) NULL)
+  sum_ctx <- list(context_type = "workbench", context_id = basename(dir), context_label = "run summary", phase = "summary",
+                  job_id = basename(dir), process = "workbench", call_type = "workbench summary")
+  st$summary <- tryCatch(if (exists("with_usage_context", mode = "function"))
+                           with_usage_context(sum_ctx, workbench_summary(cfg, m, st$results, meta, st$source, s$language))
+                         else workbench_summary(cfg, m, st$results, meta, st$source, s$language), error = function(e) NULL)
   st$run_status <- "done"; st <- .wb_log(st, "run complete"); wb_save_state(st, dir)
   invisible(st)
 }

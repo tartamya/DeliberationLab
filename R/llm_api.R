@@ -189,6 +189,32 @@ llm_count_tokens <- function(text) {
   body
 }
 
+# Token usage as every provider reports it, normalised for the ledger
+# (R/usage_ledger.R): prompt and completion totals as billed, plus the cached part
+# of the prompt (billed at a lower rate where the provider publishes one) and the
+# reasoning part of the completion. NULL when the reply carries no usage at all.
+.usage_from <- function(raw, api) {
+  u <- tryCatch(switch(api,
+    openai_chat = { x <- raw$usage; if (is.null(x)) NULL else list(
+      prompt_tokens = x$prompt_tokens, completion_tokens = x$completion_tokens,
+      # OpenAI-style prompt_tokens_details; DeepSeek reports its cache hits separately
+      cached_prompt_tokens = x$prompt_tokens_details$cached_tokens %||% x$prompt_cache_hit_tokens,
+      reasoning_tokens = x$completion_tokens_details$reasoning_tokens) },
+    anthropic = { x <- raw$usage; if (is.null(x)) NULL else {
+      cr <- x$cache_read_input_tokens %||% 0; cw <- x$cache_creation_input_tokens %||% 0
+      # input_tokens excludes the cache reads and writes, which are billed too
+      list(prompt_tokens = (x$input_tokens %||% 0) + cr + cw, completion_tokens = x$output_tokens,
+           cached_prompt_tokens = if (cr > 0) cr else NULL) } },
+    gemini = { x <- raw$usageMetadata; if (is.null(x)) NULL else {
+      th <- x$thoughtsTokenCount %||% 0
+      # Gemini bills its thinking tokens as output but leaves them out of candidatesTokenCount
+      list(prompt_tokens = x$promptTokenCount, completion_tokens = (x$candidatesTokenCount %||% 0) + th,
+           cached_prompt_tokens = x$cachedContentTokenCount, reasoning_tokens = if (th > 0) th else NULL) } },
+    NULL), error = function(e) NULL)
+  if (is.null(u)) return(NULL)
+  lapply(u, function(v) if (is.null(v)) NA_real_ else suppressWarnings(as.numeric(v)[1]))
+}
+
 .handler_openai_chat <- function(prov, messages, api_key, model, max_tokens, temperature, reasoning_effort) {
   if (isTRUE(prov$needs_key) && (is.null(api_key) || nchar(trimws(api_key)) == 0)) {
     return(list(ok = FALSE, text = NULL, error = paste0("Missing API key for ", prov$label, ".")))
@@ -294,7 +320,9 @@ llm_count_tokens <- function(text) {
              "thinking. Choose a model that does not think (marked in the model lists); ",
              "for debate turns, raising Max Tokens in the sidebar can also help.)")
     } else paste0(" (finish_reason=", finish_reason %||% "unknown", ")")
-    return(list(ok = FALSE, text = NULL, error = paste0(prov$label, " returned empty content", hint)))
+    # The reasoning it spent IS billed: keep the usage for the ledger.
+    return(list(ok = FALSE, text = NULL, error = paste0(prov$label, " returned empty content", hint),
+                usage = .usage_from(res$raw, "openai_chat")))
   }
   # Web-connected providers (Perplexity always; Grok when live_search fires)
   # return citations; append them to the turn as a "Sources:" list so they
@@ -302,9 +330,7 @@ llm_count_tokens <- function(text) {
   # providers/turns that return no citations.
   cites <- .format_citations(res$raw)
   if (nzchar(cites)) txt <- paste0(txt, cites)
-  usage <- tryCatch(list(prompt_tokens = res$raw$usage$prompt_tokens %||% NA,
-                         completion_tokens = res$raw$usage$completion_tokens %||% NA),
-                    error = function(e) NULL)
+  usage <- .usage_from(res$raw, "openai_chat")
   list(ok = TRUE, text = txt, error = NULL, raw = res$raw, usage = usage,
        dropped = if (length(dropped)) dropped else NULL)
 }
@@ -369,11 +395,9 @@ llm_count_tokens <- function(text) {
     paste(vapply(blocks, function(b) if (!is.null(b$text)) b$text else "", character(1)), collapse = "")
   } else NULL
   if (is.null(txt) || nchar(trimws(txt)) == 0) {
-    return(list(ok = FALSE, text = NULL, error = "Claude returned empty content."))
+    return(list(ok = FALSE, text = NULL, error = "Claude returned empty content.", usage = .usage_from(res$raw, "anthropic")))
   }
-  usage <- tryCatch(list(prompt_tokens = res$raw$usage$input_tokens %||% NA,
-                         completion_tokens = res$raw$usage$output_tokens %||% NA),
-                    error = function(e) NULL)
+  usage <- .usage_from(res$raw, "anthropic")
   list(ok = TRUE, text = txt, error = NULL, raw = res$raw, usage = usage)
 }
 
@@ -406,11 +430,9 @@ llm_count_tokens <- function(text) {
     paste(vapply(parts, function(p) p$text %||% "", character(1)), collapse = "")
   }, error = function(e) NULL)
   if (is.null(txt) || nchar(trimws(txt)) == 0) {
-    return(list(ok = FALSE, text = NULL, error = "Gemini returned empty content."))
+    return(list(ok = FALSE, text = NULL, error = "Gemini returned empty content.", usage = .usage_from(res$raw, "gemini")))
   }
-  usage <- tryCatch(list(prompt_tokens = res$raw$usageMetadata$promptTokenCount %||% NA,
-                         completion_tokens = res$raw$usageMetadata$candidatesTokenCount %||% NA),
-                    error = function(e) NULL)
+  usage <- .usage_from(res$raw, "gemini")
   list(ok = TRUE, text = txt, error = NULL, raw = res$raw, usage = usage)
 }
 
@@ -454,10 +476,15 @@ llm_chat <- function(cfg, provider_id, messages, api_key,
   if (use_cache && exists(key, envir = .LLM_CACHE, inherits = FALSE)) {
     cached <- get(key, envir = .LLM_CACHE, inherits = FALSE)
     cached$cached <- TRUE
+    if (exists("usage_capture", mode = "function")) usage_capture(cfg$pricing, provider_id, model, NULL, app_cached = TRUE)
     return(cached)
   }
   res <- handler(prov, messages, api_key, model, max_tokens, temperature, reasoning_effort)
   res$cached <- FALSE
+  # The strict ledger (R/usage_ledger.R): one row for every request that reached
+  # the provider -- including a JSON retry, a failover attempt and a failed reply
+  # that still consumed (and was billed for) tokens.
+  if (exists("usage_capture", mode = "function")) usage_capture(cfg$pricing, provider_id, model, res$usage, ok = isTRUE(res$ok))
   # Record the resolved provider/model so callers can attribute token usage and
   # cost without having to re-derive which model actually ran.
   res$provider <- provider_id
@@ -510,7 +537,7 @@ provider_max_tokens <- function(cfg, provider_id, requested) {
 # not in the table falls back to pricing$`_default`. Token rates are per 1e6
 # tokens; an OPTIONAL flat per-call `request` fee (e.g. Perplexity's web-search
 # fee) is added on top.
-llm_cost <- function(pricing, model, prompt_tokens, completion_tokens) {
+llm_cost <- function(pricing, model, prompt_tokens, completion_tokens, cached_prompt_tokens = 0) {
   if (is.null(pricing)) return(NA_real_)
   rate <- NULL
   if (!is.null(model) && !is.na(model)) rate <- pricing$models[[model]]
@@ -518,7 +545,10 @@ llm_cost <- function(pricing, model, prompt_tokens, completion_tokens) {
   pt <- if (is.null(prompt_tokens) || is.na(prompt_tokens)) 0 else as.numeric(prompt_tokens)
   ct <- if (is.null(completion_tokens) || is.na(completion_tokens)) 0 else as.numeric(completion_tokens)
   req_fee <- suppressWarnings(as.numeric(rate$request %||% 0)); if (is.na(req_fee)) req_fee <- 0
-  (pt * (rate$input %||% 0) + ct * (rate$output %||% 0)) / 1e6 + req_fee
+  cp <- suppressWarnings(as.numeric(cached_prompt_tokens %||% 0)); if (length(cp) != 1 || is.na(cp)) cp <- 0
+  cp <- min(cp, pt)
+  cached_rate <- rate$cached_input %||% rate$input %||% 0           # no cached price published: full rate
+  ((pt - cp) * (rate$input %||% 0) + cp * cached_rate + ct * (rate$output %||% 0)) / 1e6 + req_fee
 }
 
 # ---- Models a provider can actually serve -----------------------------------

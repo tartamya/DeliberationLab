@@ -1,0 +1,176 @@
+# =============================================================================
+# usage_ledger.R -- a strict, permanent record of every AI call and its cost
+# -----------------------------------------------------------------------------
+# Every request that reaches a provider passes through llm_chat(), which hands
+# its result to usage_capture(): one ledger row per request actually made --
+# retries, failovers and failed-but-billed calls included, and app-cache hits
+# marked as free. Rows are appended to usage/ledger_<date>_<process>.csv (one
+# file per process, so the app and its background jobs never write to the same
+# file) the moment they are labelled: nothing depends on saving a session.
+#
+# Who labels a row:
+#   * In the app, the row waits in the session's buffer until the code that made
+#     the call reports it with log_usage() ("agent turn", agent, round); that call
+#     names the debate it belongs to. Rows nobody claims are written as "other".
+#   * In a background job or the Workbench process, the job's context (set by
+#     bg_jobs.R / workbench.R) and an optional note (usage_note()) label the row,
+#     and it is written at once. The app later reads the job's rows back.
+# =============================================================================
+
+LEDGER_COLS <- c("time", "process", "job_id", "context_type", "context_id", "context_label", "phase",
+                 "call_type", "agent", "round", "provider", "model", "status", "usage_reported",
+                 "prompt_tokens", "cached_prompt_tokens", "completion_tokens", "reasoning_tokens",
+                 "rate_input", "rate_cached_input", "rate_output", "rate_request", "priced", "cost_usd")
+
+.USAGE <- new.env()
+.USAGE$ctx <- NULL        # a background job's / Workbench run's context; NULL in the app
+.USAGE$note <- NULL       # list(call_type, agent, round) for the next calls in a job process
+.USAGE$route <- NULL      # the app's router: function(row) TRUE when it buffered the row
+.USAGE$process <- "app"
+
+#' Folder of the ledger files; DELIB_USAGE_DIR overrides (the tests use a temp folder).
+usage_dir <- function(app_dir = if (exists("APP_DIR")) get("APP_DIR") else getwd())
+  Sys.getenv("DELIB_USAGE_DIR", unset = file.path(app_dir, "usage"))
+.usage_file <- function()
+  file.path(usage_dir(), sprintf("ledger_%s_%s_%d.csv", format(Sys.Date()), .USAGE$process, Sys.getpid()))
+
+#' Price rates for a model: the model's own entry, or `_default` (priced = FALSE).
+usage_rates <- function(pricing, model) {
+  own <- if (!is.null(model) && length(model) == 1 && !is.na(model)) pricing$models[[model]] else NULL
+  r <- own %||% pricing[["_default"]] %||% list(input = 0, output = 0)
+  num <- function(x, d) { v <- suppressWarnings(as.numeric(x %||% d)); if (length(v) != 1 || is.na(v)) d else v }
+  inp <- num(r$input, 0)
+  list(input = inp, cached_input = num(r$cached_input, inp), output = num(r$output, 0),
+       request = num(r$request, 0), priced = !is.null(own))
+}
+
+.num1 <- function(x) { v <- suppressWarnings(as.numeric(x %||% NA)); if (length(v) != 1) NA_real_ else v }
+
+#' One ledger row for one request. `usage` is llm_api's normalised usage list
+#' (prompt_tokens, completion_tokens, cached_prompt_tokens, reasoning_tokens);
+#' `app_cached` = served from the app's own response cache (nothing billed).
+usage_row <- function(pricing, provider, model, usage, app_cached = FALSE, ok = TRUE, ctx = NULL, note = NULL) {
+  u <- usage %||% list()
+  pt <- .num1(u$prompt_tokens); ct <- .num1(u$completion_tokens)
+  cpt <- .num1(u$cached_prompt_tokens); rt <- .num1(u$reasoning_tokens)
+  reported <- !is.na(pt) || !is.na(ct)
+  r <- usage_rates(pricing %||% list(), model)
+  # A failed call that reported nothing was not billed (an error response); a
+  # successful one that reported nothing has an UNKNOWN cost -- NA, and flagged.
+  cost <- if (isTRUE(app_cached)) 0 else if (!reported) (if (isTRUE(ok)) NA_real_ else 0) else {
+    p <- if (is.na(pt)) 0 else pt; c0 <- if (is.na(cpt)) 0 else min(cpt, p); o <- if (is.na(ct)) 0 else ct
+    ((p - c0) * r$input + c0 * r$cached_input + o * r$output) / 1e6 + r$request
+  }
+  status <- if (isTRUE(app_cached)) "app_cache" else if (!reported) (if (isTRUE(ok)) "no_usage_reported" else "failed")
+            else if (isTRUE(ok)) "billed" else "failed_billed"
+  ctx <- ctx %||% list(); note <- note %||% list()
+  data.frame(
+    time = format(Sys.time(), "%Y-%m-%d %H:%M:%S"), process = .USAGE$process, job_id = as.character(ctx$job_id %||% ""),
+    context_type = as.character(ctx$context_type %||% ""), context_id = as.character(ctx$context_id %||% ""),
+    context_label = substr(gsub("[\r\n]+", " ", as.character(ctx$context_label %||% "")), 1, 120),
+    phase = as.character(ctx$phase %||% ""),
+    call_type = as.character(note$call_type %||% ctx$call_type %||% ""), agent = as.character(note$agent %||% ""),
+    round = .num1(note$round), provider = as.character(provider %||% ""), model = as.character(model %||% ""),
+    status = status, usage_reported = reported,
+    prompt_tokens = pt, cached_prompt_tokens = cpt, completion_tokens = ct, reasoning_tokens = rt,
+    rate_input = r$input, rate_cached_input = r$cached_input, rate_output = r$output, rate_request = r$request,
+    priced = r$priced, cost_usd = cost, stringsAsFactors = FALSE)
+}
+
+#' Append rows to this process's ledger file. Never fails the caller: a write
+#' error returns FALSE (the app also keeps the rows in the debate's record).
+usage_write <- function(rows) {
+  if (is.null(rows) || !nrow(rows)) return(invisible(TRUE))
+  f <- .usage_file()
+  ok <- tryCatch({
+    dir.create(dirname(f), recursive = TRUE, showWarnings = FALSE)
+    new <- !file.exists(f)
+    utils::write.table(rows[, LEDGER_COLS, drop = FALSE], f, sep = ",", row.names = FALSE, col.names = new,
+                       append = !new, qmethod = "double", fileEncoding = "UTF-8", na = "")
+    TRUE
+  }, error = function(e) FALSE)
+  invisible(ok)
+}
+
+#' Called by llm_chat() for every request it made (and every app-cache hit).
+usage_capture <- function(pricing, provider, model, usage, app_cached = FALSE, ok = TRUE) {
+  row <- tryCatch(usage_row(pricing, provider, model, usage, app_cached, ok, .USAGE$ctx, .USAGE$note),
+                  error = function(e) NULL)
+  if (is.null(row)) return(invisible(FALSE))
+  if (is.null(.USAGE$ctx) && is.function(.USAGE$route) && isTRUE(tryCatch(.USAGE$route(row), error = function(e) FALSE)))
+    return(invisible(TRUE))                                   # the app labels and writes it
+  usage_write(row)
+}
+
+#' In a job process: label the calls that follow ("invention ideas", agent, round).
+usage_note <- function(call_type = NULL, agent = NULL, round = NULL)
+  .USAGE$note <- list(call_type = call_type, agent = agent, round = round)
+
+#' Run `expr` under a job's context (bg_jobs.R, workbench.R); restores the previous one.
+with_usage_context <- function(ctx, expr) {
+  old_ctx <- .USAGE$ctx; old_note <- .USAGE$note; old_proc <- .USAGE$process
+  .USAGE$ctx <- ctx; .USAGE$note <- NULL
+  if (!is.null(ctx$process)) .USAGE$process <- ctx$process
+  on.exit({ .USAGE$ctx <- old_ctx; .USAGE$note <- old_note; .USAGE$process <- old_proc }, add = TRUE)
+  force(expr)
+}
+
+#' Read the ledger (all files, or those changed since `since`), as one data frame.
+usage_read <- function(dir = usage_dir(), since = NULL) {
+  fs <- list.files(dir, pattern = "^ledger_.*[.]csv$", full.names = TRUE)
+  if (!is.null(since)) fs <- fs[file.mtime(fs) >= since - 5]
+  empty <- as.data.frame(stats::setNames(replicate(length(LEDGER_COLS), character(0), simplify = FALSE), LEDGER_COLS),
+                         stringsAsFactors = FALSE)
+  if (!length(fs)) return(.usage_types(empty))
+  parts <- lapply(fs, function(f) tryCatch(utils::read.csv(f, stringsAsFactors = FALSE, colClasses = "character",
+                                                            na.strings = "", fileEncoding = "UTF-8"),
+                                           error = function(e) NULL))
+  parts <- Filter(function(p) is.data.frame(p) && nrow(p), parts)
+  if (!length(parts)) return(.usage_types(empty))
+  parts <- lapply(parts, function(p) { for (k in setdiff(LEDGER_COLS, names(p))) p[[k]] <- NA_character_; p[, LEDGER_COLS] })
+  .usage_types(do.call(rbind, parts))
+}
+.usage_types <- function(d) {
+  for (k in c("round", "prompt_tokens", "cached_prompt_tokens", "completion_tokens", "reasoning_tokens",
+              "rate_input", "rate_cached_input", "rate_output", "rate_request", "cost_usd"))
+    d[[k]] <- suppressWarnings(as.numeric(d[[k]]))
+  for (k in c("usage_reported", "priced")) d[[k]] <- as.logical(d[[k]])
+  for (k in setdiff(LEDGER_COLS, c("round", "prompt_tokens", "cached_prompt_tokens", "completion_tokens", "reasoning_tokens",
+                                   "rate_input", "rate_cached_input", "rate_output", "rate_request", "cost_usd",
+                                   "usage_reported", "priced")))
+    d[[k]] <- ifelse(is.na(d[[k]]), "", as.character(d[[k]]))
+  d
+}
+
+#' One line per context (debate, invention run, ...): calls, tokens, cost, and
+#' how many calls had no reported usage or no price of their own.
+usage_summary <- function(d) {
+  if (!nrow(d)) return(data.frame(context_type = character(0), context_id = character(0), context_label = character(0),
+                                  first = character(0), calls = integer(0), prompt_tokens = numeric(0),
+                                  completion_tokens = numeric(0), cost_usd = numeric(0), unreported = integer(0),
+                                  failed = integer(0), unpriced = integer(0), stringsAsFactors = FALSE))
+  key <- paste(d$context_type, d$context_id, sep = "\r")
+  out <- lapply(split(seq_len(nrow(d)), key), function(ix) {
+    x <- d[ix, ]
+    lab <- x$context_label[nzchar(x$context_label)]
+    data.frame(context_type = x$context_type[1], context_id = x$context_id[1], context_label = if (length(lab)) lab[length(lab)] else "",
+               first = min(x$time), calls = nrow(x), prompt_tokens = sum(x$prompt_tokens, na.rm = TRUE),
+               completion_tokens = sum(x$completion_tokens, na.rm = TRUE), cost_usd = sum(x$cost_usd, na.rm = TRUE),
+               unreported = sum(x$status == "no_usage_reported"), failed = sum(x$status %in% c("failed", "failed_billed")),
+               unpriced = sum(!x$priced & x$status != "app_cache", na.rm = TRUE), stringsAsFactors = FALSE)
+  })
+  s <- do.call(rbind, out)
+  s[order(s$first, decreasing = TRUE), , drop = FALSE]
+}
+
+#' A ledger row as the debate meter's record (rv$usage_log): the fields the
+#' older code reads (call_type ... cost) plus the strict breakdown.
+usage_row_to_record <- function(row) {
+  list(call_type = row$call_type, agent = if (nzchar(row$agent)) row$agent else NA, round = row$round,
+       provider = row$provider, model = row$model, prompt_tokens = row$prompt_tokens,
+       completion_tokens = row$completion_tokens, cached = identical(row$status, "app_cache"), cost = row$cost_usd,
+       cached_prompt_tokens = row$cached_prompt_tokens, reasoning_tokens = row$reasoning_tokens,
+       status = row$status, usage_reported = isTRUE(row$usage_reported), priced = isTRUE(row$priced),
+       rate_input = row$rate_input, rate_cached_input = row$rate_cached_input, rate_output = row$rate_output,
+       debate_id = row$context_id, phase = row$phase, time = row$time)
+}

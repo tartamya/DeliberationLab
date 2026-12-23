@@ -373,7 +373,7 @@ test_that("the Invention tab: brief, run in the background job, table, shortlist
     expect_gt(length(rv$inv$ideas), 0)
     expect_equal(rv$inv$brief$fields[["function"]], "Keep vaccines at 2-8 C for 30 days")    # the edit reached the run
     expect_true(all(vapply(inv_active(rv$inv), function(i) i$prior_art$verdict == "NOT_SEARCHED", logical(1))))
-    expect_true(any(grepl("invention", vapply(rv$usage_log, `[[`, "", "call_type"))))
+    expect_true(any(grepl("^invention", usage_read()$call_type)))               # the ledger; a debate's meter excludes it
     d <- inv_df(); expect_gt(nrow(d), 0)
     first <- d$id[1]; was <- isTRUE(rv$inv$ideas[[first]]$shortlisted)
     session$setInputs(inv_table_rows_selected = 1, inv_toggle = 1)
@@ -718,7 +718,7 @@ test_that("the Invention tab: combine selected ideas, unranked; a new run asks b
     new <- tail(names(rv$inv$ideas), 1); i <- rv$inv$ideas[[new]]
     expect_true(i$manual); expect_equal(i$parents, pick); expect_equal(i$direction, "join them")
     expect_equal(i$prior_art$verdict, "NOT_SEARCHED")
-    expect_true(any(vapply(rv$usage_log, `[[`, "", "call_type") == "invention manual combination"))
+    expect_true("invention manual combination" %in% usage_read()$call_type)
     d <- inv_df(); expect_equal(tail(d$id, 1), new)
     session$setInputs(inv_table_rows_selected = c(1, nrow(d)))                    # detail: the last clicked
     expect_match(paste(as.character(output$inv_detail$html)), "unranked")

@@ -295,9 +295,21 @@ inv_active <- function(inv) Filter(function(i) is.null(i$merged_into), inv$ideas
 
 # One model call. `who` = list(provider, key, model, fallbacks). Usage is
 # recorded on the record by the caller with .inv_use.
-.inv_llm <- function(cfg, who, msgs, temperature = 0.2, max_tokens = INV_MAX_TOKENS)
+.inv_llm <- function(cfg, who, msgs, temperature = 0.2, max_tokens = INV_MAX_TOKENS) {
+  # Label the strict ledger's rows (R/usage_ledger.R) by the task that heads the
+  # prompt, and the seat making the call; a background job writes them at once.
+  if (exists("usage_note", mode = "function")) {
+    task <- sub("^([A-Z -]+)\\..*$", "\\1", substr(msgs[[1]]$content %||% "", 1, 40))
+    usage_note(INV_LEDGER_TYPES[[task]] %||% "invention", who$label %||% NULL)
+  }
   llm_json(cfg, who$provider, msgs, who$key, max_tokens = max_tokens, temperature = temperature,
            use_cache = FALSE, fallbacks = who$fallbacks %||% list(), model = who$model)
+}
+INV_LEDGER_TYPES <- list(`INVENTION BRIEF` = "invention brief", `GENERATE IDEAS` = "invention ideas",
+  `CROSS-POLLINATE` = "invention cross-pollination", `DUPLICATE IDEAS` = "invention merge",
+  `SEARCH QUERIES` = "invention queries", `PRIOR ART COMPARISON` = "invention prior art", VOTE = "invention votes",
+  `COMBINE IDEAS` = "invention manual combination", `SAME IDEA CHECK` = "invention same-idea check",
+  `INVENTION PROFILE` = "invention profile")
 .inv_use <- function(inv, r, type, who) {
   inv$usage[[length(inv$usage) + 1]] <- list(call_type = type, round = NA, provider = r$provider %||% who$provider,
                                              model = r$model, usage = r$usage, cached = isTRUE(r$cached))

@@ -20,7 +20,7 @@
 BG_MODULES <- c("config_loader.R", "llm_api.R", "prompt_templates.R", "planner.R", "agent_factory.R",
                 "moderator.R", "knowledge_graph.R", "debate_engine.R", "synthesis_engine.R",
                 "integrity.R", "memory.R", "reports.R", "topic_finder.R", "issue_map.R", "workbench.R",
-                "claim_registry.R", "evidence_grader.R", "claim_adjudicator.R", "methodology_auditor.R", "invention_engine.R", "bg_jobs.R")
+                "claim_registry.R", "evidence_grader.R", "claim_adjudicator.R", "methodology_auditor.R", "invention_engine.R", "bg_jobs.R", "usage_ledger.R")
 
 #' A placeholder for a secret, resolved inside the job from its environment.
 bg_secret <- function(name) structure(list(name = name), class = "bg_secret")
@@ -45,7 +45,7 @@ bg_keys <- function(api_key, fallbacks = list()) {
 }
 
 # The function a job process runs (also used in-process in sync mode).
-.bg_child <- function(app_dir, job_dir, task, modules) {
+.bg_child <- function(app_dir, job_dir, task, modules, usage_ctx = NULL) {
   `%||%` <- function(a, b) if (is.null(a) || length(a) == 0) b else a
   assign("%||%", `%||%`, envir = globalenv())
   suppressMessages({ library(httr2); library(jsonlite); library(digest) })
@@ -54,19 +54,27 @@ bg_keys <- function(api_key, fallbacks = list()) {
   for (f in modules) sys.source(file.path(app_dir, "R", f), envir = globalenv(), chdir = TRUE)
   args <- .bg_resolve(readRDS(file.path(job_dir, "args.rds")))
   args$progress <- function(msg) try(writeLines(enc2utf8(as.character(msg)), file.path(job_dir, "progress.txt")), silent = TRUE)
-  res <- tryCatch(do.call(get(task, envir = globalenv()), args), error = function(e) list(.bg_error = conditionMessage(e)))
+  # Every AI call the job makes goes to the strict ledger under the job's context.
+  run <- function() do.call(get(task, envir = globalenv()), args)
+  res <- tryCatch(if (!is.null(usage_ctx) && exists("with_usage_context", mode = "function"))
+                    with_usage_context(usage_ctx, run()) else run(),
+                  error = function(e) list(.bg_error = conditionMessage(e)))
   saveRDS(res, file.path(job_dir, "result.rds"))
   invisible(TRUE)
 }
 
 #' Start a job: `task` names a function that accepts `progress = function(msg)`.
 #' @return a job handle for bg_status() / bg_cancel()
-bg_start <- function(task, args, secrets = character(0), app_dir = .app_dir(), label = task) {
+#' @param usage_ctx list(context_type, context_id, context_label, phase, call_type) for
+#'   the strict ledger (R/usage_ledger.R); the job's id and process are added here.
+bg_start <- function(task, args, secrets = character(0), app_dir = .app_dir(), label = task, usage_ctx = NULL) {
   id <- paste0(format(Sys.time(), "%H%M%S"), "_", as.integer(stats::runif(1, 1e5, 9e5)))
   job_dir <- file.path(tempdir(), "delib_jobs", id)
   dir.create(job_dir, recursive = TRUE, showWarnings = FALSE)
   saveRDS(args, file.path(job_dir, "args.rds"))           # markers only; no key values
   job <- list(id = id, dir = job_dir, task = task, label = label, started = Sys.time(), proc = NULL)
+  if (!is.null(usage_ctx)) usage_ctx <- utils::modifyList(list(call_type = label), c(usage_ctx, list(job_id = id)))
+  job$usage_ctx <- usage_ctx
   env <- secrets
   if (length(env)) names(env) <- vapply(names(env), .bg_env_name, "")
   env <- env[nzchar(env)]
@@ -77,11 +85,15 @@ bg_start <- function(task, args, secrets = character(0), app_dir = .app_dir(), l
     on.exit(for (n in names(env)) if (is.na(old[[n]])) Sys.unsetenv(n) else do.call(Sys.setenv, stats::setNames(list(old[[n]]), n)), add = TRUE)
     args2 <- .bg_resolve(args)
     args2$progress <- function(msg) invisible(NULL)
-    job$sync_result <- tryCatch(do.call(get(task, mode = "function"), args2), error = function(e) list(.bg_error = conditionMessage(e)))
+    run <- function() do.call(get(task, mode = "function"), args2)
+    job$sync_result <- tryCatch(if (!is.null(usage_ctx) && exists("with_usage_context", mode = "function"))
+                                  with_usage_context(usage_ctx, run()) else run(),
+                                error = function(e) list(.bg_error = conditionMessage(e)))
     return(job)
   }
   job$proc <- callr::r_bg(.bg_child, args = list(app_dir = normalizePath(app_dir, winslash = "/"), job_dir = job_dir,
-                                                  task = task, modules = BG_MODULES),
+                                                  task = task, modules = BG_MODULES,
+                                                  usage_ctx = if (is.null(usage_ctx)) NULL else c(usage_ctx, list(process = "job"))),
                           env = c(callr::rcmd_safe_env(), env),
                           stdout = file.path(job_dir, "process.log"), stderr = "2>&1", supervise = TRUE)
   job

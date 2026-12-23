@@ -285,7 +285,7 @@ test_that("upload -> extract -> save selected -> use as debate topic", {
     expect_null(ex[[2]]$model)
     session$setInputs(tf_fallback = FALSE, tf_model = "deepseek-chat", tf_extract = 3)
     expect_equal(tf$issues$proposition[1], "Should India do thing 1?")
-    expect_true(any(vapply(rv$usage_log, function(u) identical(u$call_type, "topic extraction"), logical(1))))
+    expect_true("topic extraction" %in% usage_read()$call_type)                # its own record in the ledger, not the debate's meter
 
     session$setInputs(tf_issues_rows_selected = c(1, 3))
     session$setInputs(tf_save = 1)

@@ -689,15 +689,25 @@ usage_to_df <- function(usage_log, pricing = NULL) {
   if (length(usage_log) == 0) {
     return(data.frame(call_type = character(), provider = character(), model = character(),
                       prompt_tokens = numeric(), completion_tokens = numeric(),
-                      cached = logical(), cost = numeric(), stringsAsFactors = FALSE))
+                      cached = logical(), cost = numeric(), cached_prompt_tokens = numeric(),
+                      reasoning_tokens = numeric(), status = character(), phase = character(),
+                      usage_reported = logical(), priced = logical(), stringsAsFactors = FALSE))
   }
+  num <- function(x) { v <- suppressWarnings(as.numeric(x %||% NA)); if (length(v) != 1) NA_real_ else v }
   do.call(rbind, lapply(usage_log, function(r) {
-    pt <- suppressWarnings(as.numeric(r$prompt_tokens %||% NA))
-    ct <- suppressWarnings(as.numeric(r$completion_tokens %||% NA))
-    cost <- if (isTRUE(r$cached)) 0 else (r$cost %||% (if (!is.null(pricing)) llm_cost(pricing, r$model, pt, ct) else NA_real_))
+    pt <- num(r$prompt_tokens); ct <- num(r$completion_tokens)
+    # A record from the strict ledger carries its own cost (NA when the provider
+    # reported no usage -- unknown, not zero); an older record is priced here.
+    cost <- if (isTRUE(r$cached)) 0 else if ("cost" %in% names(r)) num(r$cost)
+            else if (!is.null(pricing)) llm_cost(pricing, r$model, pt, ct) else NA_real_
+    priced <- if (!is.null(r$priced)) isTRUE(r$priced) else !is.null(pricing$models[[r$model %||% ""]])
     data.frame(call_type = r$call_type %||% "other", provider = r$provider %||% NA_character_,
                model = r$model %||% NA_character_, prompt_tokens = pt, completion_tokens = ct,
-               cached = isTRUE(r$cached), cost = cost, stringsAsFactors = FALSE)
+               cached = isTRUE(r$cached), cost = cost, cached_prompt_tokens = num(r$cached_prompt_tokens),
+               reasoning_tokens = num(r$reasoning_tokens),
+               status = r$status %||% (if (isTRUE(r$cached)) "app_cache" else if (is.na(pt) && is.na(ct)) "no_usage_reported" else "billed"),
+               phase = r$phase %||% "", usage_reported = if (!is.null(r$usage_reported)) isTRUE(r$usage_reported) else !(is.na(pt) && is.na(ct)),
+               priced = priced, stringsAsFactors = FALSE)
   }))
 }
 
@@ -705,16 +715,21 @@ usage_to_df <- function(usage_log, pricing = NULL) {
 cost_breakdown <- function(df) {
   if (nrow(df) == 0) {
     return(data.frame(call_type = character(), calls = integer(), cached = integer(),
-                      prompt_tokens = numeric(), completion_tokens = numeric(),
-                      cost_usd = numeric(), stringsAsFactors = FALSE))
+                      prompt_tokens = numeric(), cached_prompt_tokens = numeric(), completion_tokens = numeric(),
+                      reasoning_tokens = numeric(), not_reported = integer(), cost_usd = numeric(),
+                      stringsAsFactors = FALSE))
   }
-  types <- unique(df$call_type)
-  do.call(rbind, lapply(types, function(t) {
-    s <- df[df$call_type == t, ]
+  # Preparation (planner, role design before the run) is its own line.
+  lab <- ifelse(df$phase %in% "preparation", paste0(df$call_type, " (preparation)"), df$call_type)
+  do.call(rbind, lapply(unique(lab), function(t) {
+    s <- df[lab == t, ]
     data.frame(call_type = t, calls = nrow(s), cached = sum(s$cached),
                prompt_tokens = sum(s$prompt_tokens, na.rm = TRUE),
+               cached_prompt_tokens = sum(s$cached_prompt_tokens, na.rm = TRUE),
                completion_tokens = sum(s$completion_tokens, na.rm = TRUE),
-               cost_usd = round(sum(s$cost, na.rm = TRUE), 4), stringsAsFactors = FALSE)
+               reasoning_tokens = sum(s$reasoning_tokens, na.rm = TRUE),
+               not_reported = sum(s$status %in% "no_usage_reported"),
+               cost_usd = round(sum(s$cost, na.rm = TRUE), 6), stringsAsFactors = FALSE)
   }))
 }
 

@@ -60,6 +60,7 @@ new_agent <- function(cfg, name, role = "", category = "", expertise = "",
     reasoning = "First Principles", evidence = "Mechanistic Research",
     communication = "Structured", bias = "Advocates for the proposition",
     constraints = "Do not pretend uncertainties are resolved. State plainly which links in your causal chain are established and which are assumed or contested; overstating a weak link forfeits your case.",
+    preferred_providers = c("glm", "deepseek", "claude", "openai"),        # the user's choice, 2026-12-23
     creativity = 0.6, skepticism = 0.3, risk_tolerance = 0.6),
   "Skeptic / Falsifier" = list(
     name = "Skeptic / Falsifier", category = "Epistemic",
@@ -67,6 +68,7 @@ new_agent <- function(cfg, name, role = "", category = "", expertise = "",
     reasoning = "Skeptic", evidence = "Meta-analysis",
     communication = "Blunt", bias = "Doubt-first",
     constraints = "Do not merely offer an alternative opinion. Every objection must name a specific way the proposition could be FALSE and state what observation or result would demonstrate that.",
+    preferred_providers = c("deepseek", "openai", "sarvam", "mistral"),    # the user's choice, 2026-12-23
     creativity = 0.4, skepticism = 0.9, risk_tolerance = 0.3),
   "Steelman" = list(
     name = "Steelman", category = "Epistemic",
@@ -74,6 +76,7 @@ new_agent <- function(cfg, name, role = "", category = "", expertise = "",
     reasoning = "First Principles", evidence = "Expert Consensus",
     communication = "Structured", bias = "Charitable interpretation",
     constraints = "Do not simply defend the original position, and do not join the critics. Your object is the critique itself: test whether each objection engages the argument's strongest form; where it attacks a weaker version, restate the strongest version and require the objection to meet it.",
+    preferred_providers = c("glm", "claude", "openai", "deepseek"),        # the user's choice, 2026-12-23
     creativity = 0.5, skepticism = 0.6, risk_tolerance = 0.4),
   "Empirical Evidence Auditor" = list(
     name = "Empirical Evidence Auditor", category = "Epistemic",
@@ -82,7 +85,30 @@ new_agent <- function(cfg, name, role = "", category = "", expertise = "",
     communication = "Structured", bias = "Demands direct evidence",
     constraints = "Do not infer evidence from plausibility. If no study directly tests a link, say so explicitly and record it as an evidence gap rather than substituting a related or analogous finding. Form your audit from the claims and citations alone: do not adopt, weigh, or be swayed by any participant's stated conclusion or confidence.",
     history_view = "claims_digest", digest_rounds = 2,
+    # The user's choice (2026-12-23): Grok by default, then Claude, then Perplexity
+    # -- providers that can search, or are least prone to inventing references.
+    # Used when the role is seated and when its provider fails mid-debate. The
+    # other three five-role seats carry their own orders too (above).
+    preferred_providers = c("grok", "claude", "perplexity"),
     creativity = 0.3, skepticism = 0.7, risk_tolerance = 0.3))
+
+#' A role's own provider order (e.g. the Source Auditor's), or character(0). A
+#' library role of the same name that sets none falls back to the built-in's.
+role_provider_order <- function(cfg, role_name) {
+  nm <- as.character(role_name %||% "")
+  r <- cfg_find(cfg$roles, nm)
+  as.character(unlist(r$preferred_providers %||% .BUILTIN_ROLES[[nm]]$preferred_providers %||% list()))
+}
+#' The provider to seat a role on: the first of its own order that is among
+#' `providers` and not already `taken` by another seat; if all of those are
+#' taken, the first available one even so (the user's list wins over spreading
+#' seats across providers); NULL when the role has no order or none is available.
+preferred_seat_provider <- function(cfg, role_name, providers, taken = character(0)) {
+  hit <- intersect(role_provider_order(cfg, role_name), providers)
+  if (!length(hit)) return(NULL)
+  free <- setdiff(hit, taken)
+  if (length(free)) free[1] else hit[1]
+}
 
 # Is this role name supplied by the app rather than the user's library?
 is_builtin_role <- function(name) !is.null(.BUILTIN_ROLES[[as.character(name %||% "")]])
@@ -184,9 +210,23 @@ agents_from_plan <- function(cfg, plan, providers) {
   # Built iteratively so each agent's name is uniquified against those already
   # seated -- the planner may legitimately propose the same role twice.
   agents <- list()
+  # A role with its own provider order (the Source Auditor) takes the first of
+  # those that is active; the other seats share the remaining providers in turn,
+  # so they do not double up on it when there are enough to go round.
+  # Seats claim in speaking order, so two roles that rank the same provider first
+  # (Proposer and Steelman both start with GLM) do not both get it if the later
+  # one has another of its choices available.
+  own <- vector("list", length(experts)); taken <- character(0)
+  for (i in seq_along(experts)) {
+    own[i] <- list(preferred_seat_provider(cfg, experts[[i]]$role, providers, taken))
+    taken <- c(taken, own[[i]])
+  }
+  claimed <- unique(unlist(own))
+  rest <- setdiff(providers, claimed); if (!length(rest)) rest <- providers
+  k <- 0L
   for (i in seq_along(experts)) {
     e <- experts[[i]]
-    prov <- providers[((i - 1) %% length(providers)) + 1]
+    prov <- own[[i]] %||% { k <- k + 1L; rest[((k - 1L) %% length(rest)) + 1L] }
     a <- agent_from_role(cfg, e$role, provider = prov,
                          overrides = list(name = e$name %||% NULL,
                                           expertise = e$expertise %||% "",

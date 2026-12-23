@@ -144,7 +144,7 @@ test_that("in the tab: Deep Read runs only when ticked AND the document is too l
     n_sec <- sum(vapply(log$calls, function(x) grepl("SECTION [0-9]+ OF", x$sys), logical(1)))
     expect_equal(n_sec, length(split_sections(LONG)))
     expect_true(isTRUE(tf$result$excerpt$deep))
-    expect_true(any(vapply(rv$usage_log, function(u) identical(u$call_type, "topic deep read"), logical(1))))
+    expect_true("topic deep read" %in% usage_read()$call_type)                 # its own record in the ledger, not the debate's meter
     before <- length(log$calls)
     session$setInputs(tf_file = up(short, "short.txt"), tf_extract = 2)   # fits in one read: no Deep Read
     new <- log$calls[(before + 1):length(log$calls)]
