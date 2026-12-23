@@ -96,3 +96,17 @@ test_that("llm_cost prices from the table and falls back explicitly", {
   # Perplexity carries a flat per-request fee on top of tokens.
   expect_gt(llm_cost(p, "sonar", 0, 0), 0)
 })
+
+test_that("Shuffle settings never picks max tokens below the thinking-model floor (review pass 5)", {
+  e <- load_app_env()
+  got <- numeric(0)
+  real <- shiny::updateSliderInput
+  assign("updateSliderInput", function(session, inputId, ...) {
+    a <- list(...); if (identical(inputId, "max_tokens")) got <<- c(got, a$value)
+    invisible(NULL) }, envir = e)
+  shiny::testServer(e$server, {
+    for (i in 1:30) session$setInputs(shuffle_settings = i)
+  })
+  expect_length(got, 30)
+  expect_true(all(got >= e$THINKING_MIN_TOKENS)); expect_true(all(got %% 256 == 0)); expect_true(all(got <= 8192))
+})

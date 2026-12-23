@@ -25,7 +25,10 @@ WB_STATUSES <- c("settled", "contested", "unknown")
 WB_DONE     <- c(WB_STATUSES, "skipped")
 WB_MODULES  <- c("config_loader.R", "llm_api.R", "prompt_templates.R", "planner.R", "agent_factory.R",
                  "moderator.R", "knowledge_graph.R", "debate_engine.R", "synthesis_engine.R",
-                 "integrity.R", "memory.R", "reports.R", "topic_finder.R", "issue_map.R", "workbench.R", "usage_ledger.R")
+                 "integrity.R", "memory.R", "reports.R", "topic_finder.R", "issue_map.R", "workbench.R", "usage_ledger.R",
+                 # the consensus prompt and its report call the claim engine (cae_for_synthesis ->
+                 # cae_present ...): without these, every node's consensus failed in the Workbench process
+                 "claim_registry.R", "evidence_grader.R", "claim_adjudicator.R")
 
 # ---- nodes and context --------------------------------------------------------
 

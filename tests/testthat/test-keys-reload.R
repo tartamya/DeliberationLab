@@ -58,3 +58,15 @@ test_that("the sidebar ticks a provider whose key appears and unticks one whose 
     expect_equal(sum(grepl("Keys reloaded", rec$notes[-seq_len(n_before)])), 0)
   })
 })
+
+test_that("an empty keys file (an editor mid-save) keeps the keys; the full file then reloads (review pass 2)", {
+  e <- load_app_env()
+  withr::local_envvar(ZAI_API_KEY = "", DEEPSEEK_API_KEY = "")
+  f <- point_at_temp_keys(e, c("deepseek=ds-test", "glm=glm-test.abc"))
+  expect_true(e$refresh_api_keys(force = TRUE)); v <- e$KEYS_STATE$version
+  bump(f, character(0))                                                           # emptied, not yet rewritten
+  expect_false(e$refresh_api_keys(force = TRUE))
+  expect_equal(e$API_KEYS$glm, "glm-test.abc"); expect_equal(e$KEYS_STATE$version, v)
+  bump(f, c("deepseek=ds-test", "glm=glm-test.abc", "openai=sk-test"))           # the save completes
+  expect_true(e$refresh_api_keys(force = TRUE)); expect_equal(e$API_KEYS$openai, "sk-test")
+})

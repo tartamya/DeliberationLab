@@ -96,10 +96,15 @@ usage_write <- function(rows) {
 usage_capture <- function(pricing, provider, model, usage, app_cached = FALSE, ok = TRUE) {
   row <- tryCatch(usage_row(pricing, provider, model, usage, app_cached, ok, .USAGE$ctx, .USAGE$note),
                   error = function(e) NULL)
-  if (is.null(row)) return(invisible(FALSE))
+  if (is.null(row)) return(invisible(NULL))
+  # Each captured request gets a sequence number (returned, and on the row), so
+  # the app can match a log_usage() call to its own rows.
+  .USAGE$seq <- (.USAGE$seq %||% 0) + 1; s <- .USAGE$seq
+  attr(row, "ledger_seq") <- s
   if (is.null(.USAGE$ctx) && is.function(.USAGE$route) && isTRUE(tryCatch(.USAGE$route(row), error = function(e) FALSE)))
-    return(invisible(TRUE))                                   # the app labels and writes it
+    return(invisible(s))                                      # the app labels and writes it
   usage_write(row)
+  invisible(s)
 }
 
 #' In a job process: label the calls that follow ("invention ideas", agent, round).

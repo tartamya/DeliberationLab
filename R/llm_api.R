@@ -215,9 +215,19 @@ llm_count_tokens <- function(text) {
   lapply(u, function(v) if (is.null(v)) NA_real_ else suppressWarnings(as.numeric(v)[1]))
 }
 
+# Tag a reply with its ledger row's sequence number, on the reply and on its
+# usage, so the app's log_usage() claims exactly that row (and any retries
+# before it), never a later call's.
+.ledger_tag <- function(res, seq) {
+  if (!is.numeric(seq) || !length(seq)) return(res)
+  res$ledger_seq <- seq
+  if (!is.null(res$usage)) attr(res$usage, "ledger_seq") <- seq
+  res
+}
+
 .handler_openai_chat <- function(prov, messages, api_key, model, max_tokens, temperature, reasoning_effort) {
   if (isTRUE(prov$needs_key) && (is.null(api_key) || nchar(trimws(api_key)) == 0)) {
-    return(list(ok = FALSE, text = NULL, error = paste0("Missing API key for ", prov$label, ".")))
+    return(list(ok = FALSE, text = NULL, error = paste0("Missing API key for ", prov$label, "."), not_sent = TRUE))
   }
   # OpenAI's newer models require max_completion_tokens; most compatible
   # servers still use max_tokens. Choose by endpoint, fall back on error.
@@ -304,7 +314,8 @@ llm_count_tokens <- function(text) {
       }, character(1))
       txt <- paste(parts, collapse = "")
     } else if (!is.null(msg$refusal) && nchar(trimws(msg$refusal)) > 0) {
-      return(list(ok = FALSE, text = NULL, error = paste("Model refused:", msg$refusal)))
+      # a refusal is a completed, billed request: keep its usage for the ledger
+      return(list(ok = FALSE, text = NULL, error = paste("Model refused:", msg$refusal), usage = .usage_from(res$raw, "openai_chat")))
     }
   }
   # Thinking/reasoning models can spend the whole budget on hidden reasoning
@@ -363,7 +374,7 @@ llm_count_tokens <- function(text) {
 # user/assistant roles are allowed in `messages`, and max_tokens is required.
 .handler_anthropic <- function(prov, messages, api_key, model, max_tokens, temperature, reasoning_effort) {
   if (is.null(api_key) || nchar(trimws(api_key)) == 0) {
-    return(list(ok = FALSE, text = NULL, error = "Missing Anthropic (Claude) API key."))
+    return(list(ok = FALSE, text = NULL, error = "Missing Anthropic (Claude) API key.", not_sent = TRUE))
   }
   sys_txt <- paste(vapply(Filter(function(m) m$role == "system", messages),
                           function(m) m$content, character(1)), collapse = "\n\n")
@@ -408,7 +419,7 @@ llm_count_tokens <- function(text) {
 # assistant->model, user->user.
 .handler_gemini <- function(prov, messages, api_key, model, max_tokens, temperature, reasoning_effort) {
   if (is.null(api_key) || nchar(trimws(api_key)) == 0) {
-    return(list(ok = FALSE, text = NULL, error = "Missing Google Gemini API key."))
+    return(list(ok = FALSE, text = NULL, error = "Missing Google Gemini API key.", not_sent = TRUE))
   }
   sys_txt <- paste(vapply(Filter(function(m) m$role == "system", messages),
                           function(m) m$content, character(1)), collapse = "\n\n")
@@ -476,7 +487,8 @@ llm_chat <- function(cfg, provider_id, messages, api_key,
   if (use_cache && exists(key, envir = .LLM_CACHE, inherits = FALSE)) {
     cached <- get(key, envir = .LLM_CACHE, inherits = FALSE)
     cached$cached <- TRUE
-    if (exists("usage_capture", mode = "function")) usage_capture(cfg$pricing, provider_id, model, NULL, app_cached = TRUE)
+    if (exists("usage_capture", mode = "function"))
+      cached <- .ledger_tag(cached, usage_capture(cfg$pricing, provider_id, model, NULL, app_cached = TRUE))
     return(cached)
   }
   res <- handler(prov, messages, api_key, model, max_tokens, temperature, reasoning_effort)
@@ -484,7 +496,11 @@ llm_chat <- function(cfg, provider_id, messages, api_key,
   # The strict ledger (R/usage_ledger.R): one row for every request that reached
   # the provider -- including a JSON retry, a failover attempt and a failed reply
   # that still consumed (and was billed for) tokens.
-  if (exists("usage_capture", mode = "function")) usage_capture(cfg$pricing, provider_id, model, res$usage, ok = isTRUE(res$ok))
+  # A reply marked not_sent (missing key) made no request and has no row.
+  # Its usage is marked so log_usage() records nothing for it either.
+  if (isTRUE(res$not_sent)) res$usage <- structure(list(), not_sent = TRUE)
+  else if (exists("usage_capture", mode = "function"))
+    res <- .ledger_tag(res, usage_capture(cfg$pricing, provider_id, model, res$usage, ok = isTRUE(res$ok)))
   # Record the resolved provider/model so callers can attribute token usage and
   # cost without having to re-derive which model actually ran.
   res$provider <- provider_id

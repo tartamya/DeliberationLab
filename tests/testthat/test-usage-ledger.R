@@ -166,3 +166,67 @@ test_that("Settings shows the ledger: totals and one line per debate or run (tes
     expect_equal(sm$unreported[sm$context_type == "debate"], 1)
   })
 })
+
+# ---- review pass 1 (2026-12-23) -----------------------------------------------------------------------
+test_that("several calls made before the first is logged: each log claims only its own row (no duplicates)", {
+  withr::local_envvar(DELIB_USAGE_DIR = tempfile("ledger"))
+  e <- load_app_env()
+  rec <- fake_network(e, list(reply('{"a":1}', pt = 500, ct = 50), reply('{"b":2}', pt = 900, ct = 70)), env = globalenv())
+  shiny::testServer(e$server, {
+    m <- list(list(role = "user", content = "x"))
+    r1 <- e$llm_chat(cfg, "deepseek", m, "k", model = "deepseek-chat", use_cache = FALSE)
+    r2 <- e$llm_chat(cfg, "deepseek", m, "k", model = "deepseek-chat", use_cache = FALSE)
+    log_usage("claim extraction", r1$provider, r1$model, r1$usage, r1$cached, round = 1)
+    log_usage("claim challenges", r2$provider, r2$model, r2$usage, r2$cached, round = 1)
+    log_usage("claim challenges", r2$provider, r2$model, r2$usage, r2$cached, round = 1)   # logged twice: no new row
+    d <- usage_read()
+    expect_equal(rec$n, 2); expect_equal(nrow(d), 2)
+    expect_equal(d$call_type, c("claim extraction", "claim challenges"))
+    expect_equal(d$prompt_tokens, c(500, 900))
+  })
+})
+
+test_that("a call that never reached the provider (missing key) leaves no ledger row", {
+  withr::local_envvar(DELIB_USAGE_DIR = tempfile("ledger"))
+  e <- load_app_env()
+  rec <- fake_network(e, list(reply("x")), env = globalenv())
+  shiny::testServer(e$server, {
+    r <- e$llm_chat(cfg, "deepseek", list(list(role = "user", content = "x")), "", model = "deepseek-chat", use_cache = FALSE)
+    expect_false(r$ok); expect_match(r$error, "Missing API key")
+    log_usage("agent turn", r$provider, r$model, r$usage, r$cached)
+    session$elapse(6000)
+    expect_equal(rec$n, 0); expect_equal(nrow(usage_read()), 0)
+  })
+})
+
+test_that("a refusal is a billed request: its usage is kept", {
+  raw <- list(choices = list(list(message = list(content = NULL, refusal = "I can't help with that."), finish_reason = "stop")),
+              usage = list(prompt_tokens = 300, completion_tokens = 12))
+  e <- load_app_env()
+  assign("safe_api_post", function(...) list(ok = TRUE, raw = raw), envir = e)
+  res <- e$.handler_openai_chat(provider_by_id(CFG, "deepseek"), list(list(role = "user", content = "x")), "k",
+                                "deepseek-chat", 100, 0.2, NULL)
+  expect_false(res$ok); expect_match(res$error, "refused")
+  expect_equal(res$usage$prompt_tokens, 300); expect_equal(res$usage$completion_tokens, 12)
+})
+
+test_that("a job that fails or is cancelled still brings its billed calls into the debate's meter (review pass 3)", {
+  withr::local_envvar(DELIB_USAGE_DIR = tempfile("ledger"))
+  e <- load_app_env()
+  shiny::testServer(e$server, {
+    for (st in c("failed", "cancelled")) {
+      jid <- paste0("job-", st)
+      ctx <- list(context_type = "debate", context_id = rv$debate_id %||% "debate-x", context_label = "t", phase = "after run",
+                  job_id = jid, process = "job")
+      if (is.null(rv$debate_id)) rv$debate_id <- "debate-x"
+      with_usage_context(ctx, { usage_note("claim adjudication"); usage_capture(cfg$pricing, "deepseek", "deepseek-chat",
+                                                                                list(prompt_tokens = 800, completion_tokens = 60)) })
+      before <- length(rv$usage_log)
+      job <- list(id = jid, started = Sys.time() - 5, usage_ctx = ctx, label = "Claim adjudication (judge)", dir = tempfile("job"))
+      job_finish("cae", job, list(state = st, error = "boom", elapsed = 1))
+      expect_equal(length(rv$usage_log) - before, 1, info = st)
+      expect_equal(rv$usage_log[[length(rv$usage_log)]]$prompt_tokens, 800, info = st)
+    }
+    expect_equal(nrow(usage_read()), 2)                       # read back, not written twice
+  })
+})

@@ -100,6 +100,11 @@ refresh_api_keys <- function(force = FALSE) {
   if (!is.na(KEYS_STATE$mtime) && identical(mt, KEYS_STATE$mtime)) return(FALSE)
   fresh <- tryCatch(read_keys_file(keys_txt), error = function(e) NULL)
   if (is.null(fresh)) return(FALSE)
+  # An empty file while keys are loaded is an editor caught mid-save (Notepad
+  # empties the file, then writes it): keep the keys, and look again next time
+  # (the file time is not recorded). Without this, every keyed provider would be
+  # unticked and the opt-in ones (Claude, OpenAI...) would stay unticked.
+  if (!length(fresh) && length(API_KEYS)) return(FALSE)
   KEYS_STATE$mtime <- mt
   KEYS_STATE$previous <- API_KEYS
   KEYS_STATE$version <- KEYS_STATE$version + 1L
@@ -1150,6 +1155,11 @@ server <- function(input, output, session) {
     h <- job_handlers[[kind]]
     if (exists(kind, envir = job_handlers, inherits = FALSE)) rm(list = kind, envir = job_handlers)
     bg_cleanup(job)
+    # A job that failed or was cancelled was still billed for the calls it made:
+    # bring its ledger rows into the debate's meter and the Run log too (a
+    # finished job's handler does this itself, with its own fallback).
+    if (!identical(st$state, "done")) tryCatch(record_job_usage(kind, list()), error = function(e)
+      log_event("WARN", paste0("Could not read a stopped job's usage from the ledger: ", conditionMessage(e))))
     if (is.function(h)) tryCatch(h(st), error = function(e)
       log_event("ERROR", paste0("Applying a background result failed: ", conditionMessage(e))))
   }
@@ -1311,8 +1321,16 @@ server <- function(input, output, session) {
     ctx <- ctx %||% usage_ctx_for(call_type)
     note <- list(call_type = call_type, agent = if (is.na(agent)) NULL else as.character(agent),
                  round = if (is.na(round)) NULL else round)
+    if (isTRUE(attr(usage, "not_sent", exact = TRUE))) return(invisible())   # no request was made (missing key)
     buf <- session$userData$usage_pending
-    rows <- buf$rows; buf$rows <- list()
+    seq <- attr(usage, "ledger_seq", exact = TRUE)
+    if (is.numeric(seq)) {
+      # This call's own row, and any retries made before it -- never a later
+      # call's (several calls can be made before the first is logged).
+      take <- vapply(buf$rows, function(r) { s <- attr(r, "ledger_seq", exact = TRUE); !is.numeric(s) || s <= seq }, NA)
+      rows <- buf$rows[take]; buf$rows <- buf$rows[!take]
+      if (!length(rows)) return(invisible())                  # already claimed (logged twice)
+    } else { rows <- buf$rows; buf$rows <- list() }
     if (length(rows)) {
       rows <- lapply(rows, function(r) {
         for (k in c("context_type", "context_id", "context_label", "phase")) r[[k]] <- as.character(ctx[[k]] %||% "")
@@ -2816,7 +2834,9 @@ server <- function(input, output, session) {
     updateSelectInput(session, "moderator", selected = sample(cfg_names(cfg$moderators), 1))
     updateSelectInput(session, "objective", selected = sample(cfg_names(cfg$objectives), 1))
     updateSliderInput(session, "n_rounds", value = sample(2:6, 1))
-    updateSliderInput(session, "max_tokens", value = sample(seq(1500, 3500, by = 50), 1))
+    # On the slider's 256 grid and never below the thinking-model floor
+    # (THINKING_MIN_TOKENS): a shuffle must not cause empty turns from GLM, Sarvam...
+    updateSliderInput(session, "max_tokens", value = sample(seq(256 * ceiling(THINKING_MIN_TOKENS / 256), 6144, by = 256), 1))
     updateSliderInput(session, "temperature", value = round(runif(1, 0.3, 1.0) / 0.05) * 0.05)
     updateSliderInput(session, "reasoning_effort_idx", value = sample(seq_along(REASONING_EFFORT_LEVELS), 1))
     showNotification("Shuffled run settings.", type = "message")
