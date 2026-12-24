@@ -52,7 +52,18 @@ extract_json_block <- function(txt) {
   # fragment from inside it, so llm_json's retry gets its chance.
   first <- min(c(obs, ars))
   fo <- if (length(obs) > 0 && first == obs[1]) c("{", "}") else c("[", "]")
-  if (is.na(.json_span_at(chars, first, fo[1], fo[2]))) return(txt)
+  outer <- .json_span_at(chars, first, fo[1], fo[2])
+  if (is.na(outer)) return(txt)
+
+  # The reply's own container closes but does not parse: try mending its
+  # brackets (a stray "]" or a forgotten one -- Sarvam, 2026-12-23, ended a whole
+  # plan with '..."]}'). Without this the longest PARSEABLE fragment below wins
+  # -- the experts array -- and the caller gets a plan with none of its keys.
+  if (is.null(tryCatch(jsonlite::fromJSON(outer, simplifyVector = FALSE), error = function(e) NULL))) {
+    fixed <- .json_repair_brackets(outer)
+    if (!is.null(fixed) && !is.null(tryCatch(jsonlite::fromJSON(fixed, simplifyVector = FALSE), error = function(e) NULL)))
+      return(fixed)
+  }
 
   # Otherwise consider the first few openers of each kind -- a stray marker sits
   # in the preamble, so the real payload is always among them -- and keep the
@@ -68,6 +79,43 @@ extract_json_block <- function(txt) {
   if (!any(ok)) return(txt)   # let fromJSON fail honestly
   cands <- cands[ok]
   cands[[which.max(nchar(cands))]]
+}
+
+#' Mend mismatched brackets in a JSON text (outside strings): a closer that
+#' matches an opener deeper in the stack closes the ones above it (a forgotten
+#' "]" or "}"); a closer that matches nothing open is dropped (a stray one).
+#' Openers left open are NOT closed -- that is a truncated reply, which must
+#' fail so that llm_json's retry runs. NULL when nothing could be mended.
+.json_repair_brackets <- function(txt) {
+  chars <- strsplit(txt, "", fixed = TRUE)[[1]]
+  pair <- c("}" = "{", "]" = "[")
+  close_of <- c("{" = "}", "[" = "]")
+  out <- character(length(chars) * 2L); n <- 0L; stack <- character(0)
+  in_string <- FALSE; esc <- FALSE; changed <- FALSE
+  put <- function(ch) { n <<- n + 1L; out[n] <<- ch }
+  for (ch in chars) {
+    if (in_string) {
+      put(ch)
+      if (esc) esc <- FALSE else if (ch == "\\") esc <- TRUE else if (ch == '"') in_string <- FALSE
+      next
+    }
+    if (ch == '"') { in_string <- TRUE; put(ch); next }
+    if (ch %in% c("{", "[")) { stack <- c(stack, ch); put(ch); next }
+    if (ch %in% c("}", "]")) {
+      want <- pair[[ch]]
+      if (length(stack) && stack[length(stack)] == want) { stack <- stack[-length(stack)]; put(ch); next }
+      deeper <- which(stack == want)
+      if (length(deeper)) {                                     # close the forgotten ones first
+        k <- max(deeper)
+        for (o in rev(stack[(k + 1):length(stack)])) put(close_of[[o]])
+        stack <- stack[seq_len(k - 1)]; put(ch); changed <- TRUE; next
+      }
+      changed <- TRUE; next                                     # stray: dropped
+    }
+    put(ch)
+  }
+  if (!changed || length(stack) || in_string) return(NULL)
+  paste(out[seq_len(n)], collapse = "")
 }
 
 # Parse a model's text into a list via extract_json_block(); NULL on failure.
@@ -96,9 +144,18 @@ json_snippet <- function(txt, n = 180) {
 # out). The FIRST provider that returns a valid JSON object wins; if none do,
 # the last attempt is returned so the caller can fall back to its heuristic.
 # `provider` in the return records which provider actually produced the result.
+# `breaker` (llm_breaker()): shared by the many calls of one job, so a provider
+# that keeps failing is skipped instead of being tried -- and retried -- on every
+# call. (2026-12-23: an OpenAI judge failed all five claim batches, each after
+# four attempts, before every one of them fell over to Mistral.)
 llm_json <- function(cfg, provider_id, messages, api_key, max_tokens = 4000,
                      temperature = 0.2, use_cache = FALSE, fallbacks = list(),
-                     model = NULL) {
+                     model = NULL, required = NULL, breaker = NULL) {
+  # `required`: top-level fields at least one of which a usable reply has. A
+  # reply that parses but has none of them (a fragment, or a structure of its
+  # own) counts as unparseable -- the retry and the fallbacks get their turn --
+  # instead of reaching the caller as an object of pure defaults.
+  usable <- function(p) !is.null(p) && (is.null(required) || (!is.null(names(p)) && any(required %in% names(p))))
   # `model` applies to the PRIMARY provider only. With no model given -- and
   # for every fallback provider, since a model id chosen for one provider means
   # nothing to another -- the provider's first model that does NOT think is
@@ -113,6 +170,7 @@ llm_json <- function(cfg, provider_id, messages, api_key, max_tokens = 4000,
                   model = res$model, cached = isTRUE(res$cached), text = NULL, provider = pid))
     }
     parsed <- parse_json_response(res$text)
+    if (!usable(parsed)) parsed <- NULL
     usage <- res$usage; model <- res$model
     if (is.null(parsed)) {
       retry <- c(messages,
@@ -125,6 +183,7 @@ llm_json <- function(cfg, provider_id, messages, api_key, max_tokens = 4000,
                        temperature = min(temperature, 0.2), reasoning_effort = NULL, use_cache = FALSE)
       if (isTRUE(res2$ok)) {
         parsed <- parse_json_response(res2$text)
+        if (!usable(parsed)) parsed <- NULL
         g <- function(u, k) suppressWarnings(as.numeric((u %||% list())[[k]] %||% NA))
         usage <- list(  # attribute BOTH calls' tokens
           prompt_tokens = sum(c(g(res$usage, "prompt_tokens"), g(res2$usage, "prompt_tokens")), na.rm = TRUE),
@@ -141,11 +200,21 @@ llm_json <- function(cfg, provider_id, messages, api_key, max_tokens = 4000,
   # rate limit, a timeout and a model that cannot hold JSON into the same
   # uninformative line.
   chain <- c(list(list(provider = provider_id, key = api_key, model = model)), fallbacks)
+  # A provider the breaker has tripped is skipped -- unless every provider in
+  # the chain is tripped: then all are tried as usual (an outage may be over).
+  tripped <- function(p) is.environment(breaker) && (breaker$fails[[p]] %||% 0L) >= breaker$limit
+  skipping <- !all(vapply(chain, function(a) tripped(a$provider), NA))
   last <- NULL; fails <- character(0)
   for (att in chain) {
+    if (skipping && tripped(att$provider)) {
+      fails <- c(fails, paste0(att$provider, ": skipped (failed ", breaker$limit, " times earlier in this job)"))
+      next
+    }
     mdl <- att$model
     if (is.null(mdl) || length(mdl) != 1 || is.na(mdl) || !nzchar(mdl)) mdl <- meta_default_model(cfg, att$provider)
     r <- attempt(att$provider, att$key, mdl)
+    if (is.environment(breaker))   # consecutive failures: a success clears the count
+      breaker$fails[[att$provider]] <- if (is.null(r$parsed)) (breaker$fails[[att$provider]] %||% 0L) + 1L else 0L
     if (!is.null(r$parsed)) { r$failovers <- fails; return(r) }   # valid JSON -> success
     fails <- c(fails, paste0(att$provider, ": ",
                              if (!isTRUE(r$ok)) (r$error %||% "unknown error")
@@ -154,6 +223,13 @@ llm_json <- function(cfg, provider_id, messages, api_key, max_tokens = 4000,
   }
   last$failovers <- fails
   last                                   # none parsed -> caller uses heuristic
+}
+
+#' A failure counter for llm_json(): create one per job and pass it to every
+#' call, and a provider that failed `limit` calls in a row is skipped for the
+#' rest of the job (its fallbacks answer at once).
+llm_breaker <- function(limit = 2L) {
+  b <- new.env(); b$limit <- as.integer(limit); b$fails <- list(); b
 }
 
 # ---- Agent persona ----------------------------------------------------------

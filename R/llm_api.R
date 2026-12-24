@@ -31,6 +31,7 @@ safe_api_post <- function(url, headers, body, timeout_sec = 90, max_retries = 3)
   attempt <- 0
   repeat {
     attempt <- attempt + 1
+    .LLM_NET$attempts <- attempt          # HTTP attempts of the current request (call timings)
     result <- tryCatch({
       req <- httr2::request(url)
       for (h in names(headers)) req <- httr2::req_headers(req, !!h := headers[[h]])
@@ -195,11 +196,24 @@ llm_count_tokens <- function(text) {
 # reasoning part of the completion. NULL when the reply carries no usage at all.
 .usage_from <- function(raw, api) {
   u <- tryCatch(switch(api,
-    openai_chat = { x <- raw$usage; if (is.null(x)) NULL else list(
-      prompt_tokens = x$prompt_tokens, completion_tokens = x$completion_tokens,
-      # OpenAI-style prompt_tokens_details; DeepSeek reports its cache hits separately
-      cached_prompt_tokens = x$prompt_tokens_details$cached_tokens %||% x$prompt_cache_hit_tokens,
-      reasoning_tokens = x$completion_tokens_details$reasoning_tokens) },
+    openai_chat = { x <- raw$usage; if (is.null(x)) NULL else {
+      n <- function(v) { v <- suppressWarnings(as.numeric(v %||% NA))[1]; if (is.na(v)) 0 else v }
+      ct <- x$completion_tokens; rt <- x$completion_tokens_details$reasoning_tokens
+      # OpenAI and DeepSeek count reasoning INSIDE completion_tokens; xAI (Grok)
+      # reports it outside (total = prompt + completion + reasoning) and bills it
+      # at the output rate (checked against xAI's own charge, 2026-12-23). Either
+      # way completion_tokens here = every billed output token.
+      if (n(rt) > 0 && !is.null(x$total_tokens) && n(x$total_tokens) >= n(x$prompt_tokens) + n(ct) + n(rt) - 1)
+        ct <- n(ct) + n(rt)
+      out <- list(
+        prompt_tokens = x$prompt_tokens, completion_tokens = ct,
+        # OpenAI-style prompt_tokens_details; DeepSeek reports its cache hits separately
+        cached_prompt_tokens = x$prompt_tokens_details$cached_tokens %||% x$prompt_cache_hit_tokens,
+        reasoning_tokens = rt)
+      # the provider's own charge for the request, only when it reports one (xAI:
+      # cost_in_usd_ticks, 1 USD = 1e10 ticks, after cache discounts)
+      if (!is.null(x$cost_in_usd_ticks)) out$provider_cost_usd <- n(x$cost_in_usd_ticks) / 1e10
+      out } },
     anthropic = { x <- raw$usage; if (is.null(x)) NULL else {
       cr <- x$cache_read_input_tokens %||% 0; cw <- x$cache_creation_input_tokens %||% 0
       # input_tokens excludes the cache reads and writes, which are billed too
@@ -218,6 +232,10 @@ llm_count_tokens <- function(text) {
 # Tag a reply with its ledger row's sequence number, on the reply and on its
 # usage, so the app's log_usage() claims exactly that row (and any retries
 # before it), never a later call's.
+# HTTP attempts of the request in flight: safe_api_post() counts, llm_chat() reads.
+.LLM_NET <- new.env()
+.LLM_NET$attempts <- 0L
+
 .ledger_tag <- function(res, seq) {
   if (!is.numeric(seq) || !length(seq)) return(res)
   res$ledger_seq <- seq
@@ -333,7 +351,7 @@ llm_count_tokens <- function(text) {
     } else paste0(" (finish_reason=", finish_reason %||% "unknown", ")")
     # The reasoning it spent IS billed: keep the usage for the ledger.
     return(list(ok = FALSE, text = NULL, error = paste0(prov$label, " returned empty content", hint),
-                usage = .usage_from(res$raw, "openai_chat")))
+                usage = .usage_from(res$raw, "openai_chat"), cut_off = identical(finish_reason, "length")))
   }
   # Web-connected providers (Perplexity always; Grok when live_search fires)
   # return citations; append them to the turn as a "Sources:" list so they
@@ -343,7 +361,7 @@ llm_count_tokens <- function(text) {
   if (nzchar(cites)) txt <- paste0(txt, cites)
   usage <- .usage_from(res$raw, "openai_chat")
   list(ok = TRUE, text = txt, error = NULL, raw = res$raw, usage = usage,
-       dropped = if (length(dropped)) dropped else NULL)
+       dropped = if (length(dropped)) dropped else NULL, cut_off = identical(finish_reason, "length"))
 }
 
 # Format a web-search provider's citations into a plain "Sources:" block, or ""
@@ -405,11 +423,12 @@ llm_count_tokens <- function(text) {
   txt <- if (is.list(blocks)) {
     paste(vapply(blocks, function(b) if (!is.null(b$text)) b$text else "", character(1)), collapse = "")
   } else NULL
+  cut <- identical(tryCatch(res$raw$stop_reason, error = function(e) NULL), "max_tokens")
   if (is.null(txt) || nchar(trimws(txt)) == 0) {
-    return(list(ok = FALSE, text = NULL, error = "Claude returned empty content.", usage = .usage_from(res$raw, "anthropic")))
+    return(list(ok = FALSE, text = NULL, error = "Claude returned empty content.", usage = .usage_from(res$raw, "anthropic"), cut_off = cut))
   }
   usage <- .usage_from(res$raw, "anthropic")
-  list(ok = TRUE, text = txt, error = NULL, raw = res$raw, usage = usage)
+  list(ok = TRUE, text = txt, error = NULL, raw = res$raw, usage = usage, cut_off = cut)
 }
 
 # ---- Handler: Google Gemini -------------------------------------------------
@@ -440,11 +459,12 @@ llm_count_tokens <- function(text) {
     parts <- res$raw$candidates[[1]]$content$parts
     paste(vapply(parts, function(p) p$text %||% "", character(1)), collapse = "")
   }, error = function(e) NULL)
+  cut <- identical(tryCatch(res$raw$candidates[[1]]$finishReason, error = function(e) NULL), "MAX_TOKENS")
   if (is.null(txt) || nchar(trimws(txt)) == 0) {
-    return(list(ok = FALSE, text = NULL, error = "Gemini returned empty content.", usage = .usage_from(res$raw, "gemini")))
+    return(list(ok = FALSE, text = NULL, error = "Gemini returned empty content.", usage = .usage_from(res$raw, "gemini"), cut_off = cut))
   }
   usage <- .usage_from(res$raw, "gemini")
-  list(ok = TRUE, text = txt, error = NULL, raw = res$raw, usage = usage)
+  list(ok = TRUE, text = txt, error = NULL, raw = res$raw, usage = usage, cut_off = cut)
 }
 
 # api_type -> handler. Register a new API shape here.
@@ -488,19 +508,49 @@ llm_chat <- function(cfg, provider_id, messages, api_key,
     cached <- get(key, envir = .LLM_CACHE, inherits = FALSE)
     cached$cached <- TRUE
     if (exists("usage_capture", mode = "function"))
-      cached <- .ledger_tag(cached, usage_capture(cfg$pricing, provider_id, model, NULL, app_cached = TRUE))
+      cached <- .ledger_tag(cached, usage_capture(cfg$pricing, provider_id, model, NULL, app_cached = TRUE,
+                                                  timing = list(started = Sys.time(), latency = 0, attempts = 0L)))
     return(cached)
   }
-  res <- handler(prov, messages, api_key, model, max_tokens, temperature, reasoning_effort)
-  res$cached <- FALSE
-  # The strict ledger (R/usage_ledger.R): one row for every request that reached
-  # the provider -- including a JSON retry, a failover attempt and a failed reply
-  # that still consumed (and was billed for) tokens.
-  # A reply marked not_sent (missing key) made no request and has no row.
-  # Its usage is marked so log_usage() records nothing for it either.
-  if (isTRUE(res$not_sent)) res$usage <- structure(list(), not_sent = TRUE)
-  else if (exists("usage_capture", mode = "function"))
-    res <- .ledger_tag(res, usage_capture(cfg$pricing, provider_id, model, res$usage, ok = isTRUE(res$ok)))
+  # Call timings: the wall time of the request, retries and their back-off
+  # waits included (that is the time the user waits), and the HTTP attempts.
+  send <- function(budget) {
+    .LLM_NET$attempts <- 0L
+    t0 <- Sys.time()
+    r <- handler(prov, messages, api_key, model, budget, temperature, reasoning_effort)
+    timing <- list(started = t0, latency = as.numeric(difftime(Sys.time(), t0, units = "secs")), attempts = .LLM_NET$attempts)
+    r$latency_s <- timing$latency
+    r$cached <- FALSE
+    # The strict ledger (R/usage_ledger.R): one row for every request that reached
+    # the provider -- including a JSON retry, a failover attempt, a budget retry
+    # and a failed reply that still consumed (and was billed for) tokens.
+    # A reply marked not_sent (missing key) made no request and has no row.
+    # Its usage is marked so log_usage() records nothing for it either.
+    if (isTRUE(r$not_sent)) r$usage <- structure(list(), not_sent = TRUE)
+    else if (exists("usage_capture", mode = "function"))
+      r <- .ledger_tag(r, usage_capture(cfg$pricing, provider_id, model, r$usage, ok = isTRUE(r$ok), timing = timing))
+    r
+  }
+  res <- send(max_tokens)
+  # A reply cut off by its output budget -- empty after hidden reasoning, or
+  # stopped mid-sentence / mid-JSON -- is sent ONCE more to the SAME provider
+  # with a larger budget, instead of being handed to another provider (a debate
+  # seat's failover, or llm_json's fallbacks). Both requests are in the ledger;
+  # the reply's ledger_seq is the second's, so log_usage() claims both.
+  grown <- grown_output_tokens(cfg, provider_id, max_tokens, input_tok)
+  if (isTRUE(res$cut_off) && grown > max_tokens) {
+    first <- res
+    res <- send(grown)
+    res$budget_raised <- c(from = max_tokens, to = grown)
+    # The larger budget did not help (a network error, say): keep the first
+    # reply if it had text, so a retry can never make a turn worse.
+    if (!isTRUE(res$ok) && isTRUE(first$ok)) {
+      first$ledger_seq <- res$ledger_seq %||% first$ledger_seq
+      if (!is.null(first$usage) && !is.null(res$ledger_seq)) attr(first$usage, "ledger_seq") <- res$ledger_seq
+      first$budget_raised <- res$budget_raised
+      res <- first
+    }
+  }
   # Record the resolved provider/model so callers can attribute token usage and
   # cost without having to re-derive which model actually ran.
   res$provider <- provider_id
@@ -545,6 +595,18 @@ effective_output_tokens <- function(cfg, provider_id, requested, input_tokens = 
 # UI helper (no prompt in hand -> ignore the context window).
 provider_max_tokens <- function(cfg, provider_id, requested) {
   effective_output_tokens(cfg, provider_id, requested, input_tokens = 0)
+}
+
+# The budget for llm_chat()'s one retry after a reply was cut off by its output
+# budget: double it (at least +2,048), at most TOKEN_GROWTH_MAX, then clamped to
+# the provider's own limits. Returns `budget` itself when it cannot usefully
+# grow (the provider's ceiling is already reached) -- then no retry is made.
+TOKEN_GROWTH_MAX <- 16384L
+grown_output_tokens <- function(cfg, provider_id, budget, input_tokens = 0) {
+  budget <- as.integer(budget)
+  want <- min(max(2L * budget, budget + 2048L), max(TOKEN_GROWTH_MAX, budget))
+  g <- effective_output_tokens(cfg, provider_id, want, input_tokens)
+  if (g < budget + 512L) budget else g
 }
 
 # ---- Cost estimation --------------------------------------------------------

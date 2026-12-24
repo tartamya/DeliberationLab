@@ -624,6 +624,7 @@ cae_check_findings <- function(cae, cfg, provider_id, api_key, model = NULL, fal
   }
   if (!length(items)) return(cae)                               # every fetch failed or had no abstract
   items <- unlist(items)
+  breaker <- llm_breaker()   # a provider that keeps failing is skipped for the remaining batches
   for (batch in split(items, ceiling(seq_along(items) / 6))) {
     if (!length(batch)) next
     payload <- lapply(batch, function(id) {
@@ -633,7 +634,7 @@ cae_check_findings <- function(cae, cfg, provider_id, api_key, model = NULL, fal
            opposes = vapply(e$opposing_claim_ids, function(c) cae$claims[[c]]$current_text, ""))
     })
     res <- llm_json(cfg, provider_id, build_finding_check_messages(payload), api_key, max_tokens = META_MAX_TOKENS,
-                    temperature = 0.1, use_cache = FALSE, fallbacks = fallbacks, model = model)
+                    temperature = 0.1, use_cache = FALSE, fallbacks = fallbacks, model = model, breaker = breaker)
     cae$usage[[length(cae$usage) + 1]] <- list(call_type = "abstract check", round = NA, provider = res$provider %||% provider_id,
                                                model = res$model, usage = res$usage, cached = isTRUE(res$cached))
     if (!isTRUE(res$ok)) {                                        # the call failed: no verdicts, retried later

@@ -23,7 +23,7 @@ test_that("every rendered output is placed, and every placed output is rendered"
   ui <- paste(lines, collapse = "\n")
   rendered <- unique(gsub('.*output\\$([a-zA-Z0-9_]+).*', '\\1',
                           grep("output\\$[a-zA-Z0-9_]+\\s*<-", lines, value = TRUE)))
-  placers <- paste0("(uiOutput|textOutput|verbatimTextOutput|plotOutput|DTOutput|",
+  placers <- paste0("(uiOutput|textOutput|verbatimTextOutput|plotOutput|DTOutput|tableOutput|",
                     "plotlyOutput|visNetworkOutput|imageOutput|downloadButton)")
   placed <- unique(gsub('"', '', regmatches(ui,
     gregexpr(paste0('(?<=', placers, '\\()"[a-zA-Z0-9_]+"'), ui, perl = TRUE))[[1]]))

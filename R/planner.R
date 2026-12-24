@@ -205,8 +205,10 @@ run_planner <- function(topic, cfg, provider_id, api_key, n_agents_hint = NULL, 
   # 4000 tokens + a self-correcting retry (via llm_json): the plan JSON is large
   # and TRUNCATION is the most common cause of an unparseable reply. `fallbacks`
   # lets a failed/timed-out meta provider hand off to a working one.
+  # required: a reply without "experts" is not a plan (a fragment parsed from a
+  # broken reply once gave an empty plan with no warning).
   r <- llm_json(cfg, provider_id, msgs, api_key, max_tokens = META_MAX_TOKENS, temperature = 0.4,
-                use_cache = use_cache, fallbacks = fallbacks, model = model)
+                use_cache = use_cache, fallbacks = fallbacks, model = model, required = "experts")
   meta <- list(usage = r$usage, model = r$model, cached = r$cached, provider = r$provider,
                failovers = r$failovers)   # why any earlier provider was passed over
   if (!isTRUE(r$ok)) {

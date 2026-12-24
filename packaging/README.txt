@@ -1,58 +1,57 @@
-DELIBERATION LAB  -  portable edition
-=====================================
+DELIBERATION LAB  -  desktop edition
+====================================
 
 WHAT THIS IS
-  A self-contained copy of the Multi-LLM Deliberation Laboratory: several
-  AI models from different providers debate a question you pose, under a
-  chosen debate format, and a synthesis step writes up the consensus and
-  the dissent. Nothing to install - it brings its own copy of R.
+  The Multi-LLM Deliberation Laboratory: several AI models from different
+  providers debate a question you pose, under a chosen debate format, and a
+  synthesis step writes up the consensus and the dissent. It brings its own
+  copy of R; nothing else needs installing.
 
-HOW TO RUN
-  1. Double-click   "Start Deliberation Lab.bat"
-  2. Wait ~10-20 seconds. Your web browser opens automatically.
-  3. Use the app in the browser.
-  4. To STOP the app: close the black console window.
+STARTING AND STOPPING
+  Start:  Start menu (or desktop) > Deliberation Lab.
+          A small "Starting..." window shows for a few seconds, then the app
+          opens in your web browser.
+  Again:  starting it while it already runs just opens it in the browser.
+  Stop:   close the browser tab. The app stops by itself about 90 seconds
+          after the last tab closes -- but not while a background job (the
+          claim judge, the Workbench, an invention step) is still running.
 
-FIRST-TIME SETUP  -  API KEYS  (required for cloud providers)
-  The app talks to LLM providers: OpenAI, Claude, Grok, Sarvam, Gemini,
-  Celeris, DeepSeek, Mistral and Perplexity. You supply your own key(s).
-  Local models (GPT4All, Ollama) need no key.
+API KEYS  (needed for the cloud providers; local models need none)
+  Start menu > Deliberation Lab > Edit API keys.
+  Notepad opens your keys file. Remove the # in front of a provider's line,
+  paste your key after the = sign, and save:
 
-  EITHER  for one session only - nothing written to disk:
-    Open the "Settings" tab, paste your key(s), click "Use these keys".
+      deepseek=sk-...
+      mistral=...
 
-  OR      permanently:
-    Create the folder   app\.secrets\   and in it a plain-text file
-    keys.txt  with one line per provider, for example:
+  Names: openai, claude, grok, sarvam, gemini, celeris, deepseek, mistral,
+  glm, perplexity. The app notices the change while it runs.
 
-        openai=sk-...
-        claude=sk-ant-...
-        deepseek=sk-...
-
-    Names: openai, claude, grok, sarvam, gemini, celeris, deepseek,
-    mistral, perplexity. Lines starting with # are ignored.
-
-  If the same provider has a key in several places, the app uses the
-  first it finds in this order:
+  Or, for one session only (nothing saved): the app's Settings tab.
+  If a provider has a key in several places, the app uses the first of:
     1. an environment variable (e.g. OPENAI_API_KEY)
     2. a key typed on the Settings tab
-    3. app\.secrets\keys.txt
+    3. the keys file
   Keys are never written into saved debates or exported reports.
 
+WHERE YOUR FILES ARE
+  Everything lives in the install folder (by default
+  %LOCALAPPDATA%\Programs\Deliberation Lab\app\):
+    sessions\   saved debates          reports\   exported report bundles
+    topics\     Topic Finder topics    usage\     the token and cost ledger
+    prefs\      which tabs are shown   .secrets\keys.txt   your API keys
+  Installing an update keeps all of these, and your participant library
+  (config\roles.json). Uninstalling also leaves them in place; delete the
+  folder yourself if you want them gone.
+
 NOTES
-  - Styled PDF export uses Microsoft Edge / Chrome (already present on
-    Windows). If none is found, PDFs fall back to a plain-text layout.
-  - Saved debates are written to   app\sessions\
-    and exported report bundles to   app\reports\
-  - Every debate shows a cost estimate and a "Run Integrity" report on the
-    Consensus tab. Read the integrity report before trusting a result: it
-    says whether the run actually did what you configured.
-  - 64-bit Windows 10 / 11 required.
+  - Styled PDF export uses Chrome, or Microsoft Edge if Chrome is absent.
+  - 64-bit Windows 10 or 11.
 
 TROUBLESHOOTING
-  - "Could not find Rscript.exe" : the R-Portable folder is missing or was
-    not extracted next to the .bat.
-  - Browser did not open : manually visit the  http://127.0.0.1:PORT
-    address printed in the console window.
-  - A provider shows errors : check the key on the Settings tab, and use
-    the "Test keys" button.
+  - "stopped while starting": the message shows the end of the log. The
+    full log is  run\launch.log  in the install folder.
+  - The browser did not open: run\port.txt holds the port; visit
+    http://127.0.0.1:<that port>/
+  - A provider shows errors: check its key, and use the Settings tab's
+    "Test keys" button.

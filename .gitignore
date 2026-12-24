@@ -47,3 +47,8 @@ prefs/
 
 # The token/cost ledger (R/usage_ledger.R) -- the user's spending record, kept locally
 usage/
+
+# Installer builds (packaging/build_installer.R): bundled R + packages, large and rebuilt at will
+/dist/
+/dist.zip
+/packaging/run/

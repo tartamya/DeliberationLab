@@ -9,7 +9,13 @@
 
 # Every tab of the navbar, in order (their titles are also their ids).
 APP_TABS <- c("Home", "Topic Finder", "Invention", "Workbench", "Planner", "Participants", "Dimensions",
-              "Debate Setup", "Prompt Preview", "Live Debate", "Knowledge Graph", "Consensus", "Export", "Settings")
+              "Debate Setup", "Prompt Preview", "Live Debate", "Knowledge Graph", "Consensus", "Root Cause", "Export",
+              "Call timings", "Settings")
+# Tabs added after a prefs file could have been saved without them. A file
+# records the tabs that existed when it was saved (known_tabs); one written
+# before that field existed knew every tab except these. A tab the file did not
+# know is shown -- a new tab never starts hidden.
+TABS_ADDED_LATER <- c("Call timings", "Root Cause")
 # Never hidden: Home is where the app opens, Settings holds the tab switches --
 # hiding it would leave no way back.
 ALWAYS_TABS <- c("Home", "Settings")
@@ -20,7 +26,7 @@ TAB_PRESETS <- list(
   all = OPTIONAL_TABS,
   none = character(0),                         # only Home and Settings remain
   debate = c("Planner", "Participants", "Dimensions", "Debate Setup", "Prompt Preview", "Live Debate",
-             "Knowledge Graph", "Consensus", "Export"),
+             "Knowledge Graph", "Consensus", "Root Cause", "Export"),
   invention = "Invention")
 
 # The folder for preference files; DELIB_PREFS_DIR overrides it (the tests use a temp folder).
@@ -33,6 +39,10 @@ prefs_file <- function(...) file.path(prefs_dir(...), "ui_prefs.json")
 read_ui_prefs <- function(path = prefs_file()) {
   p <- if (file.exists(path)) tryCatch(jsonlite::fromJSON(path, simplifyVector = TRUE), error = function(e) NULL) else NULL
   tabs <- if (is.list(p) && "visible_tabs" %in% names(p)) as.character(unlist(p$visible_tabs)) else OPTIONAL_TABS
+  if (is.list(p) && "visible_tabs" %in% names(p)) {
+    known <- if ("known_tabs" %in% names(p)) as.character(unlist(p$known_tabs)) else setdiff(OPTIONAL_TABS, TABS_ADDED_LATER)
+    tabs <- c(tabs, setdiff(OPTIONAL_TABS, known))              # tabs new since the file was saved
+  }
   list(visible_tabs = OPTIONAL_TABS[OPTIONAL_TABS %in% tabs])     # unknown names dropped, tab order kept
 }
 
@@ -42,7 +52,8 @@ write_ui_prefs <- function(visible_tabs, path = prefs_file()) {
   tabs <- OPTIONAL_TABS[OPTIONAL_TABS %in% as.character(visible_tabs %||% character(0))]
   ok <- tryCatch(suppressWarnings({
     dir.create(dirname(path), recursive = TRUE, showWarnings = FALSE)
-    writeLines(as.character(jsonlite::toJSON(list(visible_tabs = I(tabs), saved_at = format(Sys.time(), "%Y-%m-%d %H:%M:%S")),
+    writeLines(as.character(jsonlite::toJSON(list(visible_tabs = I(tabs), known_tabs = I(OPTIONAL_TABS),
+                                                  saved_at = format(Sys.time(), "%Y-%m-%d %H:%M:%S")),
                                               auto_unbox = TRUE, pretty = TRUE)), path, useBytes = TRUE)
     TRUE
   }), error = function(e) FALSE)

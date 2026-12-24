@@ -90,6 +90,9 @@ run_turn <- function(cfg, agent, phase_instruction, topic, history, kg,
        # the run log can say so: a silently ignored temperature makes a run
        # look reproducible when it is not.
        dropped = res$dropped %||% NULL,
+       # c(from, to) when the reply hit its output budget and was sent once more
+       # to the same provider with a larger one (llm_chat).
+       budget_raised = res$budget_raised %||% NULL,
        cached = isTRUE(res$cached))
 }
 

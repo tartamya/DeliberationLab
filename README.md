@@ -258,6 +258,13 @@ onto this code: `docs/CAE_Architecture_Mapping.md`). It works on the
    addresses it, how strong the evidence is on each side, and what observation
    would falsify it. Where nobody challenged a claim, the judge looks for the
    strongest objection itself, or records that it found none.
+   **Perplexity is the default judge** when it has a key and is not on the
+   panel (then DeepSeek): it can check claims against the live web. It bills
+   a search fee per request ($0.005–0.006), which the cost estimate includes.
+   If the judge fails, each call falls over to the meta fallbacks (DeepSeek,
+   Mistral, Celeris, Claude, OpenAI, GLM; never a panel provider), and once
+   it has failed two calls in a row it is skipped for the rest of that job
+   (`llm_breaker`), so the remaining batches go straight to the fallback.
 3. **Decide** — fixed rules, not the AI, set the status: *Supported* only if
    every acceptance gate is met (scope stated, independent challenge examined,
    proponent answered, evidence traceable, falsification condition defined, no
@@ -379,6 +386,102 @@ merged); most claims end *Unresolved* in a finished debate, because the
 judge's own objections can never be answered after the fact (adjudicating
 during the debate avoids this).
 
+### Root Cause (its own tab)
+
+After a deliberation, the Root Cause tab lists the debate's **effects** and
+analyses the ones you tick for their causes. Load a saved debate first
+(Sessions) to use one from before.
+
+1. **Find effects** — one call (default: the Planner / Moderator / Synthesis
+   provider) reads the consensus, the adjudicated claims and the transcript,
+   and lists up to 15 effects, each tagged with its kind:
+   *observed problem*, *predicted risk*, *weakness of a proposal*, or
+   *unresolved disagreement*. It also records severity, who raised the effect,
+   the claims it rests on, causes the speakers suggested (kept as hypotheses)
+   and links between effects. The **Evidence** column comes from claim
+   adjudication. An observed problem the debate's evidence does not support is
+   marked *confirm first*: analysing the cause of something that isn't happening
+   is the classic RCA mistake. Running Find effects again replaces the effects
+   it found before, but keeps the ones you added or edited.
+2. **Edit, add, tick.** Click a row to edit it. For each effect you can type
+   the **facts you know**: where, when and to whom it happens, and where it does
+   not. The analysis treats these as reliable evidence. Tick up to 5 effects;
+   the tab shows the cost first.
+3. **Analyse** (a background job; three calls per effect):
+   * the **analyst** proposes up to 8 causes, looking under every heading
+     (people, method, technology, materials, measurement, environment;
+     for a disagreement: evidence, assumptions, definitions, values, scope,
+     incentives), each with its mechanism, why-chain, cited facts and a test;
+   * the **challenger** attacks each cause and adds up to 3 the analyst missed;
+   * the **judge** relates every cause to every fact and proposes statuses. It
+     also gives the tests that best tell the causes apart, actions (immediate
+     fix, fix of the root cause, prevention) and the missing data.
+
+   **Fixed rules then set the statuses:**
+   * a cause the judge finds contradicted by a reliable fact (yours, or a
+     *Supported* claim) is **unlikely** at best. Only the judge rules a cause
+     out: on the first real run, models called facts "contradicting" that
+     merely failed to confirm. The challenger's citations go to the judge as
+     arguments, not verdicts;
+   * a cause resting only on the panel's opinion or on unproven claims stays
+     **possible** at best;
+   * a cause no fact supports is labelled an **assumption**;
+   * **likely** needs a reliable supporting fact *and* the judge's word that
+     it explains all the facts.
+
+   The judge names its root cause by id. If the rules leave no cause likely,
+   the report says *no root cause is established yet* and names the leading
+   hypothesis with its status; confidence is then never "high". A
+   citation of a fact outside the evidence pack is dropped and counted.
+
+   Kinds change the question. For a **predicted risk** the analysis is a
+   pre-mortem: what would make it happen, early-warning tests, prevention. For
+   a **disagreement** it asks why informed people differ, not who is right.
+   Causes never name a person; they name the process, information, incentive or
+   design that let the outcome happen.
+
+4. **Evidence search**, only when you ask for it: tick *Then search for evidence*
+   before analysing (off by default), or press *Search evidence for this effect*
+   in the results. For the leading causes of each analysed effect
+   (up to 5; never one already ruled out), Perplexity searches the literature
+   for evidence **for and against** each one, up to 4 findings per cause, each
+   with a word-for-word quote. Every source is then checked:
+   * a study, review, trial or guideline must exist in Crossref / OpenAlex /
+     Semantic Scholar. One that cannot be found is **dropped** as a likely
+     invention;
+   * its abstract must say what was attributed to it: either the searcher's
+     quote appears in the abstract, or the abstract checker gives a verdict
+     with a quote that does. A finding the abstract contradicts is dropped.
+
+   Only a finding that passes both checks counts as **reliable**. Web pages,
+   unclear matches and sources that could not be checked go into the evidence
+   pack as weak facts. The judge then weighs the causes again with the larger
+   pack, under the same fixed rules. If the judge fails at that point, the
+   earlier judgement stands. The searcher has no fallback, because a model
+   without web search would invent sources. The lookups have 4 minutes per
+   effect (`RCA_LOOKUP_SECS`).
+
+   The search costs about $0.05–0.10 per effect and takes 2–4 minutes. Known
+   limit: guidelines and reports rarely state a specific finding in their
+   abstract, so findings from them stay weak even when the source is verified.
+   The search helps most where studies exist.
+
+The default roles are three different providers in the app's priority order,
+with the judge preferably one that was not on the panel and has a context window
+of at least 32k tokens: the judge reads the whole evidence pack, which can reach
+10–15k tokens after a search (Celeris, at 8k, had its reply cut off). Perplexity can be
+chosen but is never preselected: its web search answers from the live web, and
+here the causes should be weighed against this case's evidence. A role whose
+provider fails twice is handed to its fallbacks for the rest of the job. The
+effects and analyses are saved with the debate; a new run clears them. **RCA
+report (PDF)** contains every analysed effect: causes and statuses, the causes
+by heading (the fishbone), tests, actions, missing data and the evidence pack.
+
+Known limits: a deliberation is expert opinion, not incident data. The tab can
+narrow down the cause and say which test would decide it, but only facts you
+add (or a debate's supported claims) can move a cause to *likely*. The engine is
+`R/rca_engine.R`.
+
 ## Token usage and cost
 
 Every request the app sends to an AI provider is recorded, as the provider
@@ -424,6 +527,48 @@ input rate.
 The Topic Finder, the Invention tab and the Workbench have their own records,
 so a debate's cost includes only that debate.
 
+## Call timings
+
+Every request is timed where it is made (`llm_chat`), by whichever process
+makes it, and the ledger records three more columns:
+- `started`: when the request was sent;
+- `latency_s`: seconds to the complete reply, retries and their back-off waits
+  included, so it is the time you actually wait;
+- `attempts`: HTTP attempts, more than 1 after a rate limit or server error.
+
+Failed requests are timed too. Cache hits are not requests, so they are left out.
+
+- **Call timings tab:** one point per request, in the order made (x), against
+  its seconds (y).
+  - Each provider has a fixed colour **and** shape; a dark × marks a failure.
+  - Light bands mark the stages: Planning, Round 1…, Consensus, Adjudication,
+    and the Invention, Topic Finder and Workbench steps.
+  - Hover a point for its stage, agent, model, tokens, status and attempts.
+  - **Process** chooses a debate, Invention run, Topic Finder or Workbench run
+    from the last 7 days, shows everything today, or (the default) follows the
+    latest activity **since the app started**: a freshly opened app shows nothing
+    until it makes a call, and earlier runs stay in the list.
+  - **Seconds per 1,000 output tokens** separates a slow provider from a long
+    answer. **Log scale** helps when one timeout dwarfs the rest. **One panel per
+    provider** gives each provider its own strip.
+  - Under the chart: where the waiting went, by provider (median, 90th
+    percentile, slowest, total wait and its share, output tokens per second,
+    retries), and the slowest requests.
+  - **Download PDF (chart and tables)** saves what is on screen: the chosen
+    process, height, log scale and panels. Page 1 is the chart, drawn with base R
+    in the same colours, shapes, failure marks and stage bands; then the two
+    tables, with the slowest 20 requests. No browser or extra software is needed.
+- **Live Debate** and **Invention** (card 3) show the same chart for the
+  current debate or run.
+
+**How live the charts are:** a debate's chart updates between turns. Background
+jobs (adjudication, Invention, Topic Finder, method audit) and the Workbench
+update about every 1.5 s. Steps that hold the app (Run Planner, Consensus,
+Generate) appear when they finish.
+
+Ledger files written before 23 Dec 2026 have no timings, so their requests are
+not plotted. Since then, files are named `…_v2.csv` and, from the cost-source column (also 23 Dec), `…_v3.csv`.
+
 ## Layout
 
 ```
@@ -449,6 +594,7 @@ R/
   methodology_auditor.R Methodology Auditor: material (attached / open-access / abstract), audit, adversarial pass, checks
   invention_engine.R    Invention Engine phase 1: profiles, brief, seats, generation, merge, prior art, votes, shortlist
   bg_jobs.R             Background jobs: long AI work in a separate R process (keys via environment only)
+  rca_engine.R          Root Cause tab: find effects, analyst / challenger / judge, fixed status rules, report
   memory.R              Agent memory + session save/load (keys never persisted)
   ui_helpers.R          bslib theme + small UI building blocks
 config/
@@ -505,6 +651,18 @@ those tests where they don't.
   clamped in one place (`effective_output_tokens`) to the provider's cap and
   its context window. Planner, moderator and synthesis calls use their own
   6,000-token budget (`META_MAX_TOKENS`).
+- **A reply cut off by its budget is retried on the same provider.** When a
+  provider says it stopped at the output limit (`finish_reason` "length",
+  Claude's `max_tokens`, Gemini's `MAX_TOKENS`), whether the reply came back
+  empty after hidden reasoning or stopped mid-sentence or mid-JSON, `llm_chat`
+  sends it **once** more to the same provider and model with a larger budget:
+  double, at least +2,048, at most 16,384 (`TOKEN_GROWTH_MAX`), clamped to the
+  provider's cap and context window (`grown_output_tokens`). Only if that also
+  fails does a debate seat fail over, or a JSON job move to its fallbacks. A
+  provider already at its cap (Mistral, Grok, Claude, DeepSeek at 8,192) is not
+  retried. Both requests are billed and both are in the ledger and Call timings;
+  a debate's Run log says when it happened. The prompt's length guidance is
+  unchanged, so the extra room goes to reasoning, not to a longer turn.
 - **Timeouts:** set per provider (`timeout_sec` in `providers.json`): 300 s
   for most cloud providers, 600 s for local ones. Claude and Gemini have none
   set and use the 90 s default. Reasoning models can take two minutes on a

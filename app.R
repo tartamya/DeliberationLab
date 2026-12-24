@@ -31,6 +31,7 @@ library(jsonlite)
 library(digest)
 
 options(shiny.maxRequestSize = 30 * 1024^2)
+APP_STARTED <- Sys.time()   # Call timings: "latest activity" counts only this run's calls
 options(shiny.launch.browser = TRUE)
 
 # Notifications stay up longer than Shiny's 5 s, which was too short to read
@@ -54,7 +55,7 @@ for (f in c("config_loader.R", "llm_api.R", "prompt_templates.R", "planner.R",
             "synthesis_engine.R", "integrity.R", "memory.R", "ui_helpers.R", "reports.R",
             "topic_finder.R", "issue_map.R", "workbench.R",
             "claim_registry.R", "evidence_grader.R", "claim_adjudicator.R", "methodology_auditor.R", "invention_engine.R", "bg_jobs.R",
-            "speech.R", "ui_prefs.R", "usage_ledger.R")) {
+            "speech.R", "ui_prefs.R", "usage_ledger.R", "timings.R", "desktop.R", "rca_engine.R")) {
   # local = TRUE sources into THIS (the app's) environment. Under runApp the
   # app body runs in its own env, not globalenv -- so sourcing modules/secrets
   # here (rather than into globalenv with local = FALSE) is what lets
@@ -64,6 +65,8 @@ for (f in c("config_loader.R", "llm_api.R", "prompt_templates.R", "planner.R",
 
 # ---- Load configuration + secrets ------------------------------------------
 CONFIG <- load_config(CONFIG_DIR)
+# The ledger reader corrects pre-2026-12-23 Grok rows at today's rates (usage_correct_legacy).
+.USAGE$pricing <- CONFIG$pricing
 
 # API_KEYS resolution order (first hit wins):
 #   1. .secrets/keys.txt        -- plain `provider=key` lines, hidden + git-ignored
@@ -183,6 +186,12 @@ DEFAULT_ACTIVE <- local({
   else if (length(av)) av
   else provider_ids(CONFIG)[1]
 })
+# Planner / moderator / synthesis provider at start: Mistral (the user's choice),
+# else Sarvam, else the first available provider.
+META_DEFAULT_PROVIDER <- local({
+  pick <- intersect(c("mistral", "sarvam"), DEFAULT_ACTIVE)
+  if (length(pick)) pick[1] else DEFAULT_ACTIVE[1]
+})
 
 # =============================================================================
 # UI
@@ -234,10 +243,10 @@ ui <- page_navbar(
                 # Perplexity is omitted here: its web models aren't tuned for the
                 # strict-JSON meta calls (it stays selectable as an agent provider).
                 choices = local({ ch <- provider_choices(CONFIG); ch[ch != "perplexity"] }),
-                # Moderator (and planner/synthesis) default to Sarvam when it has
-                # a key -- cheap and steady for the structured-JSON meta calls --
-                # otherwise the first available provider.
-                selected = if ("sarvam" %in% DEFAULT_ACTIVE) "sarvam" else DEFAULT_ACTIVE[1]),
+                # Planner, moderator and synthesis default to Mistral (the user's
+                # choice): Sarvam broke the JSON of a plan on 2026-12-23. Then
+                # Sarvam, then the first available provider.
+                selected = META_DEFAULT_PROVIDER),
     # Its model. A model that does not think is preselected: thinking models
     # spend these structured jobs' whole budget reasoning and return nothing.
     selectInput("meta_model", "Planner / Moderator / Synthesis model", choices = NULL),
@@ -299,7 +308,8 @@ ui <- page_navbar(
             tags$li(strong("Debate Setup / sidebar:"), " choose mode, moderator, objective, rounds and models."),
             tags$li(strong("Prompt Preview:"), " inspect the exact prompt any agent will receive."),
             tags$li(strong("Live Debate:"), " run it; watch turns, confidence and moderation stream in."),
-            tags$li(strong("Knowledge Graph / Consensus / Export:"), " analyze and export the outcome.")
+            tags$li(strong("Knowledge Graph / Consensus / Export:"), " analyze and export the outcome."),
+            tags$li(strong("Root Cause:"), " list the effects the debate raised -- problems, risks, weaknesses, disagreements -- and analyse their causes.")
           ),
           p(class = "text-muted",
             "Everything is config-driven: add a provider, role, mode, dimension or output format ",
@@ -467,6 +477,11 @@ ui <- page_navbar(
                          title = "Deal the ticked providers to different seats; each provider keeps its number of seats")),
         div(actionButton("inv_run", "Generate and check ideas", class = "btn-primary"), uiOutput("inv_estimate", inline = TRUE)),
         uiOutput("inv_job_status"),
+        tags$details(class = "timing-fold", open = NA,
+          tags$summary("Call timings of this run (live)"),
+          plotlyOutput("inv_timing_plot", height = 250),
+          div(class = "small text-muted", textOutput("inv_timing_line", inline = TRUE), " ",
+              actionLink("go_timings_inv", "Bottlenecks in detail"))),
         helpText("Your problem and the ideas go to the AI providers chosen here, and search terms go to the literature services. ",
                  "For something you may want to patent, keep a dated record first, and prefer providers whose terms do not allow ",
                  "training on your inputs. 'No close match' means not found in the literature searched -- not that the idea is new.")
@@ -860,6 +875,14 @@ ui <- page_navbar(
       card(card_header("Novelty"), card_body(plotlyOutput("plot_novelty", height = 260)))
     ),
     card(
+      card_header("Call timings of this debate (live)"),
+      card_body(
+        plotlyOutput("debate_timing_plot", height = 280),
+        div(class = "small text-muted", textOutput("debate_timing_line", inline = TRUE), " ",
+            actionLink("go_timings_debate", "Bottlenecks in detail"))
+      )
+    ),
+    card(
       card_header("Token usage & cost of this debate"),
       card_body(
         uiOutput("cost_summary"),
@@ -960,6 +983,53 @@ ui <- page_navbar(
     )
   ),
 
+  # ---- Root Cause (R/rca_engine.R) -----------------------------------------
+  # Effects of the current debate, picked by the user, analysed for their causes.
+  nav_panel(
+    "Root Cause", icon = icon("magnifying-glass"),
+    div(class = "rca-page",
+      p(class = "text-muted small",
+        "Finds the effects in the current debate -- problems, predicted risks, weaknesses of a proposal, unresolved ",
+        "disagreements -- and analyses the ones you tick for their root causes: an analyst proposes causes under fixed ",
+        "headings, a challenger attacks them, a judge weighs each against the evidence, and fixed rules set each cause's ",
+        "status. A cause resting only on the panel's opinion stays 'possible' at best. To use a saved debate, load it first (Sessions)."),
+      h5("1. Find effects"),
+      layout_columns(col_widths = c(3, 3, 6),
+        selectInput("rca_find_provider", "Reader", choices = NULL),
+        selectInput("rca_find_model", "Model", choices = NULL),
+        div(style = "padding-top: 1.9rem;", actionButton("rca_find", "Find effects", class = "btn-primary"),
+            uiOutput("rca_find_estimate", inline = TRUE))),
+      uiOutput("rca_job_status_find"),
+      h5("2. Effects"),
+      p(class = "text-muted small",
+        "Tick rows to analyse them (at most ", RCA_MAX_SEND, " at a time); the last row you click opens below for editing. ",
+        "Add facts you know about an effect -- where and when it happens, and where it does not: the analysis treats them as reliable evidence."),
+      DT::DTOutput("rca_table"),
+      div(style = "margin-top:6px;",
+          actionButton("rca_add", "Add an effect", icon = icon("plus"), class = "btn-sm"),
+          downloadButton("rca_csv", "Effects CSV", class = "btn-sm")),
+      uiOutput("rca_editor"),
+      tags$hr(),
+      h5("3. Root cause analysis"),
+      layout_columns(col_widths = c(3, 3, 3, 3),
+        selectInput("rca_analyst", "Analyst (proposes causes)", choices = NULL),
+        selectInput("rca_challenger", "Challenger (attacks them)", choices = NULL),
+        selectInput("rca_judge", "Judge (weighs the evidence)", choices = NULL),
+        div(style = "padding-top: 1.9rem;", actionButton("rca_run", "Analyse ticked effects", class = "btn-primary"))),
+      checkboxInput("rca_search", paste0("Then search for evidence on the leading causes: Perplexity searches the literature for and ",
+                                         "against each, every source is checked in the scholarly databases, and only findings its ",
+                                         "abstract confirms count as reliable (only when you ask: off by default)"), value = FALSE, width = "100%"),
+      uiOutput("rca_run_estimate"),
+      uiOutput("rca_job_status_run"),
+      tags$hr(),
+      h5("Results"),
+      layout_columns(col_widths = c(6, 6),
+        selectInput("rca_view_id", "Effect", choices = NULL, width = "100%"),
+        div(style = "padding-top: 1.9rem; text-align: right;", downloadButton("rca_pdf", "RCA report (PDF)", class = "btn-sm"))),
+      uiOutput("rca_view")
+    )
+  ),
+
   # ---- Export -------------------------------------------------------------
   nav_panel(
     "Export", icon = icon("file-export"),
@@ -987,6 +1057,33 @@ ui <- page_navbar(
         actionButton("btn_save_reports", "Save all reports to disk",
                      class = "btn-success", icon = icon("folder-open")))),
       card(card_header("Preview"), card_body(verbatimTextOutput("export_preview")))
+    )
+  ),
+
+  # ---- Call timings ---------------------------------------------------------
+  nav_panel(
+    "Call timings", icon = icon("stopwatch"),
+    card(
+      card_header("How long each AI request took"),
+      card_body(
+        div(class = "timing-controls",
+            selectInput("tm_scope", "Process", choices = c("Latest activity since the app started" = "__latest__",
+                                                            "Everything today" = "__today__"), width = "420px"),
+            radioButtons("tm_y", "Height of each point", inline = TRUE,
+                         choices = c("Seconds to complete" = "seconds", "Seconds per 1,000 output tokens" = "per1k")),
+            checkboxInput("tm_log", "Log scale", FALSE),
+            checkboxInput("tm_split", "One panel per provider", FALSE),
+            downloadButton("tm_pdf", "Download PDF (chart and tables)", class = "btn-sm btn-outline-primary")),
+        tags$p(tags$b(textOutput("tm_headline", inline = TRUE))),
+        plotlyOutput("tm_plot", height = 440),
+        helpText("One point per request, in the order made, coloured and shaped by provider; a dark × marks a request that failed. ",
+                 "The time is from sending the request to the full reply, retries and their waits included -- the time you wait. ",
+                 "Bands mark the stages (Planning, Round 1, Consensus, ...). Hover a point for its details. ",
+                 "Updates live while a process runs: between turns in a debate, continuously for background jobs and the Workbench. ",
+                 "Seconds per 1,000 output tokens separates a slow provider from a long answer."),
+        tags$h6("Where the waiting went, by provider (largest first)"), tableOutput("tm_summary"),
+        tags$h6("Slowest requests"), tableOutput("tm_slowest")
+      )
     )
   ),
 
@@ -1047,6 +1144,8 @@ ui <- page_navbar(
 # =============================================================================
 server <- function(input, output, session) {
   cfg <- CONFIG
+  # Installed desktop build only (R/desktop.R): stop once the last tab is closed.
+  desktop_watch(session)
 
   rv <- reactiveValues(
     agents = default_agents(cfg, DEFAULT_ACTIVE),
@@ -1170,7 +1269,7 @@ server <- function(input, output, session) {
       return(FALSE)
     }
     # The job's AI calls go to the strict ledger under its debate / invention run / Topic Finder.
-    uctx <- usage_ctx_for(switch(kind, inv = "invention", tf = "topic", "claim adjudication"))
+    uctx <- usage_ctx_for(switch(kind, inv = "invention", tf = "topic", rca = "root cause analysis", "claim adjudication"))
     job <- tryCatch(bg_start(task, args, secrets, app_dir = APP_DIR, label = label, usage_ctx = uctx), error = function(e) e)
     if (inherits(job, "error")) {
       showNotification(paste0("Could not start ", label, ": ", conditionMessage(job)), type = "error"); return(FALSE)
@@ -3105,6 +3204,8 @@ server <- function(input, output, session) {
     # 2026-12-22). The permanent ledger (usage/) keeps every call regardless.
     rv$history <- list(); rv$kg <- empty_kg(); rv$analytics <- NULL; rv$consensus <- NULL
     rv$cae <- NULL   # claim adjudication belongs to the previous debate
+    rv$rca <- NULL; rv$rca_edit <- NULL                   # ... and so do its effects and root causes
+    if (job_running("rca")) job_cancel("rca")
     if (job_running("cae")) job_cancel("cae")             # ... and so does any judging still running
     rv$mth_attachments <- list()
     rv$debate_token <- rv$debate_token + 1
@@ -3366,6 +3467,10 @@ server <- function(input, output, session) {
               log_event("WARN", paste0("Round ", r, " ", turn$agent, " (", turn$provider,
                         "): provider refused ", paste(turn$dropped, collapse = ", "),
                         " -- retried without it."))
+            if (length(turn$budget_raised) == 2)
+              log_event("INFO", paste0("Round ", r, " ", turn$agent, " (", turn$provider,
+                        "): the reply used its whole ", turn$budget_raised[[1]], "-token budget -- sent again with ",
+                        turn$budget_raised[[2]], if (isTRUE(turn$ok)) "." else ", which did not help either."))
             if (cae_on) turn$cae_tasks <- cae_task_labels(rv$cae, a$name, r)
             rv$history <- c(rv$history, list(turn))
             rv$agents <- update_agent_memory(rv$agents, turn)
@@ -3515,6 +3620,77 @@ server <- function(input, output, session) {
     input$ledger_refresh; rv$usage_log; rv$inv; jobs$list             # re-read after new calls
     tryCatch(usage_read(), error = function(e) usage_read(tempfile()))
   })
+  # ---- Call timings (R/timings.R): read live from the ledger ---------------
+  # Polls the ledger folder's file times (cheap) and re-reads only on a change;
+  # polling stops by itself while no timing chart is on screen.
+  timing_ledger <- reactivePoll(1500, session,
+    checkFunc = function() {
+      fs <- list.files(usage_dir(), pattern = "^ledger_.*[.]csv$", full.names = TRUE)
+      if (!length(fs)) return("")
+      i <- file.info(fs); paste(nrow(i), sum(i$size), max(i$mtime))
+    },
+    valueFunc = function() tryCatch(usage_read(since = Sys.time() - 7 * 86400), error = function(e) usage_read(tempfile())))
+  timing_scope_df <- function(scope) tryCatch(timing_frame(timing_ledger(), scope), error = function(e) timing_frame(usage_read(tempfile())))
+  debate_timings <- reactive({
+    id <- if (length(Filter(function(r) identical(r$debate_id, rv$debate_id), rv$usage_log)) || isTRUE(rv$running)) rv$debate_id
+          else rv$next_debate_id                                       # before the first run: the planning calls
+    timing_scope_df(list(type = "context", context_type = "debate", context_id = id %||% ""))
+  })
+  inv_timings <- reactive({ rv$inv$created_at                         # a new run: follow it at once
+    timing_scope_df(list(type = "context", context_type = "invention", context_id = inv_usage_id())) })
+  output$debate_timing_plot <- renderPlotly(timing_plot(debate_timings(), compact = TRUE))
+  output$debate_timing_line <- renderText(timing_headline(debate_timings()))
+  output$inv_timing_plot <- renderPlotly(timing_plot(inv_timings(), compact = TRUE))
+  output$inv_timing_line <- renderText(timing_headline(inv_timings()))
+  observe({
+    ch <- timing_contexts(timing_ledger())
+    cur <- isolate(input$tm_scope)
+    updateSelectInput(session, "tm_scope", choices = c("Latest activity since the app started" = "__latest__", "Everything today" = "__today__", ch),
+                      selected = if (!is.null(cur) && cur %in% c("__latest__", "__today__", ch)) cur else "__latest__")
+  })
+  tm_df <- reactive({
+    sc <- input$tm_scope %||% "__latest__"
+    scope <- if (identical(sc, "__latest__")) list(type = "latest", since = APP_STARTED) else if (identical(sc, "__today__")) list(type = "today")
+             else { k <- strsplit(sc, "|", fixed = TRUE)[[1]]; list(type = "context", context_type = k[1], context_id = paste(k[-1], collapse = "|")) }
+    timing_scope_df(scope)
+  })
+  output$tm_headline <- renderText({
+    df <- tm_df()
+    if (!nrow(df) && identical(input$tm_scope %||% "__latest__", "__latest__"))
+      return("No AI requests since the app started. Earlier processes are in the Process list.")
+    timing_headline(df)
+  })
+  output$tm_plot <- renderPlotly(timing_plot(tm_df(), y = input$tm_y %||% "seconds", log = isTRUE(input$tm_log),
+                                             by_provider = isTRUE(input$tm_split)))
+  output$tm_summary <- renderTable(timing_summary(tm_df()), striped = TRUE, spacing = "xs", na = "", digits = 1)
+  output$tm_slowest <- renderTable(timing_slowest(tm_df()), striped = TRUE, spacing = "xs", na = "", digits = 1)
+  # The PDF follows the view on screen: the process, the height, log scale, panels.
+  tm_scope_label <- reactive({
+    df <- tm_df(); sc <- input$tm_scope %||% "__latest__"
+    if (identical(sc, "__today__")) return(paste("Everything on", format(Sys.Date(), "%d %b %Y")))
+    if (!nrow(df)) return("No requests yet")
+    type <- c(debate = "Debate", invention = "Invention run", topic_finder = "Topic Finder", workbench = "Workbench",
+              maintenance = "Key tests and other")
+    ct <- df$context_type[1]
+    paste0(if (ct %in% names(type)) type[[ct]] else ct, if (nzchar(df$context_label[1])) paste0(": ", df$context_label[1]) else "")
+  })
+  output$tm_pdf <- downloadHandler(
+    filename = function() {
+      slug <- substr(gsub("[^a-z0-9]+", "-", tolower(tm_scope_label())), 1, 50)
+      paste0("call-timings_", gsub("^-|-$", "", slug), "_", format(Sys.time(), "%Y-%m-%d_%H%M"), ".pdf")
+    },
+    content = function(file) {
+      ensure_writable(file)
+      df <- tm_df()
+      tryCatch(timing_pdf(df, file, title = "Call timings", subtitle = tm_scope_label(),
+                          note = paste("written", format(Sys.time(), "%d %b %Y %H:%M")), y = input$tm_y %||% "seconds",
+                          log = isTRUE(input$tm_log), by_provider = isTRUE(input$tm_split)),
+               error = function(e) { log_event("ERROR", paste("Call timings PDF failed:", conditionMessage(e))); stop(e) })
+    })
+  open_timings <- function(scope) { go_tab("Call timings"); updateSelectInput(session, "tm_scope", selected = scope) }
+  observeEvent(input$go_timings_debate, open_timings(paste0("debate|", rv$debate_id %||% rv$next_debate_id)))
+  observeEvent(input$go_timings_inv, open_timings(paste0("invention|", inv_usage_id())))
+
   output$ledger_totals <- renderUI({
     d <- ledger_now(); if (!nrow(d)) return(p(class = "text-muted", "No requests recorded yet."))
     month <- d[substr(d$time, 1, 7) == format(Sys.Date(), "%Y-%m"), , drop = FALSE]
@@ -3744,11 +3920,12 @@ server <- function(input, output, session) {
   observe({
     keyed <- keyed_now()
     ch <- provider_choices(cfg)
-    ch <- ch[ch %in% keyed & !(ch %in% c("perplexity", "local", "gpt4all"))]
+    # Perplexity may judge (the default judge: the user's choice, 2026-12-23).
+    ch <- ch[ch %in% keyed & !(ch %in% c("local", "gpt4all"))]
     indep <- ch[!(ch %in% cae_panel())]
     use <- if (length(indep)) indep else ch
     cur <- isolate(input$cae_provider)
-    sel <- if (!is.null(cur) && cur %in% use) cur else if ("deepseek" %in% use) "deepseek" else unname(use[1])
+    sel <- if (!is.null(cur) && cur %in% use) cur else cae_default_judge(use)
     updateSelectInput(session, "cae_provider", choices = use, selected = sel)
   })
   observeEvent(input$cae_provider, {
@@ -3812,6 +3989,13 @@ server <- function(input, output, session) {
     }
     had_audit <- length(rv$cae$method_audits %||% list()) > 0
     rv$cae <- cae
+    # The Root Cause tab's effects linked claims by id; the new register numbers
+    # them afresh, so link them again by their text.
+    if (rca_present(rv$rca) && length(rv$rca$effects)) {
+      r <- rca_relink_claims(rv$rca, cae); n <- attr(r, "relinked"); attr(r, "relinked") <- NULL
+      rv$rca <- r
+      if (isTRUE(n[["lost"]] > 0)) log_event("WARN", sprintf("Root cause: %d of the effects' claim links were not found in the new adjudication and were dropped.", n[["lost"]]))
+    }
     if (length(rv$mth_attachments)) {   # source ids were reassigned: match the attached texts again
       rv$mth_attachments <- lapply(rv$mth_attachments, function(a) { a$evidence_id <- method_match_attachment(cae, a$text); a })
     }
@@ -4017,11 +4201,12 @@ server <- function(input, output, session) {
   observe({
     keyed <- keyed_now()
     ch <- provider_choices(cfg)
-    ch <- ch[ch %in% keyed & !(ch %in% c("perplexity", "local", "gpt4all"))]
+    # Perplexity may judge (the default judge: the user's choice, 2026-12-23).
+    ch <- ch[ch %in% keyed & !(ch %in% c("local", "gpt4all"))]
     indep <- ch[!(ch %in% cae_live_panel())]
     use <- if (length(indep)) indep else ch
     cur <- cae_pending$provider %||% isolate(input$cae_live_provider)
-    sel <- if (!is.null(cur) && cur %in% use) cur else if ("deepseek" %in% use) "deepseek" else unname(use[1])
+    sel <- if (!is.null(cur) && cur %in% use) cur else cae_default_judge(use)
     cae_pending$provider <- NULL
     updateSelectInput(session, "cae_live_provider", choices = use, selected = sel)
   })
@@ -4876,6 +5061,315 @@ server <- function(input, output, session) {
               options = list(dom = "tp", pageLength = 6))
   })
 
+  # ---- Root Cause tab (R/rca_engine.R) ---------------------------------------
+  # Find the effects of the current debate, let the user edit and tick them,
+  # analyse the ticked ones in the background. The result belongs to the debate
+  # (saved with it, cleared by a new run) like the claim adjudication.
+  rca_choices <- reactive({
+    ch <- provider_choices(cfg)
+    ch[ch %in% keyed_now() & !(ch %in% c("local", "gpt4all"))]
+  })
+  observe({
+    ch <- rca_choices()
+    cur <- isolate(input$rca_find_provider); mp <- isolate(input$meta_provider)
+    updateSelectInput(session, "rca_find_provider", choices = ch,
+                      selected = if (!is.null(cur) && cur %in% ch) cur else if (!is.null(mp) && mp %in% ch) mp else unname(ch[1]))
+    d <- rca_default_roles(ch, cae_panel(), PROVIDER_PRIORITY, small = rca_small_context(cfg, unname(ch)))
+    for (r in names(d)) {
+      id <- paste0("rca_", r); cur <- isolate(input[[id]])
+      updateSelectInput(session, id, choices = ch, selected = if (!is.null(cur) && cur %in% ch) cur else d[[r]])
+    }
+  })
+  observeEvent(input$rca_find_provider, {
+    mc <- meta_model_choices(cfg, input$rca_find_provider)
+    updateSelectInput(session, "rca_find_model", choices = mc$choices, selected = mc$selected)
+  })
+  rca_find_model <- function() {
+    m <- input$rca_find_model %||% ""
+    if (nzchar(m) && m %in% provider_models(cfg, input$rca_find_provider)$models) m else NULL
+  }
+  # What the jobs read: the debate as it stands.
+  rca_state_now <- function() list(topic = input$topic %||% "", problem_details = input$problem_details %||% "",
+                                   debate_id = rv$debate_id %||% "", history = rv$history, consensus = rv$consensus,
+                                   cae = if (cae_present(rv$cae)) rv$cae else NULL)
+  rca_tb <- reactive(rca_effects_table(if (rca_present(rv$rca)) rv$rca else rca_new(), rv$cae))
+  # The ticked effects, kept by ID: a row number would point at another effect
+  # once one above it is removed.
+  observeEvent(input$rca_table_rows_selected, {
+    tb <- rca_tb(); s <- input$rca_table_rows_selected %||% integer(0)
+    rv$rca_sel_ids <- tb$ID[s[s >= 1 & s <= nrow(tb)]]
+  }, ignoreNULL = FALSE)
+  rca_selected <- reactive({ tb <- rca_tb(); tb$ID[tb$ID %in% (rv$rca_sel_ids %||% character(0))] })
+  rca_busy <- function() {
+    if (!job_running("rca")) return(FALSE)
+    showNotification("Wait for the root cause job to finish (or cancel it) before changing the effects.", type = "warning")
+    TRUE
+  }
+  # The job's status line and progress bar sit under the step that started it
+  # (the user's request, 2026-12-24): find under step 1, analyse under step 3,
+  # a search started from the results view under its button.
+  rca_status_at <- function(where) renderUI(if (identical(rv$rca_job_where %||% "run", where)) job_status_ui("rca", "Root cause analysis"))
+  output$rca_job_status_find <- rca_status_at("find")
+  output$rca_job_status_run <- rca_status_at("run")
+  output$rca_job_status_search <- rca_status_at("search")
+  observeEvent(input$cancel_job_rca, {
+    lab <- isolate(jobs$list[["rca"]])$label %||% "Root cause analysis"
+    job_cancel("rca"); showNotification(paste(lab, "stopped."), type = "message") })
+
+  output$rca_find_estimate <- renderUI({
+    if (!length(rv$history)) return(span(class = "text-muted small", " No debate yet: run one, or load a saved debate."))
+    prov <- input$rca_find_provider %||% ""
+    if (!nzchar(prov)) return(span(class = "text-danger small", " No provider with a key (Settings)."))
+    e <- rca_estimate_find(rca_state_now(), cfg, prov, rca_find_model())
+    span(class = "small", sprintf(" One AI call on %s, about $%.3f.", e$model, e$high),
+         if (is.null(rv$consensus)) span(class = "text-muted", " No consensus yet: the transcript is read instead -- generate the consensus first for a better list."),
+         if (!cae_present(rv$cae)) span(class = "text-muted", " The debate is not adjudicated, so the Evidence column cannot say which effects are supported."),
+         if (rca_present(rv$rca) && length(rv$rca$effects)) span(class = "text-muted", " Running again replaces the effects found before, with their analyses; the ones you added or edited are kept."),
+         if (rca_present(rv$rca) && !is.null(rv$rca$finder$cost)) span(class = "text-muted", paste0(" Last run: ", rca_cost_line(rv$rca$finder$cost), ".")))
+  })
+  observeEvent(input$rca_find, {
+    if (isTRUE(rv$running)) { showNotification("Wait for the deliberation to finish.", type = "warning"); return() }
+    if (!length(rv$history)) { showNotification("No debate yet: run one, or load a saved debate.", type = "warning"); return() }
+    prov <- input$rca_find_provider %||% ""
+    if (!nzchar(prov)) { showNotification("Choose a provider that has a key.", type = "warning"); return() }
+    sec <- bg_keys(resolve_api_key(cfg, prov, rv$ui_keys), meta_fallbacks(prov))
+    r <- rv$rca; if (rca_present(r)) { r$usage <- list(); r$notes <- character(0) }
+    args <- list(state = rca_state_now(), cfg = cfg, provider = prov, api_key = sec$api_key, model = rca_find_model(),
+                 fallbacks = sec$fallbacks, language = input$language %||% "", rca = r)
+    token <- rv$debate_token
+    log_event("INFO", paste0("Root cause: finding the effects of the debate with ", prov, "."))
+    if (job_start("rca", "rca_job_find", args, sec$secrets, label = "Root cause: find effects",
+                  on_done = function(js) rca_apply(js, token, "find"))) rv$rca_job_where <- "find"
+  })
+  # Apply a finished job. A result for an older debate is discarded; a failed
+  # job leaves the effects as they were.
+  rca_apply <- function(js, token, what, ids = character(0)) {
+    if (!identical(token, rv$debate_token)) { log_event("INFO", "Root cause result discarded: the debate changed."); return(invisible()) }
+    if (identical(js$state, "cancelled")) return(invisible())
+    r <- if (identical(js$state, "done")) js$result else
+      list(ok = FALSE, error = paste("unexpected error --", js$error %||% "?"), usage = list(), notes = character(0))
+    record_job_usage("rca", r$usage %||% list())
+    for (n in r$notes %||% character(0)) log_event("WARN", paste0("Root cause: ", n))
+    # The job's own ledger rows: what each analysis (and the finder) cost, by role.
+    jrows <- tryCatch({ job <- job_last[["rca"]]; d <- usage_read(since = job$started); d[d$job_id == job$id, , drop = FALSE] },
+                      error = function(e) NULL)
+    what_lab <- switch(what, find = "Finding effects", search = "Evidence search", "Root cause analysis")
+    if (!isTRUE(r$ok) || !rca_present(r)) {
+      log_event("ERROR", paste0(what_lab, " failed: ", r$error %||% "?"))
+      showNotification(paste0(what_lab, " failed: ", r$error %||% "?"), type = "error"); return(invisible())
+    }
+    if (identical(what, "find") && is.list(r$finder)) r$finder$cost <- rca_cost(jrows, r$usage, cfg)
+    r$usage <- list()                                     # in the ledger already
+    if (identical(what, "find")) {
+      rv$rca <- r; rv$rca_edit <- NULL
+      showNotification(sprintf("%d effects listed. Tick the ones to analyse.", length(r$effects)), type = "message")
+      return(invisible())
+    }
+    for (id in ids) {
+      a <- r$analyses[[id]]; if (is.null(a)) next
+      prev <- isolate(rv$rca)$analyses[[id]]
+      rows <- if (is.data.frame(jrows)) jrows[jrows$agent == id, , drop = FALSE] else NULL
+      new_use <- if (identical(what, "search")) utils::tail(a$usage %||% list(), max(0, length(a$usage) - length(prev$usage %||% list())))
+                 else a$usage %||% list()
+      cost <- rca_cost(rows, new_use, cfg)
+      a$cost <- if (identical(what, "search")) rca_cost_add(prev$cost, cost) else cost
+      r$analyses[[id]] <- a
+      for (n in a$notes %||% character(0)) log_event("WARN", paste0("Root cause ", id, ": ", n))
+      if (!isTRUE(a$ok)) log_event("ERROR", paste0("Root cause ", id, " failed: ", a$error %||% "?"))
+    }
+    done <- ids[vapply(ids, function(i) isTRUE(r$analyses[[i]]$ok), NA)]
+    rv$rca_focus <- if (length(done)) done[1] else ids[1]
+    rv$rca <- r
+    showNotification(sprintf("%s: %d of %d effects %s.%s", what_lab, length(done), length(ids), if (identical(what, "search")) "searched" else "analysed",
+                             if (length(done) < length(ids)) " See the Run log for the failures." else ""),
+                     type = if (length(done)) "message" else "error")
+  }
+
+  output$rca_table <- DT::renderDT({
+    tb <- rca_tb()
+    if (!nrow(tb)) return(DT::datatable(data.frame(Message = if (length(rv$history)) "No effects yet: press Find effects, or add one."
+                                                   else "No debate yet."), rownames = FALSE, selection = "none", options = list(dom = "t")))
+    DT::datatable(tb, rownames = FALSE, selection = list(mode = "multiple", selected = which(tb$ID %in% (isolate(rv$rca_sel_ids) %||% character(0)))),
+                  options = list(dom = "tp", pageLength = 15, ordering = FALSE))
+  })
+  output$rca_csv <- downloadHandler(filename = function() out_filename("Effects", "csv"),
+                                    content = function(file) utils::write.csv(rca_tb(), file, row.names = FALSE))
+  observeEvent(input$rca_table_row_last_clicked, {
+    tb <- rca_tb(); i <- input$rca_table_row_last_clicked
+    if (length(i) == 1 && i >= 1 && i <= nrow(tb)) rv$rca_edit <- tb$ID[i]
+  })
+  observeEvent(input$rca_add, {
+    if (rca_busy()) return()
+    if (!length(rv$history)) { showNotification("No debate yet: run one, or load a saved debate.", type = "warning"); return() }
+    rv$rca_edit <- ".new"
+  })
+  # Drawn when it opens (rv$rca_edit), not each time the store changes -- a job
+  # finishing would otherwise wipe what the user is typing.
+  output$rca_editor <- renderUI({
+    id <- rv$rca_edit; if (is.null(id)) return(NULL)
+    new <- identical(id, ".new")
+    r0 <- isolate(rv$rca); cae0 <- isolate(rv$cae)
+    e <- if (new) rca_effect("", origin = "added") else if (rca_present(r0)) r0$effects[[id]] else NULL
+    if (is.null(e)) return(NULL)
+    ctx <- if (!new) {
+      bits <- c(if (length(e$raised_by)) paste0("Raised by ", paste(e$raised_by, collapse = ", "),
+                                                if (length(e$rounds)) paste0(" (round ", paste(e$rounds, collapse = ", "), ")") else ""),
+                if (nzchar(e$quote)) paste0("\u201c", e$quote, "\u201d"),
+                if (length(e$suggested_causes)) paste0("Causes the speakers suggested: ", paste(e$suggested_causes, collapse = "; ")),
+                if (length(e$claim_ids)) paste0("Claims: ", paste(e$claim_ids, collapse = ", "), " (", rca_evidence_status(e, cae0), ")"),
+                if (length(e$related_to)) paste0("Linked effects: ", paste(e$related_to, collapse = ", ")))
+      if (length(bits)) p(class = "small text-muted", HTML(paste(htmltools::htmlEscape(bits), collapse = "<br>")))
+    }
+    card(card_header(if (new) "New effect" else paste("Edit", id)), card_body(
+      textAreaInput("rca_ed_statement", "Effect -- what happens, not why", value = e$statement, rows = 2, width = "100%"),
+      layout_columns(col_widths = c(4, 4, 4),
+        selectInput("rca_ed_kind", "Kind", choices = stats::setNames(names(RCA_KINDS), RCA_KINDS), selected = e$kind),
+        selectInput("rca_ed_severity", "Severity", choices = RCA_SEVERITIES, selected = e$severity),
+        div()),
+      textAreaInput("rca_ed_facts", "Facts you know about it, one per line: where, when and to whom it happens -- and where it does not",
+                    value = paste(e$facts, collapse = "\n"), rows = 4, width = "100%"),
+      ctx,
+      div(actionButton("rca_ed_save", "Save", class = "btn-sm btn-primary"),
+          actionButton("rca_ed_close", "Close", class = "btn-sm"),
+          if (!new) actionButton("rca_ed_remove", "Remove this effect", class = "btn-sm btn-outline-danger"))))
+  })
+  observeEvent(input$rca_ed_save, {
+    id <- rv$rca_edit; if (is.null(id) || rca_busy()) return()
+    st <- trimws(input$rca_ed_statement %||% "")
+    if (!nzchar(st)) { showNotification("Write the effect first.", type = "warning"); return() }
+    facts <- strsplit(input$rca_ed_facts %||% "", "\n", fixed = TRUE)[[1]]
+    r <- if (rca_present(rv$rca)) rv$rca else rca_new(input$topic %||% "", rv$debate_id %||% "")
+    if (identical(id, ".new")) {
+      r <- rca_add_effect(r, rca_effect(st, input$rca_ed_kind, input$rca_ed_severity, facts = facts, origin = "added"))
+      rv$rca_edit <- attr(r, "id"); attr(r, "id") <- NULL
+    } else {
+      r <- tryCatch(rca_edit_effect(r, id, st, input$rca_ed_kind, input$rca_ed_severity, facts), error = function(e) {
+        showNotification(conditionMessage(e), type = "warning"); NULL })
+      if (is.null(r)) return()
+    }
+    rv$rca <- r
+    showNotification("Effect saved.", type = "message")
+  })
+  observeEvent(input$rca_ed_close, rv$rca_edit <- NULL)
+  observeEvent(input$rca_ed_remove, {
+    id <- rv$rca_edit; if (is.null(id) || rca_busy() || !rca_present(rv$rca)) return()
+    rv$rca <- rca_remove_effect(rv$rca, id); rv$rca_edit <- NULL
+    showNotification(paste(id, "removed."), type = "message")
+  })
+
+  rca_roles_now <- function() list(analyst = input$rca_analyst %||% "", challenger = input$rca_challenger %||% "",
+                                   judge = input$rca_judge %||% "")
+  # The evidence searcher: Perplexity when it has a key (no fallback -- a model
+  # without web search would invent sources).
+  rca_searcher_ok <- function() any(RCA_SEARCHERS %in% keyed_now())
+  rca_searcher <- function() { p <- intersect(RCA_SEARCHERS, keyed_now())[1]
+    list(provider = p, model = NULL, key = resolve_api_key(cfg, p, rv$ui_keys), fallbacks = list()) }
+  rca_job_roles <- function(rl, search) {
+    roles <- lapply(rl, function(p) list(provider = p, model = NULL, key = resolve_api_key(cfg, p, rv$ui_keys),
+                                         fallbacks = meta_fallbacks(p)))
+    if (isTRUE(search)) roles$searcher <- rca_searcher()
+    roles
+  }
+  output$rca_run_estimate <- renderUI({
+    ids <- rca_selected()
+    if (!length(ids)) return(p(class = "text-muted small", "Tick the effects to analyse in the table above."))
+    rl <- rca_roles_now()
+    if (!all(nzchar(unlist(rl)))) return(p(class = "text-danger small", "Choose a provider for each role (each needs a key)."))
+    n <- min(length(ids), RCA_MAX_SEND)
+    search <- isTRUE(input$rca_search) && rca_searcher_ok()
+    er <- lapply(rl, function(p) list(provider = p)); if (search) er$searcher <- list(provider = intersect(RCA_SEARCHERS, keyed_now())[1])
+    e <- rca_estimate(n, cfg, er, search = search)
+    unsure <- ids[vapply(ids, function(i) rca_needs_confirming(rv$rca$effects[[i]], rv$cae), NA)]
+    tagList(
+      p(class = "small", sprintf("%d effect%s: %d AI calls, roughly $%.2f-$%.2f.", n, if (n == 1) "" else "s", e$calls, e$low, e$high),
+        if (length(ids) > RCA_MAX_SEND) span(class = "text-danger", sprintf(" Only the first %d ticked will be analysed.", RCA_MAX_SEND)),
+        if (length(unique(unlist(rl))) < 3) span(class = "text-muted", " Two roles on the same provider weakens the challenge."),
+        if (rl$judge %in% cae_panel()) span(class = "text-muted", " The judge sat on the debate's panel: it weighs its own side's reasoning."),
+        if (length(rca_small_context(cfg, rl$judge))) span(class = "text-danger", sprintf(
+          " The judge (%s) has a small context window: the evidence pack may not fit%s -- choose one with a larger window.",
+          rl$judge, if (search) ", above all with the evidence search" else "")),
+        if ("perplexity" %in% unlist(rl)) span(class = "text-muted", " Perplexity searches the web on every call (a fee per call; less reproducible)."),
+        if (search) span(class = "text-muted", sprintf(" Includes the evidence search (up to %d causes per effect); it takes a minute or two per effect.", RCA_SEARCH_CAUSES)),
+        if (isTRUE(input$rca_search) && !rca_searcher_ok()) span(class = "text-danger", " The evidence search needs a Perplexity key (Settings): it will be skipped.")),
+      if (length(unsure)) p(class = "small text-warning", paste0(paste(unsure, collapse = ", "),
+        ": an observed problem the debate's evidence does not support -- confirm it is real, or add the facts you know, before relying on the analysis.")),
+      if (any(ids %in% names(rv$rca$analyses))) p(class = "small text-muted", "Analysing again replaces the earlier analysis of those effects."))
+  })
+  observeEvent(input$rca_run, {
+    if (isTRUE(rv$running)) { showNotification("Wait for the deliberation to finish.", type = "warning"); return() }
+    ids <- utils::head(rca_selected(), RCA_MAX_SEND)
+    if (!length(ids)) { showNotification("Tick at least one effect.", type = "warning"); return() }
+    rl <- rca_roles_now()
+    if (!all(nzchar(unlist(rl)))) { showNotification("Choose a provider for each role.", type = "warning"); return() }
+    search <- isTRUE(input$rca_search) && rca_searcher_ok()
+    sec <- bg_keys_roles(rca_job_roles(rl, search))
+    r <- rv$rca; r$usage <- list(); r$notes <- character(0)
+    args <- list(rca = r, state = rca_state_now(), cfg = cfg, roles = sec$roles, ids = ids, language = input$language %||% "",
+                 search = search, mailto = input$cae_crossref_email %||% "")
+    token <- rv$debate_token
+    log_event("INFO", sprintf("Root cause analysis started: %s (analyst %s, challenger %s, judge %s%s).",
+                              paste(ids, collapse = ", "), rl$analyst, rl$challenger, rl$judge,
+                              if (search) ", then an evidence search" else ""))
+    if (job_start("rca", "rca_job_analyse", args, sec$secrets, label = "Root cause analysis",
+                  on_done = function(js) rca_apply(js, token, "analyse", ids))) rv$rca_job_where <- "run"
+  })
+
+  observe({
+    r <- rv$rca
+    ids <- if (rca_present(r)) names(r$analyses) %||% character(0) else character(0)   # names(list()) is NULL
+    labs <- vapply(ids, function(i) paste0(i, ": ", substr(r$effects[[i]]$statement %||% r$analyses[[i]]$statement %||% "", 1, 80),
+                                           if (!isTRUE(r$analyses[[i]]$ok)) " (failed)" else ""), "")
+    focus <- isolate(rv$rca_focus); cur <- isolate(input$rca_view_id)
+    sel <- if (!is.null(focus) && focus %in% ids) focus else if (!is.null(cur) && cur %in% ids) cur else if (length(ids)) ids[1] else NULL
+    if (!is.null(focus)) rv$rca_focus <- NULL
+    updateSelectInput(session, "rca_view_id", choices = stats::setNames(ids, labs), selected = sel)
+  })
+  output$rca_view <- renderUI({
+    r <- rv$rca; id <- input$rca_view_id %||% ""
+    if (!rca_present(r) || !nzchar(id) || is.null(r$analyses[[id]]))
+      return(p(class = "text-muted", "No analysis yet: tick effects above and press 'Analyse ticked effects'."))
+    a <- r$analyses[[id]]
+    tagList(
+      if (isTRUE(a$ok)) {
+        e <- if (rca_searcher_ok()) rca_estimate(1, cfg, list(judge = list(provider = input$rca_judge %||% ""),
+                                                             searcher = list(provider = intersect(RCA_SEARCHERS, keyed_now())[1])),
+                                                 search = TRUE, analyse = FALSE)
+        div(class = "small", style = "margin-bottom:6px;",
+            actionButton("rca_search_one", if (is.null(a$search)) "Search evidence for this effect" else "Search again",
+                         icon = icon("magnifying-glass"), class = "btn-sm btn-outline-primary"),
+            if (!rca_searcher_ok()) span(class = "text-danger", " Needs a Perplexity key (Settings).")
+            else span(class = "text-muted", sprintf(" Up to %d causes, %d AI calls, roughly $%.2f-$%.2f; the judge (%s) then weighs the causes again.",
+                                                    RCA_SEARCH_CAUSES, e$calls, e$low, e$high, input$rca_judge %||% "")),
+            uiOutput("rca_job_status_search"))
+      },
+      div(class = "rca-result", HTML(rca_analysis_html(r$effects[[id]] %||% list(), a))))
+  })
+  observeEvent(input$rca_search_one, {
+    if (isTRUE(rv$running)) { showNotification("Wait for the deliberation to finish.", type = "warning"); return() }
+    id <- input$rca_view_id %||% ""
+    if (!rca_present(rv$rca) || !isTRUE(rv$rca$analyses[[id]]$ok)) { showNotification("Analyse the effect first.", type = "warning"); return() }
+    if (!rca_searcher_ok()) { showNotification("The evidence search needs a Perplexity key (Settings).", type = "warning"); return() }
+    rl <- rca_roles_now()
+    if (!nzchar(rl$judge)) { showNotification("Choose a judge provider.", type = "warning"); return() }
+    sec <- bg_keys_roles(rca_job_roles(rl, TRUE))
+    r <- rv$rca; r$usage <- list(); r$notes <- character(0)
+    args <- list(rca = r, state = rca_state_now(), cfg = cfg, roles = sec$roles, ids = id, language = input$language %||% "",
+                 mailto = input$cae_crossref_email %||% "")
+    token <- rv$debate_token
+    log_event("INFO", paste0("Root cause: searching for evidence on ", id, " (judge ", rl$judge, ")."))
+    if (job_start("rca", "rca_job_search", args, sec$secrets, label = "Root cause: evidence search",
+                  on_done = function(js) rca_apply(js, token, "search", id))) rv$rca_job_where <- "search"
+  })
+  output$rca_pdf <- downloadHandler(
+    filename = function() out_filename("Root cause", "pdf"),
+    content = function(file) {
+      ensure_writable(file)
+      r <- rv$rca
+      ok <- if (isTRUE(rv$running) || !rca_present(r) || !length(r$analyses)) FALSE else
+        tryCatch({ html_to_pdf(rca_report_html(r), file); TRUE }, error = function(e) FALSE)
+      if (!ok) text_to_pdf(rca_report_text(r), file, title = "Root cause analysis", subtitle = input$topic %||% "")
+    })
+
   # Shared save routine (used by the Home button and the Debate Setup copy).
   # The full, reloadable debate state -- shared by "Save debate" (-> sessions/)
   # and the report bundle's debate.rds, so both capture identical content.
@@ -4892,6 +5386,7 @@ server <- function(input, output, session) {
       usage_log = rv$usage_log, debate_id = rv$debate_id, formatted_output = rv$formatted_output,
       cae = rv$cae,   # claim adjudication (NULL if never adjudicated)
       inv = rv$inv,   # the invention run (NULL if none); documents are not saved
+      rca = rv$rca,   # the Root Cause tab: effects and their analyses (NULL if none)
       # ---- full configuration ----
       config = list(
         active_providers = input$active_providers, meta_provider = input$meta_provider,
@@ -4964,6 +5459,14 @@ server <- function(input, output, session) {
                    error = function(e) FALSE)
         if (!ok) text_to_pdf(consensus_to_text(rv$consensus, topic, plan = cp, cae = rv$cae), fp("consensus.pdf"),
                              title = paste("Consensus:", topic), subtitle = meta)
+      })
+    }
+    # -- the Root Cause tab's analyses, if any --
+    if (rca_present(rv$rca) && length(rv$rca$analyses)) {
+      put("root_cause.pdf", {
+        ok <- if (isTRUE(rv$running)) FALSE else
+          tryCatch({ html_to_pdf(rca_report_html(rv$rca), fp("root_cause.pdf")); TRUE }, error = function(e) FALSE)
+        if (!ok) text_to_pdf(rca_report_text(rv$rca), fp("root_cause.pdf"), title = "Root cause analysis", subtitle = topic)
       })
     }
     # -- full reloadable session --
@@ -5057,6 +5560,10 @@ server <- function(input, output, session) {
     rv$debate_token <- rv$debate_token + 1
     rv$mth_attachments <- list()
     rv$cae <- if (cae_present(state$cae)) state$cae else NULL
+    # The Root Cause tab's effects and analyses (none in sessions saved before it).
+    if (job_running("rca")) job_cancel("rca")
+    rv$rca <- if (rca_present(state$rca)) state$rca else NULL
+    rv$rca_edit <- NULL
     # The invention run saved with the session (none in older sessions).
     if (job_running("inv")) job_cancel("inv")
     rv$inv <- if (inv_present(state$inv)) state$inv else NULL

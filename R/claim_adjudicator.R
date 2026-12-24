@@ -502,6 +502,7 @@ judge_claims <- function(cae, cfg, provider_id, api_key, model = NULL, fallbacks
   for (k in seq_along(ids)) { if (acc > 0 && (acc + w[k] > bs || sum(grp == g) >= bs)) { g <- g + 1L; acc <- 0 }; grp[k] <- g; acc <- acc + w[k] }
   queue <- lapply(split(ids, grp), function(x) list(ids = x, attempt = 1L))
   done <- 0L
+  breaker <- llm_breaker()   # a judge that keeps failing hands the remaining batches to its fallbacks at once
   while (length(queue)) {
     job <- queue[[1]]; queue <- queue[-1]; done <- done + 1L
     bids <- job$ids
@@ -509,7 +510,7 @@ judge_claims <- function(cae, cfg, provider_id, api_key, model = NULL, fallbacks
     msgs <- build_adjudication_messages(topic, vapply(bids, function(i) .claim_dossier(cae, i), ""),
                                         policy, language)
     res <- llm_json(cfg, provider_id, msgs, api_key, max_tokens = META_MAX_TOKENS, temperature = 0.1,
-                    use_cache = FALSE, fallbacks = fallbacks, model = model)
+                    use_cache = FALSE, fallbacks = fallbacks, model = model, breaker = breaker)
     cae$usage[[length(cae$usage) + 1]] <- list(call_type = "claim adjudication", round = NA,
                                                provider = res$provider %||% provider_id, model = res$model,
                                                usage = res$usage, cached = isTRUE(res$cached))
@@ -656,6 +657,18 @@ cae_panel_providers <- function(history = list(), agents = list()) {
   p[nzchar(p)]
 }
 
+#' The judge preselected in both judge pickers, from the providers offered
+#' there (keyed, and off the panel where possible). Perplexity first -- the
+#' user's choice, 2026-12-23: a web-connected judge can check claims against
+#' current sources. If it fails during a job, its calls fall over to the meta
+#' fallbacks (DeepSeek, Mistral, ...; never a panel provider) and a breaker
+#' stops retrying it for the rest of that job (llm_breaker).
+CAE_JUDGE_ORDER <- c("perplexity", "deepseek")
+cae_default_judge <- function(choices) {
+  hit <- intersect(CAE_JUDGE_ORDER, unname(choices))
+  if (length(hit)) hit[1] else unname(choices[1])
+}
+
 #' Rough call/cost estimate for adjudicating a debate.
 cae_estimate <- function(history, cfg, provider_id, model = NULL, level = "standard") {
   rounds <- length(unique(vapply(history, function(h) as.integer(h$round %||% 0), integer(1))))
@@ -667,7 +680,9 @@ cae_estimate <- function(history, cfg, provider_id, model = NULL, level = "stand
   p <- cfg$pricing$models[[m %||% ""]] %||% cfg$pricing[["_default"]] %||% list(input = 1, output = 3)
   tin <- chars / 4 + rounds * 2500 + batches * (2500 + 600 * CAE_DEFAULT_POLICY$judge_batch_size)
   tout <- rounds * 2500 + batches * 3500
-  usd <- (tin * as.numeric(p$input %||% 1) + tout * as.numeric(p$output %||% 3)) / 1e6
+  # + a per-request fee where the provider charges one (Perplexity's web search)
+  fee <- suppressWarnings(as.numeric(p$request %||% 0)); if (length(fee) != 1 || is.na(fee)) fee <- 0
+  usd <- (tin * as.numeric(p$input %||% 1) + tout * as.numeric(p$output %||% 3)) / 1e6 + (rounds + batches) * fee
   list(calls = rounds + batches, low = round(usd * 0.6, 2), high = round(usd * 1.6, 2), model = m)
 }
 

@@ -20,7 +20,7 @@
 BG_MODULES <- c("config_loader.R", "llm_api.R", "prompt_templates.R", "planner.R", "agent_factory.R",
                 "moderator.R", "knowledge_graph.R", "debate_engine.R", "synthesis_engine.R",
                 "integrity.R", "memory.R", "reports.R", "topic_finder.R", "issue_map.R", "workbench.R",
-                "claim_registry.R", "evidence_grader.R", "claim_adjudicator.R", "methodology_auditor.R", "invention_engine.R", "bg_jobs.R", "usage_ledger.R")
+                "claim_registry.R", "evidence_grader.R", "claim_adjudicator.R", "methodology_auditor.R", "invention_engine.R", "rca_engine.R", "bg_jobs.R", "usage_ledger.R")
 
 #' A placeholder for a secret, resolved inside the job from its environment.
 bg_secret <- function(name) structure(list(name = name), class = "bg_secret")
@@ -42,6 +42,26 @@ bg_keys <- function(api_key, fallbacks = list()) {
     list(provider = f$provider, key = bg_secret(nm))
   })
   list(api_key = bg_secret("primary"), fallbacks = fb, secrets = secrets)
+}
+
+#' Keys for a job whose calls go to several roles, each on its own provider
+#' (root cause analysis: analyst, challenger, judge). `roles` is a named list
+#' of list(provider, model, key, fallbacks = list(list(provider, key)));
+#' every key becomes a marker, its value one of the returned secrets.
+bg_keys_roles <- function(roles) {
+  secrets <- character(0)
+  out <- lapply(names(roles), function(r) {
+    x <- roles[[r]]
+    secrets[[paste0(r, "_primary")]] <<- x$key %||% ""
+    x$key <- bg_secret(paste0(r, "_primary"))
+    x$fallbacks <- lapply(x$fallbacks %||% list(), function(f) {
+      nm <- paste0(r, "_fb_", f$provider); secrets[[nm]] <<- f$key %||% ""
+      list(provider = f$provider, key = bg_secret(nm))
+    })
+    x
+  })
+  names(out) <- names(roles)
+  list(roles = out, secrets = secrets)
 }
 
 # The function a job process runs (also used in-process in sync mode).
@@ -214,4 +234,20 @@ inv_job_combine <- function(inv, cfg, seat, ids, judge, direction = "", online =
 inv_job_profile <- function(cfg, judge, description, language = "", progress = function(msg) NULL) {
   progress("Drafting a profile for this kind of invention...")
   inv_draft_profile(cfg, judge, description, language)
+}
+
+# ---- Root Cause tab (R/rca_engine.R) ---------------------------------------------------------
+#' Find the effects of a deliberation.
+rca_job_find <- function(state, cfg, provider, api_key, model = NULL, fallbacks = list(), language = "", rca = NULL,
+                         progress = function(msg) NULL) {
+  rca_find_effects(state, cfg, provider, api_key, model, fallbacks, language, rca = rca, progress = progress)
+}
+#' Analyse the chosen effects (analyst, challenger, judge for each).
+rca_job_analyse <- function(rca, state, cfg, roles, ids, language = "", search = FALSE, mailto = "",
+                            progress = function(msg) NULL) {
+  rca_analyse(rca, state, cfg, roles, ids, language, progress = progress, search = search, mailto = mailto)
+}
+#' Search for evidence on effects already analysed, then judge them again.
+rca_job_search <- function(rca, state, cfg, roles, ids, language = "", mailto = "", progress = function(msg) NULL) {
+  rca_search(rca, state, cfg, roles, ids, language, progress = progress, mailto = mailto)
 }

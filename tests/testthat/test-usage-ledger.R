@@ -75,7 +75,9 @@ test_that("llm_chat records every request: a JSON retry, a failover, and a reply
          llm_chat(CFG, "deepseek", msgs, "k", model = "deepseek-reasoner", use_cache = FALSE))
   expect_false(isTRUE(x$ok))
   b <- usage_read(); b <- b[b$job_id == "J2", ]
-  expect_equal(b$status, "failed_billed"); expect_equal(b$reasoning_tokens, 4000); expect_gt(b$cost_usd, 0)
+  # (sent twice: the second time with a larger budget -- both requests recorded)
+  expect_equal(nrow(b), rec2$n); expect_equal(rec2$n, 2L)
+  expect_equal(unique(b$status), "failed_billed"); expect_equal(b$reasoning_tokens, c(4000, 4000)); expect_true(all(b$cost_usd > 0))
 })
 
 test_that("the ledger is read back across files and summarised per debate, run or job", {

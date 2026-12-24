@@ -91,3 +91,10 @@ h3, h4, h5, h6,
 /* The bar under a job's status line (job_progress_bar in app.R). */
 .job-status .job-progress { height: 10px; margin-top: 8px; border-radius: 5px; background: #D5E1EE; }
 .job-status .job-progress .progress-bar { background-color: #2C5F8A; transition: width .4s ease; }
+
+/* Call timings: the controls in one row above the chart; compact folds */
+.timing-controls { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 6px 24px; margin-bottom: 4px; }
+.timing-controls .form-group, .timing-controls .shiny-input-container { margin-bottom: 6px; width: auto; }
+.timing-controls .checkbox { margin: 0 0 8px 0; }
+.timing-fold { margin-top: 10px; }
+.timing-fold > summary { cursor: pointer; font-weight: 600; color: #2C5F8A; }
