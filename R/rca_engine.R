@@ -496,13 +496,40 @@ rca_cost_line <- function(cost) {
          if (nrow(by) > 1) paste0(" (", paste(sprintf("%s %s$%.3f", by$role, ifelse(by$calls > 1, paste0("x", by$calls, " "), ""), by$usd), collapse = ", "), ")") else "")
 }
 
+# Output budget for a role on a thinking model (a judge chosen to think),
+# clamped to the provider's ceiling. The first comparison (2026-12-24): GLM-5.4
+# reasoned for 15.8k tokens and was cut off at 16k -- its retry then cost as
+# much again. Below 16k a long judgement does not fit at all (Mistral Large 4,
+# capped at 8,192, spent all of it thinking and returned nothing).
+RCA_THINK_TOKENS <- 32000L
+RCA_THINK_MIN <- 16000L
+#' Will this role's reply have room after the model's reasoning? FALSE for a
+#' thinking model whose provider caps output below RCA_THINK_TOKENS.
+rca_think_room <- function(cfg, provider_id, model) {
+  if (!(length(model) == 1 && model_thinks(cfg, provider_id, model))) return(TRUE)
+  cap <- suppressWarnings(as.numeric(provider_by_id(cfg, provider_id)$max_tokens %||% NA))
+  is.na(cap) || cap >= RCA_THINK_MIN
+}
+
+#' Does this role's call go to a thinking model? With no model chosen, the
+#' model llm_json will use (the provider's first fast model -- which thinks
+#' only when the provider has no other).
+rca_role_thinks <- function(cfg, r) {
+  if (is.null(r) || !nzchar(r$provider %||% "")) return(FALSE)
+  m <- r$model; if (!(length(m) == 1 && !is.na(m) && nzchar(m))) m <- meta_default_model(cfg, r$provider)
+  model_thinks(cfg, r$provider, m)
+}
+
 rca_breakers <- function() list(analyst = llm_breaker(), challenger = llm_breaker(), judge = llm_breaker(), searcher = llm_breaker())
 
 # One call for a role: the reply, with its usage, who answered and any
 # failover recorded on the analysis record `out`.
 .rca_call <- function(out, role, r, cfg, msgs, required, breaker, temperature = 0.15, fallbacks = r$fallbacks %||% list()) {
   .rca_label(role, out$effect_id)
-  res <- llm_json(cfg, r$provider, msgs, r$key, max_tokens = META_MAX_TOKENS, temperature = temperature,
+  # A thinking model spends output tokens reasoning before the JSON: give it
+  # room (clamped to the provider's ceiling in llm_chat).
+  budget <- if (rca_role_thinks(cfg, r)) RCA_THINK_TOKENS else META_MAX_TOKENS
+  res <- llm_json(cfg, r$provider, msgs, r$key, max_tokens = budget, temperature = temperature,
                   fallbacks = fallbacks, model = r$model, required = required, breaker = breaker)
   out$usage[[length(out$usage) + 1]] <- list(call_type = paste0("root cause: ", role), provider = res$provider %||% r$provider,
                                              model = res$model, usage = res$usage, cached = isTRUE(res$cached))
@@ -717,6 +744,9 @@ rca_search_evidence <- function(a, eff, state, cfg, roles, language = "", ctx = 
   if (is.null(ctx)) ctx <- source_context()
   say <- function(step) if (is.function(progress)) progress(paste0(label, step))
   a$roles$searcher <- list(provider = s$provider, model = s$model %||% meta_default_model(cfg, s$provider))
+  # The earlier search, if any: the current judgement may cite its findings
+  # (S1, S2 ...), so it stays on record unless a new search is weighed in.
+  prev <- if (is.list(a$search) && length(a$search$findings)) a$search else NULL
   a$notes <- a$notes[!grepl("^(Evidence search|Abstract [Cc]heck|Searcher:|The judge could not weigh)", a$notes)]
   targets <- utils::head(names(a$causes)[vapply(a$causes, function(c) !identical(c$status, "RULED_OUT"), NA)], RCA_SEARCH_CAUSES)
   found <- list(); dropped <- 0L; searched <- character(0)
@@ -776,7 +806,9 @@ rca_search_evidence <- function(a, eff, state, cfg, roles, language = "", ctx = 
   if (length(misattributed)) a$notes <- c(a$notes, sprintf("Evidence search: %d finding%s left out -- the source's abstract says otherwise.",
                                                            length(misattributed), if (length(misattributed) == 1) "" else "s"))
   if (!length(found)) {
-    a$notes <- c(a$notes, "Evidence search: no usable findings; the judgement is unchanged.")
+    a$notes <- c(a$notes, paste0("Evidence search: no usable findings; the judgement is unchanged",
+                                 if (!is.null(prev)) " (the earlier search's findings are kept)" else "", "."))
+    if (!is.null(prev)) a$search <- prev
     return(a)
   }
   pack <- c(rca_evidence_pack(eff, state), .rca_search_facts(found))
@@ -785,7 +817,10 @@ rca_search_evidence <- function(a, eff, state, cfg, roles, language = "", ctx = 
   # The judge could not weigh the new evidence: the earlier judgement stands
   # (its calls are still on record), with the findings shown beside it.
   a$usage <- b$usage
-  a$notes <- c(b$notes, paste0("The judge could not weigh the evidence found (", b$error, "); the earlier judgement stands."))
+  a$roles$judge$answered_by <- b$roles$judge$answered_by %||% a$roles$judge$answered_by
+  a$notes <- c(b$notes, paste0("The judge could not weigh the evidence found (", b$error, "); the earlier judgement stands",
+                               if (!is.null(prev)) ", with the earlier search's findings it cites" else "", "."))
+  if (!is.null(prev)) a$search <- prev   # the new findings were numbered afresh: showing them would mislabel the cited ones
   a
 }
 
@@ -852,14 +887,15 @@ rca_estimate <- function(n, cfg, roles, pack_chars = 6000, search = FALSE, analy
   base <- pack_chars / 4 + 900
   price <- function(r) .rca_price(cfg, roles[[r]]$provider, roles[[r]]$model)
   usd <- 0; calls <- 0L
+  jt <- if (rca_role_thinks(cfg, roles$judge)) 3 else 1   # a thinking judge's reasoning is billed as output
   if (analyse) {
-    parts <- list(analyst = c(base, 2500), challenger = c(base + 900, 1500), judge = c(base + 1500, 3000))
+    parts <- list(analyst = c(base, 2500), challenger = c(base + 900, 1500), judge = c(base + 1500, 3000 * jt))
     usd <- sum(vapply(names(parts), function(r) .rca_usd(price(r), parts[[r]][1], parts[[r]][2]), 0))
     calls <- 3L
   }
   if (isTRUE(search) && !is.null(roles$searcher)) {
     usd <- usd + RCA_SEARCH_CAUSES * .rca_usd(price("searcher"), 1000, 1500) +
-      .rca_usd(price("judge"), 6000, 1200) + .rca_usd(price("judge"), base + 3500, 3000)
+      .rca_usd(price("judge"), 6000, 1200 * jt) + .rca_usd(price("judge"), base + 3500, 3000 * jt)
     calls <- calls + RCA_SEARCH_CAUSES + 2L
   }
   list(calls = calls * as.integer(n), low = round(usd * n * 0.6, 3), high = round(usd * n * 1.6, 3))
@@ -867,22 +903,31 @@ rca_estimate <- function(n, cfg, roles, pack_chars = 6000, search = FALSE, analy
 
 # ---- report -----------------------------------------------------------------------------------
 .rca_h <- function(x) htmltools::htmlEscape(x %||% "")
+RCA_ASSUMPTION_RED <- "#C62828"   # assumptions, and causes that rest on one
 .rca_ul <- function(x) if (length(x)) paste0("<ul>", paste0("<li>", .rca_h(x), "</li>", collapse = ""), "</ul>") else "<p><i>None given.</i></p>"
 
 #' One effect's analysis as HTML (the tab's view and the report share it).
 rca_analysis_html <- function(eff, a) {
   if (is.null(a)) return("<p><i>Not analysed yet.</i></p>")
   head <- paste0("<h2>", .rca_h(a$effect_id), ": ", .rca_h(eff$statement %||% a$statement), "</h2>",
-                 "<p class='doc-meta'>", .rca_h(RCA_KINDS[[a$kind %||% eff$kind]]), if (isTRUE(a$stale)) " -- the effect was edited after this analysis" else "", "</p>")
+                 "<p class='doc-meta'>", .rca_h(RCA_KINDS[[a$kind %||% eff$kind %||% "observed"]] %||% ""),
+                 if (isTRUE(a$stale)) paste0(" -- the effect was edited after this analysis",
+                   if (nzchar(a$statement %||% "") && !identical(a$statement, eff$statement)) paste0(", which was of: \u201c", .rca_h(a$statement), "\u201d") else "",
+                   "; analyse it again") else "", "</p>")
   if (!isTRUE(a$ok)) return(paste0(head, "<p><b>The analysis failed:</b> ", .rca_h(a$error %||% "unknown error"), "</p>"))
   st_col <- c(LIKELY = "#2E7D32", POSSIBLE = "#1565C0", UNLIKELY = "#8a949c", RULED_OUT = "#B23B3B")
+  # The why-chain in bold and assumptions in red (the user's request,
+  # 2026-12-24): the chain is the argument, the assumptions are what it rests on
+  # without evidence.
+  red <- RCA_ASSUMPTION_RED
   rows <- vapply(names(a$causes), function(id) { c <- a$causes[[id]]
     paste0("<tr><td style='white-space:nowrap'>", id, "</td><td>", .rca_h(c$category), "</td><td><b>", .rca_h(c$cause), "</b><br><span style='color:#5B6B7A'>",
            .rca_h(c$mechanism), "</span>",
-           if (length(c$why_chain)) paste0("<br><small>Why-chain: ", paste(.rca_h(c$why_chain), collapse = " &rarr; "), "</small>") else "",
+           if (length(c$why_chain)) paste0("<br><small><b>Why-chain: ", paste(.rca_h(c$why_chain), collapse = " &rarr; "), "</b></small>") else "",
+           if (length(c$assumptions)) paste0("<br><small style='color:", red, "'>Assumptions: ", paste(.rca_h(c$assumptions), collapse = "; "), "</small>") else "",
            if (nzchar(c$objection %||% "")) paste0("<br><small><i>Objection: ", .rca_h(c$objection), "</i></small>") else "",
            "</td><td style='color:", st_col[[c$status]], "'><b>", gsub("_", " ", c$status), "</b>",
-           if (nzchar(c$rule %||% "")) paste0("<br><small>by rule: ", .rca_h(c$rule), "</small>") else "", "</td><td>",
+           if (nzchar(c$rule %||% "")) paste0("<br><small>by rule: ", .rca_h(c$rule), "</small>") else "", "</td><td", if (identical(c$basis, "assumption")) paste0(" style='color:", red, "'") else "", ">",
            .rca_h(c$basis), "</td><td>", .rca_h(paste(ifelse(c$supports %in% (c$direct %||% character(0)), paste0(c$supports, " (direct)"), c$supports),
                                                      collapse = ", ")), "</td><td>",
            .rca_h(paste(c$contradicts, collapse = ", ")), "</td><td>", .rca_h(c$test), "</td></tr>") }, "")

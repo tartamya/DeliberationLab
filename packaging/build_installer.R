@@ -99,8 +99,10 @@ say("3/7 copying the app")
 app_to <- file.path(stage, "app")
 dir.create(app_to, recursive = TRUE, showWarnings = FALSE)
 if (!file.copy(file.path(proj, "app.R"), file.path(app_to, "app.R"))) fail("could not copy app.R")
-robocopy(file.path(proj, "R"), file.path(app_to, "R"), c("/XF", "*.rds", "*.RData"))
-robocopy(file.path(proj, "www"), file.path(app_to, "www"))
+# /MIR: a file removed from the project is removed from the staging copy too,
+# even when the old staging folder could not be fully cleared (a locked file).
+robocopy(file.path(proj, "R"), file.path(app_to, "R"), c("/MIR", "/XF", "*.rds", "*.RData"))
+robocopy(file.path(proj, "www"), file.path(app_to, "www"), "/MIR")
 robocopy(file.path(proj, "config"), file.path(app_to, "config"), c("/XF", "secrets.R", "keys.txt", "roles.backup-*.json", "*.rds"))
 file.copy(file.path(proj, "README.md"), file.path(app_to, "README.md"))
 

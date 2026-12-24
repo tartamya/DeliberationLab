@@ -603,7 +603,7 @@ test_that("the job's progress shows under the step that started it, not at the t
   expect_lt(regexpr('actionButton("rca_find"', ui, fixed = TRUE), regexpr('uiOutput("rca_job_status_find")', ui, fixed = TRUE))
   expect_lt(regexpr('uiOutput("rca_job_status_find")', ui, fixed = TRUE), regexpr('h5("2. Effects")', ui, fixed = TRUE))
   expect_lt(regexpr('actionButton("rca_run"', ui, fixed = TRUE), regexpr('uiOutput("rca_job_status_run")', ui, fixed = TRUE))
-  expect_lt(regexpr('uiOutput("rca_job_status_run")', ui, fixed = TRUE), regexpr('h5("Results")', ui, fixed = TRUE))
+  expect_lt(regexpr('uiOutput("rca_job_status_run")', ui, fixed = TRUE), regexpr('h5("Results"', ui, fixed = TRUE))
   expect_match(src, 'uiOutput("rca_job_status_search")', fixed = TRUE)
   for (w in c("find", "run", "search")) expect_match(src, sprintf('rv$rca_job_where <- "%s"', w), fixed = TRUE)
 })
@@ -686,4 +686,186 @@ test_that("the tab records each analysis's cost and shows it with the result", {
     expect_equal(c2$calls, 3 + sum(calls$roles %in% c("searcher", "abstract")) + 1)
     expect_true("searcher" %in% c2$by_role$role)
   })
+})
+
+# ---- the judge's model (2026-12-24) --------------------------------------------------------
+test_that("a thinking judge gets room to think; the estimate and the warnings allow for it", {
+  budgets <- list(); orig <- get("llm_json", envir = globalenv())
+  assign("llm_json", function(cfg, provider_id, messages, api_key, max_tokens = 4000, model = NULL, ...) {
+    budgets[[length(budgets) + 1]] <<- list(p = provider_id, m = model, t = max_tokens)
+    sys <- messages[[1]]$content
+    p <- if (grepl("analyst", sys)) CAUSES else if (grepl("challenger", sys)) CRIT else JUDGE
+    list(ok = TRUE, parsed = p, provider = provider_id, model = model %||% "m", usage = list())
+  }, envir = globalenv())
+  withr::defer(assign("llm_json", orig, envir = globalenv()))
+  roles <- ROLES; roles$judge <- list(provider = "glm", key = "k", model = "glm-5.4")      # thinks
+  eff <- rca_effect("X"); eff$effect_id <- "EFF-01"
+  a <- rca_analyse_effect(eff, rca_state(), CFG, roles)
+  expect_equal(vapply(budgets, function(b) b$t, 0), c(META_MAX_TOKENS, META_MAX_TOKENS, RCA_THINK_TOKENS))
+  expect_equal(budgets[[3]]$m, "glm-5.4"); expect_equal(a$roles$judge$model, "glm-5.4")
+  expect_true(rca_think_room(CFG, "glm", "glm-5.4"))                       # 131k ceiling
+  expect_false(rca_think_room(CFG, "deepseek", "deepseek-reasoner"))       # 8,192
+  expect_true(rca_think_room(CFG, "deepseek", "deepseek-chat"))            # does not think
+  fast <- rca_estimate(1, CFG, list(analyst = list(provider = "deepseek"), challenger = list(provider = "mistral"),
+                                    judge = list(provider = "glm", model = "glm-5.3-flash")))
+  er <- list(analyst = list(provider = "deepseek"), challenger = list(provider = "mistral"), judge = list(provider = "glm", model = "glm-5.3-flash"))
+  expect_true(model_thinks(CFG, "glm", "glm-5.3-flash"))
+  cfg0 <- CFG; i <- which(vapply(cfg0$providers, function(p) p$id, "") == "glm")
+  cfg0$providers[[i]]$thinking_models <- list()                            # the same model, not thinking
+  expect_gt(rca_estimate(1, CFG, er)$high, rca_estimate(1, cfg0, er)$high)  # the reasoning is priced in
+})
+
+test_that("the tab has a judge model picker that defaults to the fast model and reaches the job", {
+  src <- paste(readLines(file.path(APP, "app.R"), warn = FALSE), collapse = "\n")
+  expect_match(src, 'selectInput("rca_judge_model", "Judge model"', fixed = TRUE)
+  expect_match(src, "roles$judge$model <- rca_judge_model()", fixed = TRUE)
+  expect_match(src, "caps replies at %s tokens", fixed = TRUE)
+  e <- load_app_env()
+  seen <- list(); orig <- get("llm_json", envir = e)
+  assign("llm_json", function(cfg, provider_id, messages, api_key, model = NULL, ...) {
+    seen[[length(seen) + 1]] <<- list(p = provider_id, m = model)
+    sys <- messages[[1]]$content
+    p <- if (grepl("analyst", sys)) CAUSES else if (grepl("challenger", sys)) CRIT else JUDGE
+    list(ok = TRUE, parsed = p, provider = provider_id, model = model %||% "m", usage = list())
+  }, envir = e)
+  withr::defer(assign("llm_json", orig, envir = e))
+  st <- rca_state()
+  shiny::testServer(e$server, {
+    rca_inputs(session)
+    rv$history <- st$history; rv$consensus <- st$consensus; rv$cae <- st$cae
+    rv$rca <- rca_add_effect(rca_new("t"), eff_s())
+    session$setInputs(rca_judge = "glm", rca_judge_model = "glm-5.4", rca_table_rows_selected = 1, rca_search = FALSE)
+    expect_match(paste(as.character(output$rca_run_estimate$html)), "judge's model thinks")
+    session$setInputs(rca_run = 1)
+    expect_equal(seen[[3]]$p, "glm"); expect_equal(seen[[3]]$m, "glm-5.4")
+    expect_null(seen[[1]]$m)                                               # the analyst keeps its fast default
+    session$setInputs(rca_judge_model = "not-a-model", rca_run = 2)
+    expect_null(seen[[6]]$m)                                               # unknown: the fast default
+  })
+})
+
+test_that("every analysed effect can be chosen in the results picker, which says how many there are", {
+  e <- load_app_env()
+  stub_rca(where = e)
+  st <- rca_state()
+  shiny::testServer(e$server, {
+    rca_inputs(session)
+    rv$history <- st$history; rv$consensus <- st$consensus; rv$cae <- st$cae
+    session$setInputs(rca_find = 1)
+    session$setInputs(rca_table_rows_selected = c(1, 2, 3), rca_search = FALSE, rca_run = 1)
+    expect_setequal(names(rv$rca$analyses), c("EFF-01", "EFF-02", "EFF-03"))
+    for (x in list(c("EFF-01", "Patients stop metformin early"), c("EFF-02", "Uncontrolled blood sugar"),
+                   c("EFF-03", "Panel split on B12 screening"))) {
+      session$setInputs(rca_view_id = x[1])
+      expect_match(paste(as.character(output$rca_view$html)), x[2])
+    }
+  })
+  src <- paste(readLines(file.path(APP, "app.R"), warn = FALSE), collapse = "\n")
+  expect_match(src, 'sprintf("Effect (%d analysed \\u2014 choose one)", length(ids))', fixed = TRUE)
+  expect_match(src, 'paste0(i, ": ", substr(r$effects[[i]]$statement', fixed = TRUE)
+})
+
+# ---- bug check (2026-12-24) ----------------------------------------------------------------
+test_that("a role with no model chosen thinks only if the provider's fast default does", {
+  expect_false(rca_role_thinks(CFG, list(provider = "mistral")))           # default thinks, but a fast model is used
+  expect_true(rca_role_thinks(CFG, list(provider = "glm", model = "glm-5.4")))
+  expect_false(rca_role_thinks(CFG, list(provider = "")))
+  cfg1 <- CFG; i <- which(vapply(cfg1$providers, function(p) p$id, "") == "deepseek")
+  cfg1$providers[[i]]$thinking_models <- as.list(provider_models(cfg1, "deepseek")$models)   # every model thinks
+  expect_true(rca_role_thinks(cfg1, list(provider = "deepseek")))
+  budgets <- numeric(0); orig <- get("llm_json", envir = globalenv())
+  assign("llm_json", function(cfg, provider_id, messages, api_key, max_tokens = 4000, ...) {
+    budgets <<- c(budgets, max_tokens)
+    sys <- messages[[1]]$content
+    p <- if (grepl("analyst", sys)) CAUSES else if (grepl("challenger", sys)) CRIT else JUDGE
+    list(ok = TRUE, parsed = p, provider = provider_id, model = "m", usage = list())
+  }, envir = globalenv())
+  withr::defer(assign("llm_json", orig, envir = globalenv()))
+  eff <- rca_effect("X"); eff$effect_id <- "EFF-01"
+  rca_analyse_effect(eff, rca_state(), cfg1, ROLES)
+  expect_equal(budgets[1], RCA_THINK_TOKENS)                                # the deepseek analyst gets room
+})
+
+test_that("searching again keeps the earlier findings when the new search adds nothing or cannot be weighed", {
+  calls <- stub_search()
+  r <- rca_add_effect(rca_new("t"), eff_s())
+  r <- rca_analyse(r, rca_state(), CFG, ROLES_S, "EFF-01", search = TRUE, ctx = list())
+  a1 <- r$analyses[["EFF-01"]]; expect_equal(length(a1$search$findings), 3L)
+  calls <- stub_search(searcher_fail = TRUE)                               # nothing found this time
+  a2 <- rca_search(r, rca_state(), CFG, ROLES_S, "EFF-01", ctx = list())$analyses[["EFF-01"]]
+  expect_identical(a2$search, a1$search); expect_identical(a2$causes, a1$causes)
+  expect_true(any(grepl("earlier search's findings are kept", a2$notes, fixed = TRUE)))
+  calls <- stub_search(); inner <- get("llm_json", envir = globalenv())   # found again, but the judge is down
+  assign("llm_json", function(cfg, provider_id, messages, api_key, ...) {
+    sys <- messages[[1]]$content
+    if (!grepl("You search the published literature|ABSTRACT CHECKER", sys)) return(list(ok = FALSE, error = "judge down", parsed = NULL, provider = provider_id))
+    inner(cfg, provider_id, messages, api_key, ...)
+  }, envir = globalenv())
+  a3 <- rca_search(r, rca_state(), CFG, ROLES_S, "EFF-01", ctx = list())$analyses[["EFF-01"]]
+  expect_identical(a3$search$findings, a1$search$findings)                 # the cited S-numbers still match
+  expect_identical(a3$pack, a1$pack)
+  expect_true(any(grepl("with the earlier search's findings it cites", a3$notes, fixed = TRUE)))
+})
+
+test_that("an analysis of an edited effect says what it analysed, cannot be searched, and the picker flags it", {
+  e <- load_app_env()
+  stub_rca(where = e)
+  st <- rca_state()
+  shiny::testServer(e$server, {
+    rca_inputs(session)
+    rv$history <- st$history; rv$consensus <- st$consensus; rv$cae <- st$cae
+    rv$rca <- rca_add_effect(rca_new("t"), eff_s())
+    session$setInputs(rca_table_rows_selected = 1, rca_search = FALSE, rca_run = 1)
+    rv$rca <- rca_edit_effect(rv$rca, "EFF-01", statement = "Patients skip doses")
+    session$setInputs(rca_view_id = "EFF-01")
+    h <- paste(as.character(output$rca_view$html))
+    expect_match(h, "edited after this analysis, which was of", fixed = TRUE)
+    expect_match(h, "Patients stop metformin early", fixed = TRUE)
+    n <- length(rv$rca$analyses[["EFF-01"]]$usage)
+    session$setInputs(rca_search_one = 1)
+    expect_equal(length(rv$rca$analyses[["EFF-01"]]$usage), n)              # no search on the old causes
+  })
+  src <- paste(readLines(file.path(APP, "app.R"), warn = FALSE), collapse = "\n")
+  expect_match(src, "(effect edited since: analyse again)", fixed = TRUE)
+})
+
+test_that("a re-adjudication while the job runs: the job's effects are linked to the new claim ids", {
+  e <- load_app_env()
+  calls <- stub_rca(where = e)
+  st <- rca_state()
+  shiny::testServer(e$server, {
+    rca_inputs(session)
+    rv$history <- st$history; rv$consensus <- st$consensus; rv$cae <- st$cae
+    session$setInputs(rca_find = 1)
+    expect_true("CLM-000001" %in% rv$rca$effects[["EFF-01"]]$claim_ids)
+    inner <- get("llm_json", envir = e)
+    assign("llm_json", function(cfg, provider_id, messages, ...) {          # the claims are renumbered mid-job
+      if (!identical(names(rv$cae$claims)[1], "CLM-000101")) {
+        cae2 <- rv$cae; names(cae2$claims) <- sub("CLM-0000", "CLM-0001", names(cae2$claims)); rv$cae <- cae2 }
+      inner(cfg, provider_id, messages, ...)
+    }, envir = e)
+    session$setInputs(rca_table_rows_selected = 1, rca_search = FALSE, rca_run = 1)
+    expect_true(isTRUE(rv$rca$analyses[["EFF-01"]]$ok))
+    expect_equal(rv$rca$effects[["EFF-01"]]$claim_ids, "CLM-000101")
+    expect_equal(rca_evidence_status(rv$rca$effects[["EFF-01"]], rv$cae), "Supported")
+  })
+})
+
+test_that("ticks and the results focus are cleared with the debate they belong to", {
+  src <- paste(readLines(file.path(APP, "app.R"), warn = FALSE), collapse = "\n")
+  expect_match(src, "rv$rca_sel_ids <- character(0); rv$rca_focus <- NULL  # (EFF-01 of the next debate is another effect)", fixed = TRUE)
+  expect_match(src, "rv$rca_edit <- NULL; rv$rca_sel_ids <- character(0); rv$rca_focus <- NULL", fixed = TRUE)
+})
+
+test_that("the why-chain is bold and assumptions are red (the user's request, 2026-12-24)", {
+  cz <- CAUSES; cz$causes[[1]]$assumptions <- list("Patients start at full dose", "GI upset is reported")
+  stub_rca(causes = cz)
+  r <- rca_analyse(rca_add_effect(rca_new("t"), eff_s()), rca_state(), CFG, ROLES, "EFF-01")
+  a <- r$analyses[["EFF-01"]]
+  h <- rca_analysis_html(r$effects[["EFF-01"]], a)
+  expect_match(h, "<b>Why-chain: Stop early &rarr; GI upset &rarr; No titration</b>", fixed = TRUE)
+  expect_match(h, paste0("<small style='color:", RCA_ASSUMPTION_RED, "'>Assumptions: Patients start at full dose; GI upset is reported</small>"), fixed = TRUE)
+  expect_equal(a$causes$C3$basis, "assumption")                            # nothing supports it
+  expect_match(h, paste0("<td style='color:", RCA_ASSUMPTION_RED, "'>assumption</td>"), fixed = TRUE)
+  expect_match(rca_report_text(r), "Assumptions: Patients start at full dose", fixed = TRUE)
 })

@@ -457,7 +457,10 @@ analyses the ones you tick for their causes. Load a saved debate first
    unclear matches and sources that could not be checked go into the evidence
    pack as weak facts. The judge then weighs the causes again with the larger
    pack, under the same fixed rules. If the judge fails at that point, the
-   earlier judgement stands. The searcher has no fallback, because a model
+   earlier judgement stands. When you search an effect again and the new search
+   finds nothing usable (or the judge cannot weigh it), the earlier search's
+   findings stay, because the judgement cites them. An effect edited after its
+   analysis must be analysed again before it can be searched. The searcher has no fallback, because a model
    without web search would invent sources. The lookups have 4 minutes per
    effect (`RCA_LOOKUP_SECS`).
 
@@ -476,6 +479,22 @@ provider fails twice is handed to its fallbacks for the rest of the job. The
 effects and analyses are saved with the debate; a new run clears them. **RCA
 report (PDF)** contains every analysed effect: causes and statuses, the causes
 by heading (the fishbone), tests, actions, missing data and the evidence pack.
+
+**Judge model.** Under the role pickers, the judge's model defaults to the
+provider's fast model; thinking models are marked *(thinks: slow)*. A thinking
+judge gets a 32k output budget (clamped to the provider's ceiling), and the tab
+warns when the provider caps replies below 16k. A side-by-side test on the
+metformin effect (2026-12-24), with the same causes and evidence for each judge:
+
+| Judge | Result | Time | Cost |
+|---|---|---|---|
+| Mistral Medium 3.5 (fast) | 4 causes proposed *likely* on a "direct" fact that only restated the effect (the rules caught it); 9 contradiction marks, 2 causes ruled out on doubtful contradictions | ~25 s | ~$0.02 |
+| Mistral Large 4 (thinks, 8k ceiling) | no answer: all 8,192 tokens spent reasoning | 76 s | $0.02 |
+| GLM-5.4 (thinks, 131k ceiling) | no overreach, no rule needed to step in, 2 contradiction marks, no false "direct" | ~4.5 min | ~$0.13 |
+
+So a thinking judge on a provider with room is clearly more careful, at about 5x
+the cost and 10x the time; the fast judge stays the default, with the rules as
+its safety net. Use a thinking judge for the analyses that matter.
 
 Known limits: a deliberation is expert opinion, not incident data. The tab can
 narrow down the cause and say which test would decide it, but only facts you
