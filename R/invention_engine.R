@@ -15,7 +15,7 @@
 # separate from the claim engine's `cae`, so debates are untouched.
 #
 # Calls (all through llm_json): brief 1; per seat 2 (ideas, cross-pollination)
-# + 1 vote; merge 1; search queries 1 per 15 ideas; prior-art comparison 1 per
+# + 1 vote; merge 1 (more when the ideas exceed the judge's window: see 4.); search queries 1 per 15 ideas; prior-art comparison 1 per
 # idea. Searches (Crossref, Semantic Scholar, OpenAlex if keyed) are free and
 # reuse the source-check machinery: cache, rate pacing, circuit breaker, budget.
 
@@ -608,24 +608,127 @@ inv_generate_round2 <- function(inv, cfg, seats, n = 2, language = "", progress 
 
 # ---- 4. merging duplicates ------------------------------------------------------------------------------
 
-#' One judge call names groups of ideas with essentially the same mechanism;
-#' the first of each group is kept and credited to every seat in the group.
-inv_merge_duplicates <- function(inv, cfg, judge, language = "") {
+# The judge names groups of ideas with essentially the same mechanism; the
+# first of each group is kept and credited to every seat in the group.
+#
+# Batching (the user's request, 2026-12-24): when the ideas do not fit the
+# judge's context window in one call, they are split into batches of half the
+# room and every PAIR of batches is compared in its own call -- so two
+# duplicates in different batches still meet. Adjacent pairs go first, so every
+# batch is compared with itself early; past INV_MERGE_MAX_CALLS the ideas are
+# shortened (mechanism to 200 characters) and, if that is still too many,
+# the remaining pairs are skipped and noted.
+#
+# A reply cut off mid-JSON (after llm_chat's budget retry, the JSON repair and
+# the fallbacks) is not wasted: every group whose id list is complete in it is
+# used.
+INV_MERGE_REPLY <- 2000L          # output room kept for the reply: a list of id groups
+INV_MERGE_MAX_CALLS <- 15L        # most calls one merge may make
+INV_MERGE_CTX_DEFAULT <- 128000   # a provider with no context_window in providers.json
+INV_MERGE_SHORT_MECH <- 200L      # mechanism characters kept when the ideas are shortened
+
+#' Input tokens of ideas one merge call can hold on this judge.
+inv_merge_room <- function(cfg, judge) {
+  prov <- provider_by_id(cfg, judge$provider %||% "")
+  ctx <- suppressWarnings(as.numeric(prov$context_window %||% NA)); if (length(ctx) != 1 || is.na(ctx)) ctx <- INV_MERGE_CTX_DEFAULT
+  m <- judge$model %||% meta_default_model(cfg, judge$provider %||% "")
+  reply <- if (model_thinks(cfg, judge$provider %||% "", m)) 4L * INV_MERGE_REPLY else INV_MERGE_REPLY
+  sys <- llm_count_tokens(build_inv_merge_messages(list())[[1]]$content)
+  as.integer(max(500, ctx - reply - sys - 768 - 200))    # 768: llm_chat's headroom; 200: message framing
+}
+
+.inv_merge_short <- function(ideas) lapply(ideas, function(i) {
+  i$mechanism <- substr(i$mechanism %||% "", 1, INV_MERGE_SHORT_MECH); i$novel_element <- ""; i })
+
+# Split idea ids into batches of at most `half` tokens (an idea bigger than
+# that gets a batch of its own).
+.inv_merge_batches <- function(ideas, half) {
+  tok <- vapply(ideas, function(i) llm_count_tokens(.inv_idea_line(i, full = TRUE)) + 1L, integer(1))
+  out <- list(); cur <- character(0); n <- 0L
+  for (id in names(ideas)) {
+    if (length(cur) && n + tok[[id]] > half) { out[[length(out) + 1]] <- cur; cur <- character(0); n <- 0L }
+    cur <- c(cur, id); n <- n + tok[[id]]
+  }
+  if (length(cur)) out[[length(out) + 1]] <- cur
+  out
+}
+
+#' The calls a merge will make: a list of idea-id vectors, plus whether the
+#' ideas were shortened and how many batch pairs were left out.
+inv_merge_plan <- function(ideas, cfg, judge, max_calls = INV_MERGE_MAX_CALLS) {
+  room <- inv_merge_room(cfg, judge)
+  plan_for <- function(ideas) {
+    tot <- sum(vapply(ideas, function(i) llm_count_tokens(.inv_idea_line(i, full = TRUE)) + 1L, integer(1)))
+    if (tot <= room) return(list(calls = list(names(ideas)), batches = 1L, pairs = 1L))
+    b <- .inv_merge_batches(ideas, room %/% 2L)
+    if (length(b) == 1) return(list(calls = b, batches = 1L, pairs = 1L))
+    pr <- utils::combn(length(b), 2)
+    pr <- pr[, order(pr[2, ] - pr[1, ], pr[1, ]), drop = FALSE]          # adjacent pairs first
+    list(calls = lapply(seq_len(ncol(pr)), function(k) c(b[[pr[1, k]]], b[[pr[2, k]]])), batches = length(b), pairs = ncol(pr))
+  }
+  p <- plan_for(ideas); short <- FALSE
+  if (length(p$calls) > max_calls) { ideas <- .inv_merge_short(ideas); p <- plan_for(ideas); short <- TRUE }
+  skipped <- max(0L, length(p$calls) - max_calls)
+  list(calls = utils::head(p$calls, max_calls), ideas = ideas, short = short, skipped = skipped,
+       batches = p$batches, pairs = p$pairs, room = room)
+}
+
+#' The groups whose id list is complete in a reply cut off mid-JSON.
+inv_salvage_groups <- function(text) {
+  t <- paste(text %||% "", collapse = "\n"); if (!nzchar(t)) return(list())
+  m <- regmatches(t, gregexpr('"ids"\\s*:\\s*\\[[^]]*\\]', t, perl = TRUE))[[1]]
+  lapply(m, function(x) { body <- sub('^"ids"', "", x)
+    list(ids = gsub('"', "", regmatches(body, gregexpr('"[^"]+"', body))[[1]], fixed = TRUE)) })
+}
+
+inv_merge_duplicates <- function(inv, cfg, judge, language = "", progress = NULL) {
   act <- inv_active(inv)
   if (length(act) < 2) return(inv)
-  r <- .inv_llm(cfg, judge, build_inv_merge_messages(act, language))
-  inv <- .inv_use(inv, r, "invention merge", judge)
-  if (!isTRUE(r$ok) || is.null(r$parsed)) { inv$notes <- c(inv$notes, paste0("Merging duplicates failed (", .inv_fail(r), "); all ideas kept.")); return(inv) }
-  used <- character(0)
-  for (g in r$parsed$groups %||% list()) {
-    ids <- unique(intersect(.cae_chr(if (is.list(g)) g$ids %||% g else g), names(act)))
-    ids <- setdiff(ids, used)
-    if (length(ids) < 2) next
-    keep <- ids[1]; used <- c(used, ids)
-    for (d in ids[-1]) {
-      inv$ideas[[d]]$merged_into <- keep
-      inv$ideas[[keep]]$seats <- unique(c(inv$ideas[[keep]]$seats, inv$ideas[[d]]$seats))
-      inv$ideas[[keep]]$merged_from <- c(inv$ideas[[keep]]$merged_from, d)
+  plan <- inv_merge_plan(act, cfg, judge)
+  n <- length(plan$calls)
+  if (n > 1) inv$notes <- c(inv$notes, sprintf(
+    "Merging duplicates: the %d ideas did not fit %s's context window in one call; %d batches were compared in pairs (%d call%s)%s.",
+    length(act), judge$provider %||% "the judge", plan$batches, n, if (n == 1) "" else "s",
+    if (plan$short) ", with each idea's mechanism shortened" else ""))
+  if (plan$skipped) inv$notes <- c(inv$notes, sprintf(
+    "Merging duplicates: %d of %d batch pairs were not compared (at most %d calls), so duplicates between them may remain.",
+    plan$skipped, plan$pairs, INV_MERGE_MAX_CALLS))
+  keeper <- function(id) { seen <- id
+    while (!is.null(k <- inv$ideas[[id]]$merged_into) && !(k %in% seen)) { id <- k; seen <- c(seen, k) }
+    id }
+  for (k in seq_len(n)) {
+    ids_k <- plan$calls[[k]]
+    if (n > 1 && is.function(progress)) progress(sprintf("Merging duplicate ideas (comparison %d of %d)...", k, n))
+    r <- .inv_llm(cfg, judge, build_inv_merge_messages(plan$ideas[ids_k], language))
+    inv <- .inv_use(inv, r, "invention merge", judge)
+    groups <- if (!is.null(r$parsed)) r$parsed$groups %||% list() else inv_salvage_groups(r$text)
+    where <- if (n > 1) sprintf(" (comparison %d of %d)", k, n) else ""
+    if (is.null(r$parsed)) {
+      if (length(groups)) inv$notes <- c(inv$notes, sprintf("Merging duplicates%s: the reply was cut off; the %d complete group%s in it %s used.",
+                                                            where, length(groups), if (length(groups) == 1) "" else "s", if (length(groups) == 1) "was" else "were"))
+      else {
+        inv$notes <- c(inv$notes, paste0("Merging duplicates", where, " failed (", .inv_fail(r), ")",
+                                         if (n > 1) "; those ideas were not compared with each other." else "; all ideas kept."))
+        next
+      }
+    }
+    earlier <- names(inv$ideas)[vapply(inv$ideas, function(i) length(i$merged_from) > 0, NA)]   # keepers from earlier calls
+    used <- character(0)
+    for (g in groups) {
+      ids <- unique(intersect(.cae_chr(if (is.list(g)) g$ids %||% g else g), ids_k))
+      # An idea merged by an earlier call stands for its keeper (duplicates across
+      # batches); within one reply, an idea already grouped is not regrouped.
+      ids <- setdiff(unique(vapply(ids, function(i) if (i %in% used) i else keeper(i), "")), used)
+      if (length(ids) < 2) next
+      keep <- if (any(ids %in% earlier)) ids[ids %in% earlier][1] else ids[1]   # no chains of keepers
+      used <- c(used, ids)
+      for (d in setdiff(ids, keep)) {
+        inv$ideas[[d]]$merged_into <- keep
+        inv$ideas[[keep]]$seats <- unique(c(inv$ideas[[keep]]$seats, inv$ideas[[d]]$seats))
+        for (c0 in inv$ideas[[d]]$merged_from) inv$ideas[[c0]]$merged_into <- keep   # d's own duplicates follow it
+        inv$ideas[[keep]]$merged_from <- unique(c(inv$ideas[[keep]]$merged_from, d, inv$ideas[[d]]$merged_from))
+        inv$ideas[[d]]$merged_from <- NULL
+      }
     }
   }
   inv
@@ -926,7 +1029,7 @@ inv_run_phase1 <- function(inv, cfg, seats, judge, n1 = 3, n2 = 2, shortlist_n =
   inv <- inv_generate_round2(inv, cfg, seats, n2, language, progress, swap_providers = swap_providers)
   pr2 <- inv$round2$providers %||% character(0)
   if (is.function(progress)) progress("Merging duplicate ideas...")
-  inv <- inv_merge_duplicates(inv, cfg, judge, language)
+  inv <- inv_merge_duplicates(inv, cfg, judge, language, progress)
   inv <- inv_prior_art(inv, cfg, judge, ctx, online, language, progress)
   inv <- inv_vote(inv, cfg, seats, language = language, progress = progress)
   inv <- inv_shortlist(inv, shortlist_n)
@@ -965,9 +1068,13 @@ inv_estimate <- function(cfg, seats, judge, n1 = 3, n2 = 2, online = TRUE) {
     p2 <- price(r2[[k]]$provider, r2[[k]]$model)
     cost(p, 1800, 2200) + (if (n2 > 0) cost(p2, 1800 + 120 * length(seats) * n1, 1600) else 0) + cost(p, 1500 + 150 * ideas, 700) }, numeric(1)))
   jp <- price(judge$provider, judge$model)
-  judge_usd <- cost(jp, 150 * ideas + 800, 600) + ideas * cost(jp, if (online) 4500 else 1200, 900) + if (online) cost(jp, ideas * 300, ideas * 120) else 0
+  # the merge: one call, or one per pair of batches when the ideas exceed the judge's window
+  tot <- 250 * ideas; room <- inv_merge_room(cfg, judge)
+  nb <- if (tot <= room) 1 else ceiling(tot / (room %/% 2))
+  n_merge <- if (nb <= 1) 1 else min(choose(nb, 2), INV_MERGE_MAX_CALLS)
+  judge_usd <- n_merge * cost(jp, min(tot, room) + 800, 600) + ideas * cost(jp, if (online) 4500 else 1200, 900) + if (online) cost(jp, ideas * 300, ideas * 120) else 0
   usd <- seat_usd + judge_usd
-  calls <- length(seats) * (2 + (n2 > 0)) + 1 + ceiling(ideas) + if (online) ceiling(ideas / INV_QUERY_BATCH) else 0
+  calls <- length(seats) * (2 + (n2 > 0)) + n_merge + ceiling(ideas) + if (online) ceiling(ideas / INV_QUERY_BATCH) else 0
   list(calls = as.integer(round(calls)), ideas = as.integer(round(ideas)), low = round(usd * 0.6, 2), high = round(usd * 1.8, 2),
        minutes = round((length(seats) * 3 * 15 + ideas * (if (online) 12 else 6)) / 60))   # first real runs: 6 seats ~6 min
 }

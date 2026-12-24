@@ -37,6 +37,30 @@ read_keys_file <- function(path) {
   keys
 }
 
+# ---- keys the user brings (Settings: a key file, or keys remembered in the browser) ----
+# The user's request, 2026-12-24: for a hosted copy of the app, where it cannot
+# read the user's own .secrets/keys.txt. Only provider keys are taken: the
+# names are the providers' key_name (as in keys.txt), the values plain strings.
+KEYS_MAX_CHARS <- 400L
+#' The usable keys among `keys` (a named list): known names only, non-empty,
+#' no spaces, at most KEYS_MAX_CHARS. attr "ignored": how many were left out.
+keys_known <- function(cfg, keys) {
+  names_ok <- unlist(lapply(cfg$providers, function(p) if (isTRUE(p$needs_key)) p$key_name %||% p$id), use.names = FALSE)
+  out <- list(); bad <- 0L
+  for (k in names(keys %||% list())) {
+    v <- keys[[k]]
+    v <- if (is.character(v) && length(v) == 1 && !is.na(v)) trimws(v) else ""
+    if (k %in% names_ok && nzchar(v) && nchar(v) <= KEYS_MAX_CHARS && !grepl("[[:space:]]", v)) out[[k]] <- v else bad <- bad + 1L
+  }
+  attr(out, "ignored") <- bad
+  out
+}
+#' The providers' labels for some key names (for messages -- never the keys).
+keys_labels <- function(cfg, key_names) {
+  vapply(key_names, function(k) { p <- Filter(function(p) identical(p$key_name %||% p$id, k), cfg$providers)
+    if (length(p)) p[[1]]$label %||% k else k }, "", USE.NAMES = FALSE)
+}
+
 # Read one JSON file into a nested list (simplifyVector = FALSE keeps a
 # predictable list-of-lists shape regardless of how "rectangular" the data is,
 # which avoids jsonlite silently turning some arrays into data.frames and

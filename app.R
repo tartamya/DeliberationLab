@@ -131,6 +131,13 @@ resolve_api_key <- function(cfg, provider_id, ui_keys = list(), file_keys = NULL
   ""
 }
 
+# Keys remembered in the browser (Settings > API keys): store them in the
+# page's localStorage, or -- with no keys -- remove the stored copy.
+keys_browser_send <- function(session, keys) {
+  if (length(keys)) session$sendCustomMessage("deliblab_keys_store", keys)
+  else session$sendCustomMessage("deliblab_keys_forget", TRUE)
+}
+
 # Providers usable at startup (needs no key, or a key resolves). Drives the
 # default Active Providers selection.
 available_providers <- function(cfg, ui_keys = list(), file_keys = NULL) {
@@ -225,6 +232,20 @@ ui <- page_navbar(
       "    document.body.removeChild(ta);",
       "  }",
       "});"
+    )),
+    # Keys remembered in this browser (Settings > API keys, "Remember these
+    # keys on this computer"): kept in localStorage on the user's computer,
+    # never on the server's disk, and handed to the session when it connects.
+    tags$script(HTML(
+      "(function(){",
+      "  var K='deliblab_keys';",
+      "  Shiny.addCustomMessageHandler('deliblab_keys_store', function(m){ try{ localStorage.setItem(K, JSON.stringify(m)); }catch(e){} });",
+      "  Shiny.addCustomMessageHandler('deliblab_keys_forget', function(m){ try{ localStorage.removeItem(K); }catch(e){} });",
+      "  $(document).on('shiny:connected', function(){",
+      "    var v=null; try{ v=localStorage.getItem(K); }catch(e){}",
+      "    if (v) Shiny.setInputValue('keys_remembered', v, {priority:'event'});",
+      "  });",
+      "})();"
     ))
   ),
   fillable = FALSE,
@@ -1112,10 +1133,20 @@ ui <- page_navbar(
         DTOutput("ledger_table"),
         div(style = "margin-top:6px;", actionButton("ledger_refresh", "Refresh", class = "btn-sm"),
             downloadButton("dl_ledger", "Full ledger (CSV, one row per request)", class = "btn-sm")))),
-      card(card_header("API keys (session only)"), card_body(
+      card(card_header("API keys"), card_body(
         # Must match resolve_api_key(): env var > key typed here > keys file.
-        p(class = "text-muted", "Each provider's key comes from the first of: an environment variable, a key typed here, then .secrets/keys.txt. Keys typed here last for this session only and are never saved."),
+        p(class = "text-muted", "Each provider's key comes from the first of: an environment variable, a key typed or loaded here, then .secrets/keys.txt. ",
+          "Keys typed or loaded here are used for this session and are never saved on the app's computer."),
+        # A key file from the user's own computer (the same provider=key lines as
+        # .secrets/keys.txt): read into this session, the uploaded copy deleted at once.
+        fileInput("keys_file", NULL, buttonLabel = "Load keys from a file...", placeholder = "provider=key lines, as in keys.txt",
+                  accept = c(".txt", "text/plain"), width = "100%"),
         uiOutput("key_inputs"),
+        checkboxInput("keys_remember", "Remember these keys on this computer, in this browser", value = FALSE, width = "100%"),
+        p(class = "small text-muted", style = "margin-top:-6px;",
+          "Remembered keys are kept in this browser's storage on your computer (not on the app's server) and filled in the next time ",
+          "you open the app here. Anyone who uses this computer account and browser could find them: use it only on your own computer, ",
+          "ideally with keys that have a spending limit. Untick to remove them."),
         actionButton("save_keys", "Use these keys", class = "btn-sm"),
         actionButton("test_keys", "Test keys (disable failing)", class = "btn-sm"),
         uiOutput("key_test_result"),
@@ -4967,12 +4998,27 @@ server <- function(input, output, session) {
   # =========================================================================
   # SETTINGS: keys, cache, sessions
   # =========================================================================
+  # The boxes start with the keys this session already has (a key file or
+  # remembered keys may arrive before the Settings tab is first drawn).
   output$key_inputs <- renderUI({
+    have <- isolate(rv$ui_keys)
     lapply(cfg$providers, function(p) {
       if (!isTRUE(p$needs_key)) return(NULL)
-      passwordInput(paste0("key_", p$key_name), p$label, value = "")
+      passwordInput(paste0("key_", p$key_name), p$label, value = have[[p$key_name]] %||% "")
     })
   })
+  # Keys typed, loaded from a file or remembered in the browser all go through
+  # here, so the boxes, the session's keys and the remembered copy agree.
+  # Messages name the providers, never the keys.
+  keys_remember_on <- reactiveVal(FALSE)
+  keys_store_send <- function(keys) keys_browser_send(session, keys)
+  apply_user_keys <- function(keys) {
+    rv$ui_keys <- keys
+    for (p in cfg$providers) if (isTRUE(p$needs_key))
+      updateTextInput(session, paste0("key_", p$key_name), value = keys[[p$key_name]] %||% "")
+    updateCheckboxGroupInput(session, "active_providers", selected = available_providers(cfg, keys))
+    if (isTRUE(keys_remember_on())) keys_store_send(keys)
+  }
   observeEvent(input$save_keys, {
     keys <- list()
     for (p in cfg$providers) {
@@ -4980,10 +5026,62 @@ server <- function(input, output, session) {
       v <- input[[paste0("key_", p$key_name)]]
       if (!is.null(v) && nzchar(v)) keys[[p$key_name]] <- v
     }
-    rv$ui_keys <- keys
-    updateCheckboxGroupInput(session, "active_providers", selected = available_providers(cfg, keys))
-    showNotification("Using entered keys for this session.", type = "message")
+    k <- keys_known(cfg, keys); ign <- attr(k, "ignored") %||% 0L; attr(k, "ignored") <- NULL
+    apply_user_keys(k)
+    showNotification(paste0("Using entered keys for this session.", if (isTRUE(keys_remember_on())) " They are remembered on this computer." else "",
+                            if (ign) sprintf(" %d key%s skipped: a key has no spaces and is at most %d characters.", ign, if (ign == 1) " was" else "s were", KEYS_MAX_CHARS) else ""),
+                     type = if (ign) "warning" else "message")
   })
+  # A key file from the user's computer: read, then the uploaded copy deleted
+  # at once (Shiny writes every upload to a temporary file on the app's computer).
+  observeEvent(input$keys_file, {
+    f <- input$keys_file
+    path <- f$datapath[1] %||% ""
+    on.exit(if (nzchar(path)) unlink(path), add = TRUE)
+    if (!nzchar(path) || !file.exists(path)) return()
+    if (isTRUE(file.size(path) > 64 * 1024)) { showNotification("That file is too large to be a key file.", type = "error"); return() }
+    raw <- tryCatch(read_keys_file(path), error = function(e) NULL)
+    k <- if (is.list(raw)) keys_known(cfg, raw) else structure(list(), ignored = 0L)
+    ign <- attr(k, "ignored") %||% 0L; attr(k, "ignored") <- NULL
+    if (!length(k)) {
+      showNotification(paste0("No usable keys in that file. Each line should read provider=key, as in .secrets/keys.txt",
+                              if (ign) sprintf(" (%d line%s not recognised).", ign, if (ign == 1) "" else "s") else "."), type = "error", duration = 10)
+      return()
+    }
+    keys <- rv$ui_keys %||% list(); for (n in names(k)) keys[[n]] <- k[[n]]
+    apply_user_keys(keys)
+    log_event("INFO", paste0("Keys loaded from a file for: ", paste(keys_labels(cfg, names(k)), collapse = ", "), "."))
+    showNotification(paste0("Keys loaded for: ", paste(keys_labels(cfg, names(k)), collapse = ", "), ".",
+                            if (ign) sprintf(" %d line%s not recognised and skipped.", ign, if (ign == 1) "" else "s") else "",
+                            if (isTRUE(keys_remember_on())) " They are remembered on this computer." else ""),
+                     type = "message", duration = 8)
+  })
+  # Keys remembered in this browser, sent by the page when it connects.
+  observeEvent(input$keys_remembered, {
+    raw <- tryCatch(jsonlite::fromJSON(input$keys_remembered, simplifyVector = FALSE), error = function(e) NULL)
+    k <- if (is.list(raw) && length(raw) && !is.null(names(raw))) keys_known(cfg, raw) else list()
+    attr(k, "ignored") <- NULL
+    keys_remember_on(TRUE)
+    updateCheckboxInput(session, "keys_remember", value = TRUE)
+    if (!length(k)) { keys_store_send(list()); return() }       # nothing usable: clear the stored copy
+    keys <- k; ui <- rv$ui_keys %||% list(); for (n in names(ui)) keys[[n]] <- ui[[n]]   # keys typed this session win
+    apply_user_keys(keys)
+    showNotification(paste0("Keys remembered on this computer were loaded for: ", paste(keys_labels(cfg, names(k)), collapse = ", "), "."),
+                     type = "message", duration = 6)
+  })
+  observeEvent(input$keys_remember, {
+    on <- isTRUE(input$keys_remember)
+    if (identical(on, keys_remember_on())) return()             # set by the page itself: nothing to do
+    keys_remember_on(on)
+    if (on) {
+      keys_store_send(rv$ui_keys %||% list())
+      showNotification(if (length(rv$ui_keys)) "These keys are now remembered on this computer, in this browser."
+                       else "Keys you enter or load will be remembered on this computer, in this browser.", type = "message")
+    } else {
+      keys_store_send(list())
+      showNotification("Remembered keys removed from this computer. The keys stay in use until you close the app.", type = "message")
+    }
+  }, ignoreInit = TRUE)
 
   key_test <- reactiveVal(NULL)
 

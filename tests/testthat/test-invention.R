@@ -1038,3 +1038,84 @@ test_that("a TRIZ idea records its contradiction, and the prompt demands the abs
   expect_lt(regexpr("ABSTRACT it", how), regexpr("Choose, from the 40", how))    # abstraction comes first
   expect_match(INV_METHOD_FIELDS$TRIZ_PRINCIPLES, '"contradiction"')
 })
+
+# ---- merging in batches (2026-12-24) --------------------------------------------------------------------------
+# Ideas of known size, and a judge whose context window is made small.
+mk_ideas <- function(n, mech = strrep("mechanism words ", 40)) {
+  ids <- sprintf("IDEA-%06d", seq_len(n))
+  stats::setNames(lapply(seq_len(n), function(k) list(idea_id = ids[k], title = paste("Idea", k), summary = "A way to keep vaccines cold",
+                                                     mechanism = mech, novel_element = "", seats = paste0("SEAT", k))), ids)
+}
+small_cfg <- function(ctx) { cfg <- CFG; i <- which(vapply(cfg$providers, function(p) p$id, "") == "deepseek")
+  cfg$providers[[i]]$context_window <- ctx; cfg }
+merge_stub <- function(reply, env = parent.frame()) {
+  calls <- new.env(); calls$ids <- list()
+  orig <- get("llm_json", envir = globalenv())
+  assign("llm_json", function(cfg, provider_id, messages, api_key, ...) {
+    ids <- regmatches(messages[[2]]$content, gregexpr("IDEA-[0-9]{6}", messages[[2]]$content))[[1]]
+    calls$ids[[length(calls$ids) + 1]] <- unique(ids)
+    reply(unique(ids), length(calls$ids))
+  }, envir = globalenv())
+  withr::defer(assign("llm_json", orig, envir = globalenv()), envir = env)
+  calls
+}
+okj <- function(groups) list(ok = TRUE, parsed = list(groups = groups), provider = "deepseek", model = "m", usage = list())
+
+test_that("ideas that fit go in one call; more are split into batches and every pair of batches is compared", {
+  ideas <- mk_ideas(12)
+  expect_length(inv_merge_plan(ideas, CFG, JUDGE)$calls, 1)                # deepseek's real window: one call
+  cfg <- small_cfg(4000)
+  p <- inv_merge_plan(ideas, cfg, JUDGE)
+  expect_gt(p$batches, 2); expect_equal(length(p$calls), choose(p$batches, 2)); expect_false(p$short)
+  expect_true(all(vapply(p$calls, function(x) sum(vapply(ideas[x], function(i) llm_count_tokens(.inv_idea_line(i, full = TRUE)) + 1L, 1L)), 1) <= p$room))
+  pairs <- utils::combn(names(ideas), 2)                                   # every two ideas meet in some call
+  expect_true(all(apply(pairs, 2, function(pr) any(vapply(p$calls, function(x) all(pr %in% x), NA)))))
+  expect_true(all(names(ideas) %in% unlist(p$calls[seq_len(p$batches - 1)])))   # adjacent pairs first: all batches early
+  q <- inv_merge_plan(ideas, cfg, JUDGE, max_calls = 2)                    # too many calls: shortened, then the rest skipped
+  expect_true(q$short); expect_length(q$calls, min(2, q$pairs)); expect_equal(q$skipped, max(0, q$pairs - 2))
+  expect_true(all(nchar(vapply(q$ideas, `[[`, "", "mechanism")) <= INV_MERGE_SHORT_MECH))
+})
+
+test_that("duplicates in different batches are merged, and an idea merged earlier stands for its keeper", {
+  ideas <- mk_ideas(12); cfg <- small_cfg(4000)
+  inv <- list(ideas = ideas, notes = character(0), usage = list())
+  calls <- merge_stub(function(ids, k) {
+    g <- list()
+    if (all(c("IDEA-000001", "IDEA-000012") %in% ids)) g <- c(g, list(list(ids = list("IDEA-000001", "IDEA-000012"))))
+    if (all(c("IDEA-000012", "IDEA-000006") %in% ids)) g <- c(g, list(list(ids = list("IDEA-000012", "IDEA-000006"))))
+    okj(g) })
+  inv <- inv_merge_duplicates(inv, cfg, JUDGE)
+  expect_gt(length(calls$ids), 1)
+  # 1 and 12 (first and last: different batches) and 6 (same as 12) end as one idea, whichever call came first
+  trio <- c("IDEA-000001", "IDEA-000006", "IDEA-000012")
+  kept <- trio[vapply(inv$ideas[trio], function(i) is.null(i$merged_into), NA)]
+  expect_length(kept, 1)
+  expect_true(all(vapply(setdiff(trio, kept), function(i) identical(inv$ideas[[i]]$merged_into, kept), NA)))   # no chains
+  expect_setequal(inv$ideas[[kept]]$merged_from, setdiff(trio, kept))
+  expect_setequal(inv$ideas[[kept]]$seats, c("SEAT1", "SEAT12", "SEAT6"))
+  expect_length(inv_active(inv), 10)
+  expect_true(any(grepl("did not fit deepseek's context window in one call", inv$notes, fixed = TRUE)))
+  expect_equal(length(inv$usage), length(calls$ids))                        # every call on record
+})
+
+test_that("a reply cut off mid-JSON still gives its complete groups", {
+  cut <- '{ "groups": [ { "ids": ["IDEA-000002", "IDEA-000004"], "why": "same" }, { "ids": ["IDEA-000005", "IDEA-000003"], "why": "same pri'
+  expect_equal(inv_salvage_groups(cut), list(list(ids = c("IDEA-000002", "IDEA-000004")), list(ids = c("IDEA-000005", "IDEA-000003"))))
+  expect_length(inv_salvage_groups('{ "groups": [ { "ids": ["IDEA-000002", "IDEA-0'), 0)   # the id list itself is cut: nothing
+  expect_length(inv_salvage_groups(NULL), 0)
+  inv <- list(ideas = mk_ideas(6, mech = "short"), notes = character(0), usage = list())
+  merge_stub(function(ids, k) list(ok = TRUE, parsed = NULL, text = cut, provider = "deepseek", model = "m", usage = list()))
+  inv <- inv_merge_duplicates(inv, CFG, JUDGE)
+  expect_equal(inv$ideas[["IDEA-000004"]]$merged_into, "IDEA-000002")
+  expect_equal(inv$ideas[["IDEA-000003"]]$merged_into, "IDEA-000005")
+  expect_true(any(grepl("the reply was cut off; the 2 complete groups in it were used", inv$notes, fixed = TRUE)))
+  inv2 <- list(ideas = mk_ideas(6, mech = "short"), notes = character(0), usage = list())
+  merge_stub(function(ids, k) list(ok = FALSE, parsed = NULL, error = "HTTP 503", provider = "deepseek", usage = list()))
+  inv2 <- inv_merge_duplicates(inv2, CFG, JUDGE)
+  expect_length(inv_active(inv2), 6); expect_true(any(grepl("failed (HTTP 503); all ideas kept", inv2$notes, fixed = TRUE)))
+})
+
+test_that("the estimate counts the extra merge calls of a small-window judge", {
+  sp <- inv_seat_plan(iprof(), "deepseek")
+  expect_gt(inv_estimate(small_cfg(4000), sp, JUDGE, 3, 2, TRUE)$calls, inv_estimate(CFG, sp, JUDGE, 3, 2, TRUE)$calls)
+})

@@ -29,7 +29,14 @@ Each provider's key comes from the **first** of:
 1. an environment variable — `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`,
    `GROK_API_KEY`, `SARVAM_API_KEY`, `GEMINI_API_KEY`, `CELERIS_API_KEY`,
    `DEEPSEEK_API_KEY`, `MISTRAL_API_KEY`, `ZAI_API_KEY` (GLM), `PERPLEXITY_API_KEY`;
-2. a key typed on the **Settings** tab (this session only, never saved);
+2. a key typed on the **Settings** tab, or loaded there with **Load keys from
+   a file...** (the user's own `provider=key` file, as below; the uploaded copy
+   is deleted as soon as it is read). These last for the session and are never
+   saved on the app's computer. Ticking **Remember these keys on this
+   computer** keeps them in the browser's own storage on the user's computer
+   (not on the server) and fills them in at the next visit; unticking removes
+   them. Meant for a hosted copy of the app, where it cannot read the user's
+   own key file;
 3. `.secrets/keys.txt` — one `provider=key` line per provider, `#` comments
    allowed. The folder is hidden and git-ignored.
 
@@ -336,7 +343,10 @@ constraint-breaker, engineer, user advocate, cost and scale, renamed per kind
 and spread over the providers you tick -- each produce ideas alone with
 structured methods (trade-off resolution, cross-domain analogy, morphological
 matrix, constraint relaxation, combination, subtraction), then build on one
-another's. Duplicates are merged; each idea is searched for in the literature
+another's. Duplicates are merged: in one judge call when the ideas fit its
+context window, otherwise in batches with every pair of batches compared (at
+most 15 calls; the ideas are shortened first if more would be needed), and a
+reply cut off mid-way still contributes the groups it completed. Each idea is searched for in the literature
 (Crossref, Semantic Scholar, OpenAlex with a key) and compared with the closest
 records -- "anticipated" only with a verified quote, and a failed search is
 reported as such, never as "no match". The seats vote, never for their own
