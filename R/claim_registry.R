@@ -78,9 +78,12 @@ cae_present <- function(cae) is.list(cae) && !is.null(cae$schema_version) && is.
   if (is.na(hit)) default else vocab[hit]
 }
 
+# The first value of a model's field as one trimmed string ("" if none). Shared by
+# every engine (Root Cause and the Problem tab had their own copies; merged
+# 2026-12-25). unlist() first: a JSON array starting with null used to crash it.
 .cae_str <- function(x) {
-  if (is.null(x) || length(x) == 0) return("")
-  x <- as.character(x[[1]]); if (is.na(x)) "" else trimws(x)
+  x <- unlist(x, use.names = FALSE)
+  if (!length(x) || is.na(x[1])) "" else trimws(as.character(x[1]))
 }
 .cae_chr <- function(x) {
   if (is.null(x) || length(x) == 0) return(character(0))

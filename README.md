@@ -418,6 +418,57 @@ merged); most claims end *Unresolved* in a finished debate, because the
 judge's own objections can never be answered after the fact (adjudicating
 during the debate avoids this).
 
+### Problem (its own tab, before the debate)
+
+Define a messy problem precisely before anyone debates it. Write the problem in
+your own words (and any background), choose a **drafter** and a **challenger**
+(by default Mistral and another company's model), and press *Analyse the
+problem*: the drafter defines it, the challenger checks the definition, and the
+drafter revises it (3 calls, about $0.01-0.03). You get:
+
+1. **Clarify** -- the ambiguous words, each quoted from your statement or
+   background (a quote that is not there is dropped), with its possible readings
+   and a question for you. Answer what you can and press *Refine* (1 call): your
+   answers are authoritative.
+2. **Analysis** -- editable tables of the symptoms, the scope (in, out,
+   constraints, who is affected, time horizon, geography), the success criteria
+   and the hidden assumptions (in red). A fixed rule marks each criterion
+   *measurable* (a metric, a numeric target and a timeframe), *measurable, no
+   timeframe*, or *not measurable*.
+3. **Precise problem statement** -- beside your original; flagged if it is long
+   or proposes a solution. *Use for the debate* writes it into the Planner's
+   topic, and the scope, assumptions and success criteria into its problem
+   details (an earlier definition there is replaced). Nothing changes elsewhere
+   until you press it.
+
+The definition is saved with the debate, goes into the report bundle as
+`problem_definition.pdf`, and its calls count as preparation for the next
+debate.
+
+**Iterative, saved and reopened.** Defining a problem takes several rounds.
+Each analysis and refinement is logged as a round -- your answers, the
+questions left unanswered, your corrections, hand edits to the tables, and how
+the statement changed -- and the report PDF's *Clarifications and revisions*
+section lists every round (the report carries no costs; the tab shows them).
+*Save this definition as* keeps it in `problems/` (git-ignored, left out of
+the installer), apart from saved debates; *Open* brings it back and *Delete*
+removes it (after a confirmation). Once named, a definition is saved again
+after each round, and analysing the same problem again continues its log.
+
+**One problem record.** The definition is the one source the other modules read:
+
+* **Planner** -- *Use for the debate* (topic and problem details).
+* **Invention** -- *Use for an invention brief* on the Problem tab, or *Copy the
+  Problem tab's definition here* under the Invention tab's problem; the brief
+  drafter then maps it onto that kind of invention's fields.
+* **Root Cause** -- *Add the Problem tab's symptoms* adds them as observed
+  effects (raised by "Problem tab"; one already listed is not added twice).
+* **Workbench** -- *Give every question the Problem tab's definition as
+  background* (saved with the run, so *Resume* uses the same text).
+
+The record notes which version each was given: when the definition changes
+afterwards, the Problem tab, the Planner and the Invention tab say so.
+
 ### Root Cause (its own tab)
 
 After a deliberation, the Root Cause tab lists the debate's **effects** and
@@ -645,6 +696,7 @@ R/
   methodology_auditor.R Methodology Auditor: material (attached / open-access / abstract), audit, adversarial pass, checks
   invention_engine.R    Invention Engine phase 1: profiles, brief, seats, generation, merge, prior art, votes, shortlist
   bg_jobs.R             Background jobs: long AI work in a separate R process (keys via environment only)
+  problem_engine.R      Problem tab: drafter / challenger / reviser, quote and measurability rules, tables, report
   rca_engine.R          Root Cause tab: find effects, analyst / challenger / judge, fixed status rules, report
   memory.R              Agent memory + session save/load (keys never persisted)
   ui_helpers.R          bslib theme + small UI building blocks

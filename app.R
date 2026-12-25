@@ -55,7 +55,7 @@ for (f in c("config_loader.R", "llm_api.R", "prompt_templates.R", "planner.R",
             "synthesis_engine.R", "integrity.R", "memory.R", "ui_helpers.R", "reports.R",
             "topic_finder.R", "issue_map.R", "workbench.R",
             "claim_registry.R", "evidence_grader.R", "claim_adjudicator.R", "methodology_auditor.R", "invention_engine.R", "bg_jobs.R",
-            "speech.R", "ui_prefs.R", "usage_ledger.R", "timings.R", "desktop.R", "rca_engine.R")) {
+            "speech.R", "ui_prefs.R", "usage_ledger.R", "timings.R", "desktop.R", "rca_engine.R", "problem_engine.R")) {
   # local = TRUE sources into THIS (the app's) environment. Under runApp the
   # app body runs in its own env, not globalenv -- so sourcing modules/secrets
   # here (rather than into globalenv with local = FALSE) is what lets
@@ -180,7 +180,7 @@ OPT_IN_PROVIDERS <- c("local", "gpt4all", "openai", "claude", "perplexity")
   TRUE
 }
 # Calls that PREPARE the next debate: they count toward it, as "preparation".
-PREP_CALL_TYPES <- c("planner", "role generation")
+PREP_CALL_TYPES <- c("planner", "role generation", "problem definition")   # the Problem tab prepares the next debate too
 new_debate_id <- function() paste0("debate-", format(Sys.time(), "%Y%m%d-%H%M%S"), "-", sample(100:999, 1))
 DEFAULT_ACTIVE <- local({
   av   <- available_providers(CONFIG)
@@ -323,6 +323,7 @@ ui <- page_navbar(
           p("Run structured intellectual deliberations among multiple LLM agents ",
             "(OpenAI, Claude, Grok, Sarvam, Gemini, or any OpenAI-compatible endpoint)."),
           tags$ol(
+            tags$li(strong("Problem (optional):"), " define a messy problem precisely first -- ambiguities, hidden assumptions, symptoms vs the problem, scope, measurable success criteria -- and send the precise statement to the Planner."),
             tags$li(strong("Topic Finder (optional):"), " upload a PDF, Word or text file; get ten ranked debatable issues and save the ones you want as debate topics."),
             tags$li(strong("Planner:"), " enter a topic; the planner infers dimensions, experts, questions, a debate mode and a moderator."),
             tags$li(strong("Participants:"), " build the roster from the plan, or design agents by hand."),
@@ -363,6 +364,57 @@ ui <- page_navbar(
         actionButton("btn_delete_session", "Delete selected", class = "btn-sm btn-danger")
       )
     )
+  ),
+
+  # ---- Problem (R/problem_engine.R; the user's design, 2026-12-25) -----------
+  # Define the problem before debating it. Works on its own draft: nothing
+  # reaches the Planner until "Use for the debate".
+  nav_panel(
+    "Problem", icon = icon("crosshairs"),
+    card(card_header("Problem definition and analysis"), card_body(fillable = FALSE,
+      p(class = "text-muted", "Define the problem precisely before it is debated: what is ambiguous in it, what it takes for granted, ",
+        "which complaints are symptoms of a deeper problem, what is in and out of scope, and how success would be measured. ",
+        "One model drafts the definition, a second checks it, and the first revises it; fixed rules then check the quotes and ",
+        "whether each success criterion can be measured. Nothing changes elsewhere until you press 'Use for the debate'."),
+      # Saved definitions (problems/): defining a problem takes several rounds,
+      # so a definition is saved, reopened and refined over time.
+      layout_columns(col_widths = c(6, 6),
+        div(selectInput("prob_saved", "Saved problem definitions", choices = NULL, width = "100%"),
+            actionButton("prob_load", "Open", icon = icon("folder-open"), class = "btn-sm"),
+            actionButton("prob_delete", "Delete", class = "btn-sm btn-outline-danger")),
+        div(textInput("prob_save_name", "Save this definition as", width = "100%", placeholder = "blank = the first words of the statement"),
+            actionButton("prob_save", "Save", icon = icon("floppy-disk"), class = "btn-sm btn-primary"),
+            uiOutput("prob_save_status", inline = TRUE))),
+      hr(),
+      h5("1. Your problem"),
+      textAreaInput("prob_text", "The problem, in your own words", rows = 3, width = "100%",
+                    placeholder = "e.g. Our rural clinics keep losing vaccines because the power is unreliable."),
+      textAreaInput("prob_background", "Background (optional): context, numbers, constraints you already know", rows = 4, width = "100%"),
+      div(class = "small", style = "margin:-6px 0 8px 0;", actionLink("prob_from_topic", "Copy the Planner's topic and background here")),
+      layout_columns(col_widths = c(3, 3, 6),
+        selectInput("prob_drafter", "Drafter (defines it)", choices = NULL),
+        selectInput("prob_challenger", "Challenger (checks it)", choices = NULL),
+        div(style = "padding-top: 1.9rem;", actionButton("prob_run", "Analyse the problem", class = "btn-primary"),
+            uiOutput("prob_estimate", inline = TRUE))),
+      uiOutput("prob_job_status_run"),
+      hr(),
+      h5("2. Clarify"),
+      uiOutput("prob_clarify"),
+      uiOutput("prob_job_status_refine"),
+      hr(),
+      h5("3. Analysis"),
+      p(class = "small text-muted", "Every table can be edited: click a cell to change it, empty its first cell to remove the row. ",
+        "Your edits are kept, the rules are applied again, and Refine works from them."),
+      uiOutput("prob_analysis_head"),
+      h6("Symptoms observed"), DTOutput("prob_symptoms"), actionLink("prob_add_symptoms", "Add a symptom"),
+      h6(style = "margin-top:14px;", "Scope"), DTOutput("prob_scope"), actionLink("prob_add_scope", "Add a scope item"),
+      uiOutput("prob_scope_extra"),
+      h6(style = "margin-top:14px;", "Success criteria"), DTOutput("prob_criteria"), actionLink("prob_add_criteria", "Add a criterion"),
+      h6(style = "margin-top:14px;", "Hidden assumptions"), DTOutput("prob_assumptions"), actionLink("prob_add_assumptions", "Add an assumption"),
+      hr(),
+      h5("4. Precise problem statement"),
+      uiOutput("prob_statement_ui")
+    ))
   ),
 
   # ---- Topic Finder -------------------------------------------------------
@@ -464,6 +516,7 @@ ui <- page_navbar(
           textAreaInput("inv_problem", "The problem", rows = 4, width = "100%",
                         placeholder = paste("What needs solving, for whom, and why today's answers fall short.",
                                             "Or leave it empty and attach documents: Draft the brief then frames the problem from them.")),
+          uiOutput("inv_from_problem"),   # the Problem tab's definition (R/problem_engine.R)
           fileInput("inv_docs", "Documents (optional): papers, complaints, field notes", multiple = TRUE,
                     accept = c(".pdf", ".docx", ".txt", ".md")),
           uiOutput("inv_docs_info"),
@@ -560,6 +613,8 @@ ui <- page_navbar(
             selectInput("wb_meta_model", "Model", choices = NULL)),
           checkboxInput("wb_prereqs", "Debate the prerequisite questions too", value = TRUE),
           checkboxInput("wb_rules", "Apply the critical rules (Planner tab)", value = TRUE),
+          checkboxInput("wb_problem", "Give every question the Problem tab's definition as background", value = TRUE),
+          uiOutput("wb_problem_note"),
           helpText("Max tokens, temperature, reasoning effort and response language follow the sidebar. ",
                    "Prefer a non-reasoning model for moderator and synthesis."),
           uiOutput("wb_estimate"),
@@ -602,6 +657,7 @@ ui <- page_navbar(
         card_body(
           textAreaInput("topic", "Topic / question", rows = 2, width = "100%",
                         value = "Are statins overprescribed for primary prevention?"),
+          uiOutput("topic_from_problem"),
           textAreaInput("problem_details", "Problem details / background (optional)", rows = 8, width = "100%",
                         placeholder = paste("Paste the full case, background, constraints, data...",
                                             "The Planner and every agent see this as context.",
@@ -1030,7 +1086,8 @@ ui <- page_navbar(
       DT::DTOutput("rca_table"),
       div(style = "margin-top:6px;",
           actionButton("rca_add", "Add an effect", icon = icon("plus"), class = "btn-sm"),
-          downloadButton("rca_csv", "Effects CSV", class = "btn-sm")),
+          downloadButton("rca_csv", "Effects CSV", class = "btn-sm"),
+          uiOutput("rca_from_problem", inline = TRUE)),   # the Problem tab's symptoms
       uiOutput("rca_editor"),
       tags$hr(),
       h5("3. Root cause analysis"),
@@ -1138,7 +1195,7 @@ ui <- page_navbar(
       card(card_header("API keys"), card_body(
         # Must match resolve_api_key(): env var > key typed here > keys file.
         p(class = "text-muted", "Each provider's key comes from the first of: an environment variable, a key typed or loaded here, then .secrets/keys.txt. ",
-          "Keys typed or loaded here are used for this session and are never saved on the app's computer."),
+          "Keys typed or loaded here are used for this session and are never written to the app's files (Remember, below, keeps them in your browser instead). A newly keyed provider is ticked unless it is opt-in (OpenAI, Claude, Perplexity): tick those yourself."),
         # A key file from the user's own computer (the same provider=key lines as
         # .secrets/keys.txt): read into this session, the uploaded copy deleted at once.
         fileInput("keys_file", NULL, buttonLabel = "Load keys from a file...", placeholder = "provider=key lines, as in keys.txt",
@@ -1309,7 +1366,7 @@ server <- function(input, output, session) {
       return(FALSE)
     }
     # The job's AI calls go to the strict ledger under its debate / invention run / Topic Finder.
-    uctx <- usage_ctx_for(switch(kind, inv = "invention", tf = "topic", rca = "root cause analysis", "claim adjudication"))
+    uctx <- usage_ctx_for(switch(kind, inv = "invention", tf = "topic", rca = "root cause analysis", prob = "problem definition", "claim adjudication"))
     job <- tryCatch(bg_start(task, args, secrets, app_dir = APP_DIR, label = label, usage_ctx = uctx), error = function(e) e)
     if (inherits(job, "error")) {
       showNotification(paste0("Could not start ", label, ": ", conditionMessage(job)), type = "error"); return(FALSE)
@@ -1377,17 +1434,23 @@ server <- function(input, output, session) {
   output$reasoning_effort_label <- renderText(paste0("Level: ", tools::toTitleCase(reasoning_effort())))
 
   # Provider used for planner / moderator / consensus meta-calls.
-  meta_key <- reactive(resolve_api_key(cfg, input$meta_provider, rv$ui_keys))
-  observeEvent(input$meta_provider, {
-    mc <- meta_model_choices(cfg, input$meta_provider)
-    updateSelectInput(session, "meta_model", choices = mc$choices, selected = mc$selected)
-  })
-  # The chosen meta model, or NULL (-> the provider's fast default) if the
-  # picker has not caught up with a provider change yet.
-  meta_model <- function() {
-    m <- input$meta_model %||% ""
-    if (nzchar(m) && m %in% provider_models(cfg, input$meta_provider)$models) m else NULL
+  # A provider picker and its model picker (merged 2026-12-25: eight tabs had
+  # their own copy): when the provider changes, its models are offered with a
+  # fast one preselected and the thinking ones marked (meta_model_choices). The
+  # getter returns the chosen model if it belongs to the chosen provider, else
+  # NULL -- the provider's fast default -- e.g. while the picker catches up.
+  model_picker <- function(provider_id, model_id) {
+    observeEvent(input[[provider_id]], {
+      mc <- meta_model_choices(cfg, input[[provider_id]])
+      updateSelectInput(session, model_id, choices = mc$choices, selected = mc$selected)
+    })
+    function() {
+      p <- input[[provider_id]] %||% ""; m <- input[[model_id]] %||% ""
+      if (nzchar(m) && nzchar(p) && m %in% provider_models(cfg, p)$models) m else NULL
+    }
   }
+  meta_key <- reactive(resolve_api_key(cfg, input$meta_provider, rv$ui_keys))
+  meta_model <- model_picker("meta_provider", "meta_model")
 
   # Ordered fallback providers (with keys) for the meta-calls, so a failed/timed-
   # out meta provider (e.g. Sarvam) hands off to a working one before dropping to
@@ -1690,10 +1753,7 @@ server <- function(input, output, session) {
   # Thinking models are labelled, and a fast one preselected when the provider
   # has one (meta_model_choices): reasoners are slow on these one-off jobs and
   # can spend their whole budget thinking and return nothing.
-  observeEvent(input$tf_provider, {
-    mc <- meta_model_choices(cfg, input$tf_provider)
-    updateSelectInput(session, "tf_model", choices = mc$choices, selected = mc$selected)
-  })
+  model_picker("tf_provider", "tf_model")
 
   observeEvent(input$tf_file, {
     f <- input$tf_file
@@ -2092,10 +2152,7 @@ server <- function(input, output, session) {
     updateSelectInput(session, "wb_meta_provider", choices = mch,
                       selected = if (!is.null(curm) && curm %in% mch) curm else if (!is.null(meta) && meta %in% mch) meta else unname(mch[1]))
   })
-  observeEvent(input$wb_meta_provider, {
-    mc <- meta_model_choices(cfg, input$wb_meta_provider)
-    updateSelectInput(session, "wb_meta_model", choices = mc$choices, selected = mc$selected)
-  })
+  model_picker("wb_meta_provider", "wb_meta_model")
 
   # Selecting a map shows its most recent run, so results survive app restarts.
   observeEvent(input$wb_map, {
@@ -2169,7 +2226,9 @@ server <- function(input, output, session) {
                      meta_provider = input$wb_meta_provider, meta_model = mm,
                      include_prereqs = isTRUE(input$wb_prereqs), apply_rules = isTRUE(input$wb_rules),
                      max_tokens = input$max_tokens %||% 4096L, temperature = input$temperature %||% 0.6,
-                     reasoning_effort = reasoning_effort() %||% "low", language = input$language %||% "")
+                     reasoning_effort = reasoning_effort() %||% "low", language = input$language %||% "",
+                     problem_definition = if (isTRUE(input$wb_problem) && prob_analysed(rv$prob)) prob_workbench_context(rv$prob) else "")
+    if (nzchar(settings$problem_definition)) rv$prob <- prob_mark_used(rv$prob, "workbench")
     dir <- tryCatch(wb_new_run(input$wb_map, settings, wb_root(APP_DIR)),
                     error = function(e) { showNotification(conditionMessage(e), type = "error"); NULL })
     if (!is.null(dir) && isTRUE(wb_start(dir)))
@@ -2345,11 +2404,8 @@ server <- function(input, output, session) {
       title <- paste0("Deliberation Plan: ", trimws(input$topic %||% ""))
       meta <- coord_meta()
       ins <- plan_inputs()
-      ok <- if (is.null(rv$plan)) FALSE else
-        tryCatch({ html_to_pdf(.html_doc(title, plan_html(rv$plan, ins), meta = meta), file); TRUE },
-                 error = function(e) FALSE)
-      if (!ok) text_to_pdf(plan_to_text(rv$plan, input$topic %||% "", ins), file,
-                           title = title, subtitle = meta)
+      pdf_or_text(file, function() .html_doc(title, plan_html(rv$plan, ins), meta = meta),
+                  function() plan_to_text(rv$plan, input$topic %||% "", ins), title = title, subtitle = meta, plain = is.null(rv$plan))
     })
 
   output$planner_view <- renderUI({
@@ -3977,14 +4033,7 @@ server <- function(input, output, session) {
     sel <- if (!is.null(cur) && cur %in% use) cur else cae_default_judge(use)
     updateSelectInput(session, "cae_provider", choices = use, selected = sel)
   })
-  observeEvent(input$cae_provider, {
-    mc <- meta_model_choices(cfg, input$cae_provider)
-    updateSelectInput(session, "cae_model", choices = mc$choices, selected = mc$selected)
-  })
-  cae_model <- function() {
-    m <- input$cae_model %||% ""
-    if (nzchar(m) && m %in% provider_models(cfg, input$cae_provider)$models) m else NULL
-  }
+  cae_model <- model_picker("cae_provider", "cae_model")
   output$cae_estimate <- renderUI({
     if (!length(rv$history))
       return(p(class = "text-muted small", "No debate yet: run one, or load a saved debate, then adjudicate it here."))
@@ -4344,10 +4393,7 @@ server <- function(input, output, session) {
                              selected = if (length(curp)) intersect(curp, ids) else
                                head(c(intersect(c("deepseek", "mistral", "grok", "celeris"), ids), setdiff(unname(ch), c("deepseek", "mistral", "grok", "celeris"))), 3))
   })
-  observeEvent(input$inv_provider, {
-    mc <- meta_model_choices(cfg, input$inv_provider)        # a fast model preselected; thinking models marked
-    updateSelectInput(session, "inv_model", choices = mc$choices, selected = mc$selected)
-  })
+  model_picker("inv_provider", "inv_model")                # a fast model preselected; thinking models marked
   # Literature lookups switched off in Settings -> this tab starts unticked too.
   observeEvent(input$cae_check_sources, if (identical(input$cae_check_sources, FALSE)) updateCheckboxInput(session, "inv_online", value = FALSE))
   inv_judge <- function() {
@@ -4748,14 +4794,7 @@ server <- function(input, output, session) {
     sel <- if (!is.null(cur) && cur %in% use) cur else if ("deepseek" %in% use) "deepseek" else unname(use[1])
     updateSelectInput(session, "mth_provider", choices = use, selected = sel)
   })
-  observeEvent(input$mth_provider, {
-    mc <- meta_model_choices(cfg, input$mth_provider)       # a fast model preselected; thinking models marked
-    updateSelectInput(session, "mth_model", choices = mc$choices, selected = mc$selected)
-  })
-  mth_model <- function() {
-    m <- input$mth_model %||% ""
-    if (nzchar(m) && m %in% provider_models(cfg, input$mth_provider)$models) m else NULL
-  }
+  mth_model <- model_picker("mth_provider", "mth_model")   # a fast model preselected; thinking models marked
   # Attached documents: read now, matched to a source by title, re-assignable.
   observeEvent(input$mth_files, {
     f <- input$mth_files; req(f)
@@ -4908,15 +4947,13 @@ server <- function(input, output, session) {
                                               type = "warning", duration = 5)
       }
       quality <- dq()
-      ok <- if (isTRUE(rv$running)) FALSE else
-        tryCatch({ html_to_pdf(consensus_html(input$topic, rv$consensus, meta = meta, plan = plan,
-                                              kg_png = kg_png, quality = quality,
-                                              synthesiser = identical(rv$plan$panel %||% "", "five_role"),
-                                              plan_inputs = if (is.null(plan)) NULL else plan_inputs(), cae = rv$cae), file); TRUE },
-                 error = function(e) FALSE)
-      if (!ok) text_to_pdf(consensus_to_text(rv$consensus, input$topic, plan = plan, quality = quality,
-                                             plan_inputs = if (is.null(plan)) NULL else plan_inputs(), cae = rv$cae), file,
-                           title = paste("Consensus:", input$topic), subtitle = meta)
+      pdf_or_text(file,
+        function() consensus_html(input$topic, rv$consensus, meta = meta, plan = plan, kg_png = kg_png, quality = quality,
+                                  synthesiser = identical(rv$plan$panel %||% "", "five_role"),
+                                  plan_inputs = if (is.null(plan)) NULL else plan_inputs(), cae = rv$cae),
+        function() consensus_to_text(rv$consensus, input$topic, plan = plan, quality = quality,
+                                     plan_inputs = if (is.null(plan)) NULL else plan_inputs(), cae = rv$cae),
+        title = paste("Consensus:", input$topic), subtitle = meta, plain = isTRUE(rv$running))
       if (!is.null(kg_png)) unlink(kg_png)
     })
   output$consensus_view <- renderUI({
@@ -5031,10 +5068,19 @@ server <- function(input, output, session) {
   keys_remember_on <- reactiveVal(FALSE)
   keys_store_send <- function(keys) keys_browser_send(session, keys)
   apply_user_keys <- function(keys) {
+    before <- available_providers(cfg, isolate(rv$ui_keys) %||% list())
     rv$ui_keys <- keys
     for (p in cfg$providers) if (isTRUE(p$needs_key))
       updateTextInput(session, paste0("key_", p$key_name), value = keys[[p$key_name]] %||% "")
-    updateCheckboxGroupInput(session, "active_providers", selected = available_providers(cfg, keys))
+    # The key-file reload's rule: a provider that gained a key is ticked unless it
+    # is opt-in (OpenAI, Claude, Perplexity, local); one that lost its key is
+    # unticked; every other tick stays as the user left it. (Replacing the ticks
+    # with every keyed provider re-ticked opt-in and unticked ones -- on every page
+    # load once keys were remembered; bug check, 2026-12-25.)
+    after <- available_providers(cfg, keys)
+    cur <- isolate(input$active_providers) %||% character(0)
+    updateCheckboxGroupInput(session, "active_providers",
+                             selected = union(setdiff(cur, setdiff(before, after)), setdiff(setdiff(after, before), OPT_IN_PROVIDERS)))
     if (isTRUE(keys_remember_on())) keys_store_send(keys)
   }
   observeEvent(input$save_keys, {
@@ -5199,14 +5245,7 @@ server <- function(input, output, session) {
       updateSelectInput(session, id, choices = ch, selected = if (!is.null(cur) && cur %in% ch) cur else d[[r]])
     }
   })
-  observeEvent(input$rca_find_provider, {
-    mc <- meta_model_choices(cfg, input$rca_find_provider)
-    updateSelectInput(session, "rca_find_model", choices = mc$choices, selected = mc$selected)
-  })
-  rca_find_model <- function() {
-    m <- input$rca_find_model %||% ""
-    if (nzchar(m) && m %in% provider_models(cfg, input$rca_find_provider)$models) m else NULL
-  }
+  rca_find_model <- model_picker("rca_find_provider", "rca_find_model")
   # What the jobs read: the debate as it stands.
   rca_state_now <- function() list(topic = input$topic %||% "", problem_details = input$problem_details %||% "",
                                    debate_id = rv$debate_id %||% "", history = rv$history, consensus = rv$consensus,
@@ -5385,14 +5424,7 @@ server <- function(input, output, session) {
                                    judge = input$rca_judge %||% "")
   # The judge's model: the provider's fast model unless the user picks another
   # ("(thinks: slow)" marks the thinking ones).
-  observeEvent(input$rca_judge, {
-    mc <- meta_model_choices(cfg, input$rca_judge)
-    updateSelectInput(session, "rca_judge_model", choices = mc$choices, selected = mc$selected)
-  })
-  rca_judge_model <- function() {
-    m <- input$rca_judge_model %||% ""
-    if (nzchar(m) && nzchar(input$rca_judge %||% "") && m %in% provider_models(cfg, input$rca_judge)$models) m else NULL
-  }
+  rca_judge_model <- model_picker("rca_judge", "rca_judge_model")
   rca_judge_label <- function() paste0(input$rca_judge %||% "", if (!is.null(rca_judge_model())) paste0(" / ", rca_judge_model()) else "")
   # The evidence searcher: Perplexity when it has a key (no fallback -- a model
   # without web search would invent sources).
@@ -5518,9 +5550,332 @@ server <- function(input, output, session) {
     content = function(file) {
       ensure_writable(file)
       r <- rv$rca
-      ok <- if (isTRUE(rv$running) || !rca_present(r) || !length(r$analyses)) FALSE else
-        tryCatch({ html_to_pdf(rca_report_html(r), file); TRUE }, error = function(e) FALSE)
-      if (!ok) text_to_pdf(rca_report_text(r), file, title = "Root cause analysis", subtitle = input$topic %||% "")
+      pdf_or_text(file, function() rca_report_html(r), function() rca_report_text(r), title = "Root cause analysis",
+                  subtitle = input$topic %||% "", plain = isTRUE(rv$running) || !rca_present(r) || !length(r$analyses))
+    })
+
+  # ---- Problem tab (R/problem_engine.R) ---------------------------------------
+  # Works on its own record (rv$prob); "Use for the debate" is the only thing
+  # that writes into the Planner. Drawn parts that hold the user's typing (the
+  # answers, the statement) redraw only when a new analysis arrives
+  # (rv$prob_rev), never on each edit.
+  observe({
+    ch <- rca_choices()
+    d <- prob_default_roles(unname(ch), isolate(input$meta_provider) %||% "", PROVIDER_PRIORITY)
+    for (r in c("drafter", "challenger")) {
+      id <- paste0("prob_", r); cur <- isolate(input[[id]])
+      updateSelectInput(session, id, choices = ch, selected = if (!is.null(cur) && cur %in% ch) cur else d[[r]])
+    }
+  })
+  prob_roles <- function() {
+    mk <- function(p) list(provider = p, model = NULL, key = resolve_api_key(cfg, p, rv$ui_keys), fallbacks = meta_fallbacks(p))
+    list(drafter = mk(input$prob_drafter %||% ""), challenger = mk(input$prob_challenger %||% ""))
+  }
+  prob_bump <- function() rv$prob_rev <- (isolate(rv$prob_rev) %||% 0) + 1
+  prob_status_at <- function(where) renderUI(if (identical(rv$prob_job_where %||% "run", where)) job_status_ui("prob", "Problem analysis"))
+  output$prob_job_status_run <- prob_status_at("run")
+  output$prob_job_status_refine <- prob_status_at("refine")
+  observeEvent(input$cancel_job_prob, { job_cancel("prob"); showNotification("Problem analysis stopped.", type = "message") })
+  observeEvent(input$prob_from_topic, {
+    updateTextAreaInput(session, "prob_text", value = input$topic %||% "")
+    updateTextAreaInput(session, "prob_background",
+                        value = trimws(sub("(?s)\\n*PROBLEM DEFINITION \\(agreed on the Problem tab.*$", "", input$problem_details %||% "", perl = TRUE)))
+  })
+  # ---- saved problem definitions (problems/) ----
+  prob_list_rev <- reactiveVal(0)
+  prob_list_bump <- function() prob_list_rev(isolate(prob_list_rev()) + 1)
+  prob_saved_now <- reactive({ prob_list_rev(); prob_list(prob_dir(APP_DIR)) })
+  observe({
+    d <- prob_saved_now()
+    ch <- if (nrow(d)) stats::setNames(d$file, sprintf("%s  (%d round%s, %s)", d$name, d$rounds, ifelse(d$rounds == 1, "", "s"), d$saved)) else character(0)
+    cur <- isolate(rv$prob$name); sel <- if (!is.null(cur) && cur %in% d$name) d$file[d$name == cur][1] else if (nrow(d)) d$file[1] else character(0)
+    updateSelectInput(session, "prob_saved", choices = ch, selected = sel)
+  })
+  output$prob_save_status <- renderUI({
+    p <- rv$prob; if (!nzchar(p$name %||% "")) return(NULL)
+    span(class = "small text-muted", sprintf(" Saved as \u201c%s\u201d; saved again after each round.", p$name))
+  })
+  observeEvent(input$prob_save, {
+    p <- rv$prob
+    txt <- trimws(input$prob_text %||% "")
+    if (!prob_present(p)) { if (!nzchar(txt)) { showNotification("Write the problem first.", type = "warning"); return() }
+                            p <- prob_new(txt, input$prob_background %||% "") }
+    if (prob_analysed(p)) { st <- trimws(input$prob_statement_edit %||% ""); if (nzchar(st)) { p$analysis$statement <- st; p$analysis <- prob_check(p$analysis) } }
+    nm <- trimws(input$prob_save_name %||% ""); if (!nzchar(nm)) nm <- NULL      # blank: its own name, else the first words
+    f <- tryCatch(prob_save(p, nm, prob_dir(APP_DIR)), error = function(e) { showNotification(conditionMessage(e), type = "error"); NULL })
+    if (is.null(f)) return()
+    p$name <- attr(f, "name"); p$saved_at <- Sys.time(); rv$prob <- p; prob_list_bump()
+    updateTextInput(session, "prob_save_name", value = p$name)
+    showNotification(sprintf("%s \u201c%s\u201d.", if (isTRUE(attr(f, "replaced"))) "Saved over" else "Saved as", p$name), type = "message")
+  })
+  observeEvent(input$prob_load, {
+    f <- input$prob_saved %||% ""; if (!nzchar(f)) { showNotification("No saved definition chosen.", type = "warning"); return() }
+    if (job_running("prob")) { showNotification("Wait for the problem analysis to finish, or cancel it.", type = "warning"); return() }
+    p <- tryCatch(prob_load(f), error = function(e) { showNotification(conditionMessage(e), type = "error"); NULL })
+    if (is.null(p)) return()
+    rv$prob <- p; prob_bump()
+    updateTextAreaInput(session, "prob_text", value = p$original %||% "")
+    updateTextAreaInput(session, "prob_background", value = p$background %||% "")
+    updateTextInput(session, "prob_save_name", value = p$name %||% "")
+    showNotification(sprintf("Opened \u201c%s\u201d (%d round%s).", p$name %||% basename(f), length(p$iterations %||% list()),
+                             if (length(p$iterations %||% list()) == 1) "" else "s"), type = "message")
+  })
+  observeEvent(input$prob_delete, {
+    d <- prob_saved_now(); f <- input$prob_saved %||% ""
+    if (!nzchar(f) || !f %in% d$file) { showNotification("No saved definition chosen.", type = "warning"); return() }
+    showModal(modalDialog(title = "Delete a saved problem definition",
+      sprintf("Delete \u201c%s\u201d, with its %d round(s) of clarification? This cannot be undone.", d$name[d$file == f][1], d$rounds[d$file == f][1]),
+      footer = tagList(modalButton("Cancel"), actionButton("prob_delete_ok", "Delete", class = "btn-danger"))))
+  })
+  observeEvent(input$prob_delete_ok, {
+    d <- prob_saved_now(); f <- input$prob_saved %||% ""; nm <- d$name[d$file == f][1]
+    removeModal()
+    if (!isTRUE(prob_delete(f, prob_dir(APP_DIR)))) { showNotification("Could not delete it.", type = "error"); return() }
+    if (identical(rv$prob$name, nm)) { p <- rv$prob; p$name <- NULL; rv$prob <- p }   # the open definition stays, unsaved
+    prob_list_bump()
+    showNotification(sprintf("Deleted \u201c%s\u201d.", nm), type = "message")
+  })
+  output$prob_estimate <- renderUI({
+    if (is.null(input$prob_drafter)) return(NULL)                     # the lists are still being filled in
+    pr <- list(drafter = list(provider = input$prob_drafter %||% ""), challenger = list(provider = input$prob_challenger %||% ""))
+    if (!nzchar(pr$drafter$provider)) return(span(class = "text-danger small", " No provider with a key (Settings)."))
+    e <- prob_estimate(cfg, pr, nchar(paste(input$prob_text %||% "", input$prob_background %||% "")))
+    span(class = "small", sprintf(" %d AI calls, roughly $%.3f-$%.3f.", e$calls, e$low, e$high),
+         if (identical(pr$drafter$provider, pr$challenger$provider)) span(class = "text-muted", " The same provider checking its own draft is a weaker check."),
+         if (prob_analysed(rv$prob)) span(class = "text-muted", " Analysing again replaces the analysis below, with your edits."))
+  })
+  # A finished job: a failed one leaves the analysis as it was.
+  prob_apply <- function(js, what) {
+    if (identical(js$state, "cancelled")) return(invisible())
+    r <- if (identical(js$state, "done")) js$result else list(ok = FALSE, error = paste("unexpected error --", js$error %||% "?"), usage = list())
+    record_job_usage("prob", r$usage %||% list())
+    for (n in r$notes %||% character(0)) log_event("WARN", paste0("Problem: ", n))
+    jrows <- tryCatch({ job <- job_last[["prob"]]; d <- usage_read(since = job$started); d[d$job_id == job$id, , drop = FALSE] },
+                      error = function(e) NULL)
+    lab <- if (identical(what, "refine")) "Refining the problem" else "Problem analysis"
+    if (!isTRUE(r$ok) || !prob_analysed(r)) {
+      log_event("ERROR", paste0(lab, " failed: ", r$error %||% "?"))
+      showNotification(paste0(lab, " failed: ", r$error %||% "?"), type = "error", duration = 10); return(invisible())
+    }
+    cost <- rca_cost(jrows, r$usage, cfg)
+    r$cost <- if (identical(what, "refine")) rca_cost_add(isolate(rv$prob)$cost, cost) else cost
+    r$usage <- list()
+    saved <- if (nzchar(r$name %||% "")) tryCatch({ f <- prob_save(r, r$name, prob_dir(APP_DIR)); r$saved_at <- Sys.time(); TRUE },
+                                                  error = function(e) { log_event("WARN", paste("Problem definition not saved:", conditionMessage(e))); FALSE }) else FALSE
+    rv$prob <- r; prob_bump(); if (saved) prob_list_bump()
+    showNotification(paste0(lab, " done.", if (saved) paste0(" Saved as \u201c", r$name, "\u201d.") else "", if (length(r$analysis$ambiguities)) sprintf(" %d question%s to answer in step 2.",
+                     length(r$analysis$ambiguities), if (length(r$analysis$ambiguities) == 1) "" else "s") else ""), type = "message")
+  }
+  observeEvent(input$prob_run, {
+    txt <- trimws(input$prob_text %||% "")
+    if (!nzchar(txt)) { showNotification("Write the problem first (or copy the Planner's topic).", type = "warning"); return() }
+    rl <- prob_roles()
+    if (!nzchar(rl$drafter$provider)) { showNotification("Choose a drafter that has a key.", type = "warning"); return() }
+    sec <- bg_keys_roles(rl)
+    p <- prob_new(txt, input$prob_background %||% "")
+    old <- rv$prob                                         # the same problem analysed again: one record, one log, one name
+    if (prob_present(old) && identical(.prob_norm(old$original), .prob_norm(txt))) {
+      p$iterations <- old$iterations; p$name <- old$name; p$answered <- old$answered; p$used <- old$used
+      p$used_statement <- old$used_statement; p$analysis <- old$analysis   # (the analysis is replaced when the job finishes)
+    }
+    log_event("INFO", sprintf("Problem analysis started (drafter %s, challenger %s).", rl$drafter$provider, rl$challenger$provider))
+    if (job_start("prob", "prob_job_analyse", list(prob = p, cfg = cfg, roles = sec$roles, language = input$language %||% ""),
+                  sec$secrets, label = "Problem analysis", on_done = function(js) prob_apply(js, "analyse"))) rv$prob_job_where <- "run"
+  })
+  # Step 2: the questions, with the user's answers kept while they type.
+  output$prob_clarify <- renderUI({
+    rv$prob_rev; p <- isolate(rv$prob)
+    if (!prob_analysed(p)) return(p(class = "text-muted", "No analysis yet: write the problem and press 'Analyse the problem'."))
+    am <- p$analysis$ambiguities
+    tagList(
+      if (!length(am)) p(class = "small", "No ambiguous wording found.") else
+        tagList(p(class = "small", "Answer what you can; leave the rest blank. Your answers are treated as authoritative."),
+          lapply(seq_along(am), function(k) { x <- am[[k]]
+            div(style = "margin-bottom:6px;",
+                textInput(paste0("prob_ans_", k), HTML(paste0("&ldquo;<b>", htmltools::htmlEscape(x$quote), "</b>&rdquo; -- ",
+                                                             htmltools::htmlEscape(x$question))), width = "100%",
+                          placeholder = if (length(x$readings)) paste("e.g.", paste(x$readings, collapse = " / ")) else "")) })),
+      textAreaInput("prob_corrections", "Anything else to correct? (for example: out of scope -- urban clinics)", rows = 2, width = "100%"),
+      div(actionButton("prob_refine", "Refine with my answers", class = "btn-sm btn-primary"),
+          span(class = "small text-muted", sprintf(" 1 AI call, roughly $%.3f. Your table edits are included.",
+               prob_estimate(cfg, list(drafter = list(provider = input$prob_drafter %||% "")), refine = TRUE)$high))))
+  })
+  observeEvent(input$prob_refine, {
+    p <- rv$prob; if (!prob_analysed(p)) return()
+    am <- p$analysis$ambiguities
+    p$answers <- lapply(seq_along(am), function(k) list(quote = am[[k]]$quote, question = am[[k]]$question,
+                                                         answer = trimws(input[[paste0("prob_ans_", k)]] %||% "")))
+    p$corrections <- trimws(input$prob_corrections %||% "")
+    st <- trimws(input$prob_statement_edit %||% "")
+    if (nzchar(st)) p$analysis$statement <- st                     # an edited statement is the starting point
+    if (!any(nzchar(vapply(p$answers, `[[`, "", "answer"))) && !nzchar(p$corrections))
+      showNotification("No answers or corrections: the revision works from your table edits only.", type = "message")
+    rl <- prob_roles(); sec <- bg_keys_roles(rl["drafter"])
+    rv$prob <- p
+    if (job_start("prob", "prob_job_refine", list(prob = p, cfg = cfg, roles = sec$roles, language = input$language %||% ""),
+                  sec$secrets, label = "Refining the problem", on_done = function(js) prob_apply(js, "refine"))) rv$prob_job_where <- "refine"
+  })
+  # Step 3: the analysis. The tables are drawn when an analysis arrives or a row
+  # is added; a cell edit updates the record (and the criteria's status) in place.
+  output$prob_analysis_head <- renderUI({
+    p <- rv$prob; if (!prob_analysed(p)) return(NULL)
+    a <- p$analysis
+    tagList(
+      if (length(a$flags)) div(class = "small", style = "color:#B26A00;margin-bottom:6px;", HTML(paste(htmltools::htmlEscape(a$flags), collapse = "<br>"))),
+      p(tags$b("Underlying problem: "), a$underlying_problem %||% ""),
+      if (length(p$notes)) p(class = "small text-muted", HTML(paste(htmltools::htmlEscape(p$notes), collapse = "<br>"))),
+      if (!is.null(p$cost)) p(class = "small text-muted", paste0("Cost: ", rca_cost_line(p$cost))))
+  })
+  prob_tab <- function(which, disable = integer(0)) DT::renderDT({
+    rv$prob_rev; rv$prob_tables_rev
+    df <- prob_tables(isolate(rv$prob)$analysis)[[which]]
+    dt <- DT::datatable(df, rownames = FALSE, selection = "none", class = "compact",
+                        editable = list(target = "cell", disable = list(columns = disable)),
+                        options = list(dom = "t", paging = FALSE, ordering = FALSE, language = list(emptyTable = "None yet.")))
+    # the rules' verdict in colour; assumptions in red, as in Root Cause
+    if (identical(which, "criteria")) dt <- DT::formatStyle(dt, "Status", fontWeight = "600",
+      color = DT::styleEqual(c("measurable", "measurable, no timeframe", "not measurable"), c("#2E7D32", "#B26A00", RCA_ASSUMPTION_RED)))
+    if (identical(which, "assumptions")) dt <- DT::formatStyle(dt, "Assumption", color = RCA_ASSUMPTION_RED)
+    dt
+  })
+  output$prob_symptoms <- prob_tab("symptoms")
+  output$prob_scope <- prob_tab("scope")
+  output$prob_criteria <- prob_tab("criteria", disable = 6L)         # Status: set by the rules
+  output$prob_assumptions <- prob_tab("assumptions")
+  for (w in c("symptoms", "scope", "criteria", "assumptions")) local({
+    which <- w
+    observeEvent(input[[paste0("prob_", which, "_cell_edit")]], {
+      p <- rv$prob; if (!prob_analysed(p)) return()
+      df <- prob_tables(p$analysis)[[which]]
+      df <- DT::editData(df, input[[paste0("prob_", which, "_cell_edit")]], rownames = FALSE)
+      p$analysis <- prob_apply_table(p$analysis, which, df); p$edited <- TRUE
+      rv$prob <- p
+      new <- prob_tables(p$analysis)[[which]]
+      if (nrow(new) != nrow(df)) rv$prob_tables_rev <- (isolate(rv$prob_tables_rev) %||% 0) + 1   # a row was removed: redraw
+      else DT::replaceData(DT::dataTableProxy(paste0("prob_", which)), new, rownames = FALSE, resetPaging = FALSE)
+    })
+    observeEvent(input[[paste0("prob_add_", which)]], {
+      p <- rv$prob; if (!prob_analysed(p)) { showNotification("Analyse the problem first.", type = "warning"); return() }
+      p$analysis <- prob_add_row(p$analysis, which); p$edited <- TRUE
+      rv$prob <- p; rv$prob_tables_rev <- (isolate(rv$prob_tables_rev) %||% 0) + 1
+    })
+  })
+  output$prob_scope_extra <- renderUI({
+    rv$prob_rev; p <- isolate(rv$prob); if (!prob_analysed(p)) return(NULL)
+    layout_columns(col_widths = c(6, 6),
+      textInput("prob_time_horizon", "Time horizon", value = p$analysis$scope$time_horizon %||% "", width = "100%"),
+      textInput("prob_geography", "Geography", value = p$analysis$scope$geography %||% "", width = "100%"))
+  })
+  observeEvent(list(input$prob_time_horizon, input$prob_geography), {
+    p <- rv$prob; if (!prob_analysed(p)) return()
+    th <- input$prob_time_horizon %||% p$analysis$scope$time_horizon; ge <- input$prob_geography %||% p$analysis$scope$geography
+    if (identical(th, p$analysis$scope$time_horizon) && identical(ge, p$analysis$scope$geography)) return()
+    p$analysis$scope$time_horizon <- th; p$analysis$scope$geography <- ge; p$edited <- TRUE
+    rv$prob <- p
+  }, ignoreInit = TRUE)
+  # Step 4: the statement beside the original; "Use for the debate".
+  output$prob_statement_ui <- renderUI({
+    rv$prob_rev; p <- isolate(rv$prob)
+    if (!prob_analysed(p)) return(p(class = "text-muted", "The precise statement appears here after the analysis."))
+    layout_columns(col_widths = c(5, 7),
+      div(p(class = "small text-muted", style = "margin-bottom:2px;", "Your original"),
+          div(style = "border-left:3px solid #CBD2D9;padding:6px 10px;color:#5B6B7A;", p$original)),
+      div(textAreaInput("prob_statement_edit", "Precise statement (edit it if you like)", value = p$analysis$statement %||% "", rows = 4, width = "100%"),
+          div(actionButton("prob_use", "Use for the debate", icon = icon("arrow-right"), class = "btn-success"),
+              actionButton("prob_to_invention", "Use for an invention brief", icon = icon("lightbulb"), class = "btn-sm"),
+              downloadButton("prob_pdf", "Problem definition (PDF)", class = "btn-sm")),
+          uiOutput("prob_use_status")))
+  })
+  output$prob_use_status <- renderUI({
+    p <- rv$prob; used <- p$used_statement
+    deb <- if (is.null(used)) p(class = "small text-muted", style = "margin-top:6px;",
+      "'Use for the debate' writes this statement into the Planner's Topic, and the scope, assumptions and success criteria into its ",
+      "Problem details. 'Use for an invention brief' puts the definition in the Invention tab's problem. Root Cause can add the ",
+      "symptoms as effects, and the Workbench can give every question the definition as background.")
+    else if (!identical(trimws(input$topic %||% ""), trimws(used))) p(class = "small text-warning", style = "margin-top:6px;", "The Planner's topic has been changed since this definition was used.")
+    else if (identical(prob_use_state(p, "debate"), "changed")) p(class = "small text-warning", style = "margin-top:6px;",
+      "The definition has changed since it was sent to the Planner: press 'Use for the debate' again to update it.")
+    else p(class = "small text-success", style = "margin-top:6px;", "In use as the Planner's topic.")
+    tagList(deb, if (nzchar(prob_uses_line(p))) p(class = "small text-muted", prob_uses_line(p)))
+  })
+  # The Invention tab's problem, from the record (a button here, a link there).
+  prob_send_invention <- function() {
+    p <- rv$prob; if (!prob_analysed(p)) { showNotification("Analyse the problem on the Problem tab first.", type = "warning"); return(invisible()) }
+    st <- trimws(input$prob_statement_edit %||% "")
+    if (nzchar(st)) { p$analysis$statement <- st; p$analysis <- prob_check(p$analysis) }
+    txt <- prob_invention_problem(p)
+    updateTextAreaInput(session, "inv_problem", value = txt)
+    rv$prob <- prob_mark_used(p, "invention", txt)
+    log_event("INFO", "Problem definition copied into the Invention tab's problem.")
+    showNotification("The definition is now the Invention tab's problem. Choose the kind of invention there and press 'Draft the brief'.",
+                     type = "message", duration = 8)
+  }
+  observeEvent(input$prob_to_invention, prob_send_invention())
+  observeEvent(input$inv_copy_problem, prob_send_invention())
+  output$inv_from_problem <- renderUI({
+    p <- rv$prob; if (!prob_analysed(p)) return(NULL)
+    u <- p$used$invention
+    here <- !is.null(u) && identical(trimws(input$inv_problem %||% ""), trimws(u$text %||% ""))
+    div(class = "small", style = "margin:-6px 0 8px 0;",
+      if (here && identical(prob_use_state(p, "invention"), "current")) span(class = "text-muted", icon("crosshairs"), " From the Problem tab.")
+      else if (here) span(class = "text-warning", "The problem definition has changed since it was copied here. ",
+                          actionLink("inv_copy_problem", "Copy it again"))
+      else actionLink("inv_copy_problem", "Copy the Problem tab's definition here"))
+  })
+  # Root Cause: the symptoms as effects.
+  output$rca_from_problem <- renderUI({
+    p <- rv$prob; if (!prob_analysed(p) || !length(p$analysis$symptoms)) return(NULL)
+    n <- length(prob_symptom_effects(p, if (rca_present(rv$rca)) rv$rca$effects else list()))
+    if (!n) return(span(class = "small text-muted", style = "margin-left:6px;", "The Problem tab's symptoms are all listed."))
+    actionButton("rca_add_symptoms", sprintf("Add the Problem tab's %d symptom%s", n, if (n == 1) "" else "s"),
+                 icon = icon("crosshairs"), class = "btn-sm")
+  })
+  observeEvent(input$rca_add_symptoms, {
+    if (rca_busy()) return()
+    p <- rv$prob; if (!prob_analysed(p)) return()
+    r <- if (rca_present(rv$rca)) rv$rca else rca_new(input$topic %||% "", rv$debate_id %||% "")
+    add <- prob_symptom_effects(p, r$effects)
+    for (e in add) { r <- rca_add_effect(r, e); attr(r, "id") <- NULL }
+    rv$rca <- r; rv$prob <- prob_mark_used(p, "rootcause")
+    showNotification(sprintf("%d symptom%s added as effects. Tick them to analyse.", length(add), if (length(add) == 1) "" else "s"), type = "message")
+  })
+  # The Workbench: the definition as background for every question.
+  output$wb_problem_note <- renderUI({
+    p <- rv$prob
+    p(class = "small text-muted", style = "margin:-8px 0 8px 0;",
+      if (prob_analysed(p)) paste0("Uses: \u201c", substr(p$analysis$statement, 1, 120), if (nchar(p$analysis$statement) > 120) "...\u201d" else "\u201d")
+      else "No definition on the Problem tab yet: the questions get none.")
+  })
+  observeEvent(input$prob_use, {
+    p <- rv$prob; if (!prob_analysed(p)) return()
+    st <- trimws(input$prob_statement_edit %||% p$analysis$statement %||% "")
+    if (!nzchar(st)) { showNotification("The statement is empty.", type = "warning"); return() }
+    if (isTRUE(rv$running)) { showNotification("Wait for the deliberation to finish.", type = "warning"); return() }
+    p$analysis$statement <- st; p$analysis <- prob_check(p$analysis)
+    pd <- prob_problem_details(p, input$problem_details %||% "")
+    updateTextAreaInput(session, "topic", value = st)
+    updateTextAreaInput(session, "problem_details", value = pd)
+    p$used_statement <- st; p$used_at <- Sys.time()
+    rv$prob <- prob_mark_used(p, "debate", st)
+    log_event("INFO", "Problem definition sent to the Planner (topic and problem details).")
+    showNotification("The Planner's topic and problem details now carry this definition. Run the Planner next.", type = "message", duration = 8)
+  })
+  output$topic_from_problem <- renderUI({
+    used <- rv$prob$used_statement
+    if (!is.null(used) && identical(trimws(input$topic %||% ""), trimws(used)))
+      p(class = "small", style = "margin-top:-8px;", class = if (identical(prob_use_state(rv$prob, "debate"), "changed")) "text-warning" else "text-muted",
+        icon("crosshairs"), if (identical(prob_use_state(rv$prob, "debate"), "changed"))
+          " Defined on the Problem tab, which has changed since: send it again from there." else " Defined on the Problem tab.")
+  })
+  output$prob_pdf <- downloadHandler(
+    filename = function() out_filename("Problem definition", "pdf"),
+    content = function(file) {
+      ensure_writable(file)
+      p <- rv$prob
+      if (!prob_analysed(p)) { text_to_pdf("No problem definition yet.", file, title = "Problem definition"); return() }
+      p$analysis$statement <- trimws(input$prob_statement_edit %||% p$analysis$statement)
+      p$analysis <- prob_check(p$analysis)
+      pdf_or_text(file, function() prob_report_html(p), function() prob_report_text(p), title = "Problem definition", subtitle = p$original)
     })
 
   # Shared save routine (used by the Home button and the Debate Setup copy).
@@ -5540,6 +5895,7 @@ server <- function(input, output, session) {
       cae = rv$cae,   # claim adjudication (NULL if never adjudicated)
       inv = rv$inv,   # the invention run (NULL if none); documents are not saved
       rca = rv$rca,   # the Root Cause tab: effects and their analyses (NULL if none)
+      prob = rv$prob, # the Problem tab: the problem definition (NULL if none)
       # ---- full configuration ----
       config = list(
         active_providers = input$active_providers, meta_provider = input$meta_provider,
@@ -5607,19 +5963,23 @@ server <- function(input, output, session) {
       cp <- tryCatch(consensus_plan(), error = function(e) NULL)
       put("consensus.txt", writeLines(consensus_to_text(rv$consensus, topic, plan = cp, cae = rv$cae), fp("consensus.txt")))
       put("consensus.pdf", {
-        ok <- if (isTRUE(rv$running)) FALSE else
-          tryCatch({ html_to_pdf(consensus_html(topic, rv$consensus, meta = meta, plan = cp, cae = rv$cae), fp("consensus.pdf")); TRUE },
-                   error = function(e) FALSE)
-        if (!ok) text_to_pdf(consensus_to_text(rv$consensus, topic, plan = cp, cae = rv$cae), fp("consensus.pdf"),
-                             title = paste("Consensus:", topic), subtitle = meta)
+        pdf_or_text(fp("consensus.pdf"), function() consensus_html(topic, rv$consensus, meta = meta, plan = cp, cae = rv$cae),
+                    function() consensus_to_text(rv$consensus, topic, plan = cp, cae = rv$cae),
+                    title = paste("Consensus:", topic), subtitle = meta, plain = isTRUE(rv$running))
       })
     }
     # -- the Root Cause tab's analyses, if any --
     if (rca_present(rv$rca) && length(rv$rca$analyses)) {
       put("root_cause.pdf", {
-        ok <- if (isTRUE(rv$running)) FALSE else
-          tryCatch({ html_to_pdf(rca_report_html(rv$rca), fp("root_cause.pdf")); TRUE }, error = function(e) FALSE)
-        if (!ok) text_to_pdf(rca_report_text(rv$rca), fp("root_cause.pdf"), title = "Root cause analysis", subtitle = topic)
+        pdf_or_text(fp("root_cause.pdf"), function() rca_report_html(rv$rca), function() rca_report_text(rv$rca),
+                    title = "Root cause analysis", subtitle = topic, plain = isTRUE(rv$running))
+      })
+    }
+    # -- the Problem tab's definition, if any --
+    if (prob_analysed(rv$prob)) {
+      put("problem_definition.pdf", {
+        pdf_or_text(fp("problem_definition.pdf"), function() prob_report_html(rv$prob), function() prob_report_text(rv$prob),
+                    title = "Problem definition", subtitle = rv$prob$original, plain = isTRUE(rv$running))
       })
     }
     # -- full reloadable session --
@@ -5717,6 +6077,13 @@ server <- function(input, output, session) {
     if (job_running("rca")) job_cancel("rca")
     rv$rca <- if (rca_present(state$rca)) state$rca else NULL
     rv$rca_edit <- NULL; rv$rca_sel_ids <- character(0); rv$rca_focus <- NULL
+    # The Problem tab's definition (none in sessions saved before it).
+    if (job_running("prob")) job_cancel("prob")
+    rv$prob <- if (prob_present(state$prob)) state$prob else NULL
+    updateTextAreaInput(session, "prob_text", value = rv$prob$original %||% "")
+    updateTextAreaInput(session, "prob_background", value = rv$prob$background %||% "")
+    updateTextInput(session, "prob_save_name", value = rv$prob$name %||% "")
+    rv$prob_rev <- (isolate(rv$prob_rev) %||% 0) + 1
     # The invention run saved with the session (none in older sessions).
     if (job_running("inv")) job_cancel("inv")
     rv$inv <- if (inv_present(state$inv)) state$inv else NULL

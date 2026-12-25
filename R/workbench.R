@@ -66,7 +66,7 @@ node_inputs <- function(m, id) {
 
 #' The problem details a node's debate receives: its place in the problem and
 #' every verdict already reached on the questions it depends on.
-node_context <- function(node, m, results) {
+node_context <- function(node, m, results, problem = "") {   # problem: the Problem tab's definition, if the run was given it
   q_of <- function(id) {
     if (startsWith(id, "S")) m$subs$question[m$subs$id == id] else m$issues$proposition[m$issues$id == id]
   }
@@ -95,7 +95,7 @@ node_context <- function(node, m, results) {
            "CONTESTED and UNKNOWN ones as open: argue conditionally ('if X holds, then ...').\n",
            paste(lines, collapse = "\n"))
   } else ""
-  paste0(role, found)
+  paste0(if (nzchar(trimws(problem %||% ""))) paste0(trimws(problem), "\n\n") else "", role, found)
 }
 
 # ---- the panel ------------------------------------------------------------------
@@ -309,7 +309,7 @@ run_workbench <- function(dir, cfg, keys) {
     node_started <- Sys.time()
     res <- in_node(tryCatch({
       agents <- wb_build_panel(cfg, node, s$providers, models)
-      pd <- node_context(node, m, st$results)
+      pd <- node_context(node, m, st$results, st$settings$problem_definition %||% "")   # saved with the run: resume uses the same text
       d <- run_node_debate(cfg, node, agents, pd, keys, meta, opts, stop_file = stop_file)
       saveRDS(list(node = node, problem_details = pd, history = d$history, kg = d$kg, consensus = d$consensus,
                    agents = lapply(agents, function(a) a[c("name", "role", "expertise", "provider", "model")])),
@@ -418,10 +418,7 @@ wb_estimate <- function(m, cfg, providers, models = list(), meta_model = NULL, m
                         include_prereqs = TRUE) {
   nodes <- workbench_nodes(m, cfg)
   if (!include_prereqs) nodes <- Filter(function(n) n$is_issue, nodes)
-  price <- function(model) {
-    p <- cfg$pricing$models[[model %||% ""]] %||% cfg$pricing[["_default"]] %||% list(input = 1, output = 3)
-    c(as.numeric(p$input %||% 1), as.numeric(p$output %||% 3))
-  }
+  price <- function(model) { pr <- model_price(cfg, "", model %||% ""); c(pr$input, pr$output) }
   dmodel <- function(pid) models[[pid]] %||% provider_by_id(cfg, pid)$default_model %||% ""
   dp <- rowMeans(vapply(providers, function(p) price(dmodel(p)), numeric(2)))
   mp <- price(meta_model %||% provider_by_id(cfg, meta_provider)$default_model)

@@ -232,6 +232,28 @@ llm_breaker <- function(limit = 2L) {
   b <- new.env(); b$limit <- as.integer(limit); b$fails <- list(); b
 }
 
+#' One structured call for a named role of a multi-model job (Root Cause's
+#' analyst / challenger / judge, the Problem tab's drafter / challenger /
+#' reviser): labels the ledger row ("<prefix>: <role>", for `agent`), calls
+#' llm_json, and records on `rec` the call's usage, who answered, and why any
+#' provider was passed over. `add_role`: record the role's provider and model
+#' as well (otherwise only an existing role's answered_by is updated).
+#' (Root Cause and the Problem tab had their own copies; merged 2026-12-25.)
+#' @return list(rec = the updated record, res = llm_json's reply)
+role_call <- function(rec, role, r, cfg, msgs, required, prefix, agent = NULL, temperature = 0.2,
+                      fallbacks = r$fallbacks %||% list(), breaker = NULL, max_tokens = META_MAX_TOKENS, add_role = FALSE) {
+  if (exists("usage_note", mode = "function")) usage_note(paste0(prefix, ": ", role), agent)
+  res <- llm_json(cfg, r$provider, msgs, r$key, max_tokens = max_tokens, temperature = temperature,
+                  fallbacks = fallbacks, model = r$model, required = required, breaker = breaker)
+  rec$usage[[length(rec$usage) + 1]] <- list(call_type = paste0(prefix, ": ", role), provider = res$provider %||% r$provider,
+                                             model = res$model, usage = res$usage, cached = isTRUE(res$cached))
+  who <- paste0(res$provider %||% r$provider, " / ", res$model %||% "?")
+  if (isTRUE(add_role)) rec$roles[[role]] <- list(provider = r$provider, model = r$model %||% meta_default_model(cfg, r$provider), answered_by = who)
+  else if (!is.null(rec$roles[[role]])) rec$roles[[role]]$answered_by <- who
+  if (length(res$failovers)) rec$notes <- c(rec$notes, paste0(tools::toTitleCase(role), ": ", res$failovers))
+  list(rec = rec, res = res)
+}
+
 # ---- Agent persona ----------------------------------------------------------
 # Turns an agent record (see agent_factory.R) into the system-prompt persona
 # block. Reasoning-style and evidence-preference fragments come from config so

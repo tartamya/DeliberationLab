@@ -28,6 +28,7 @@ Sys.setenv(DELIB_BG_SYNC = "1")
 Sys.setenv(DELIB_SPEAK = "0")
 # Interface preferences (R/ui_prefs.R) go to a temp folder, never the project's prefs/.
 Sys.setenv(DELIB_PREFS_DIR = file.path(tempdir(), "delib_prefs"))
+Sys.setenv(DELIB_PROBLEMS_DIR = file.path(tempdir(), "delib_problems"))   # saved problem definitions: never the project's problems/
 # The token/cost ledger (R/usage_ledger.R) likewise: a temp folder, never usage/.
 Sys.setenv(DELIB_USAGE_DIR = file.path(tempdir(), "delib_usage"))
 Sys.setenv(DELIB_SOURCE_OFFLINE = "1",
@@ -55,7 +56,7 @@ APP <- app_dir()
               "debate_engine.R", "synthesis_engine.R", "integrity.R",
               "memory.R", "ui_helpers.R", "reports.R", "topic_finder.R", "issue_map.R", "workbench.R",
               "claim_registry.R", "evidence_grader.R", "claim_adjudicator.R", "methodology_auditor.R", "invention_engine.R", "bg_jobs.R",
-              "speech.R", "ui_prefs.R", "usage_ledger.R", "timings.R", "desktop.R", "rca_engine.R")
+              "speech.R", "ui_prefs.R", "usage_ledger.R", "timings.R", "desktop.R", "rca_engine.R", "problem_engine.R")
 for (f in .MODULES) {
   p <- file.path(APP, "R", f)
   if (file.exists(p)) sys.source(p, envir = globalenv(), chdir = TRUE)

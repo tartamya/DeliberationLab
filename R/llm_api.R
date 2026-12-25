@@ -615,6 +615,19 @@ grown_output_tokens <- function(cfg, provider_id, budget, input_tokens = 0) {
 # not in the table falls back to pricing$`_default`. Token rates are per 1e6
 # tokens; an OPTIONAL flat per-call `request` fee (e.g. Perplexity's web-search
 # fee) is added on top.
+#' The prices an ESTIMATE uses for a provider's model (no model: its fast
+#' default): per million input and output tokens, and any per-request fee.
+#' One lookup for every estimate (five modules had their own copy; merged
+#' 2026-12-25). Actual costs come from llm_cost() below.
+model_price <- function(cfg, provider_id, model = NULL) {
+  m <- model %||% meta_default_model(cfg, provider_id)
+  p <- cfg$pricing$models[[m %||% ""]] %||% cfg$pricing[["_default"]] %||% list(input = 1, output = 3)
+  fee <- suppressWarnings(as.numeric(p$request %||% 0)); if (length(fee) != 1 || is.na(fee)) fee <- 0
+  list(model = m, input = as.numeric(p$input %||% 1), output = as.numeric(p$output %||% 3), fee = fee)
+}
+#' Dollars for one call at those prices (the request fee included).
+price_usd <- function(pr, tin, tout) (tin * pr$input + tout * pr$output) / 1e6 + pr$fee
+
 llm_cost <- function(pricing, model, prompt_tokens, completion_tokens, cached_prompt_tokens = 0) {
   if (is.null(pricing)) return(NA_real_)
   rate <- NULL

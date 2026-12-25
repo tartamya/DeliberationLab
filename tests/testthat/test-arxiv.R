@@ -152,3 +152,12 @@ test_that("the Settings switch reaches the lookups and the background jobs", {
   expect_match(bg, 'env <- c(env, DELIB_ARXIV = Sys.getenv("DELIB_ARXIV"))', fixed = TRUE)
 })
 
+
+test_that("a citation describing the right paper in its own words is not a mismatch (bug check, 2026-12-25)", {
+  r <- resolve_source(ax_ctx(), list(source_title = "Vaswani 2017, the transformer paper from Google Brain, arXiv:1706.03762"))
+  expect_equal(r$status, "FOUND")                                                      # exact id + named author + year
+  r <- resolve_source(ax_ctx(), list(source_title = "Google Brain paper on machine translation without recurrence, arXiv:1706.03762"))
+  expect_equal(r$status, "AMBIGUOUS")                                                  # other words, nothing contradicts: check this
+  r <- resolve_source(ax_ctx(), list(source_title = "Smith 2020. Deep reinforcement learning for warehouse robot picking. arXiv:1706.03762"))
+  expect_equal(r$status, "MISMATCH")                                                   # another author and year: a different paper
+})

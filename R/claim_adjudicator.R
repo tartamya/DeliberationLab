@@ -679,14 +679,12 @@ cae_estimate <- function(history, cfg, provider_id, model = NULL, level = "stand
   per_round <- if (identical(level, "thorough")) 10 else if (identical(level, "light")) 4 else 7
   claims <- rounds * per_round
   batches <- ceiling(claims / CAE_DEFAULT_POLICY$judge_batch_size)
-  m <- model %||% meta_default_model(cfg, provider_id)
-  p <- cfg$pricing$models[[m %||% ""]] %||% cfg$pricing[["_default"]] %||% list(input = 1, output = 3)
+  pr <- model_price(cfg, provider_id, model)
   tin <- chars / 4 + rounds * 2500 + batches * (2500 + 600 * CAE_DEFAULT_POLICY$judge_batch_size)
   tout <- rounds * 2500 + batches * 3500
   # + a per-request fee where the provider charges one (Perplexity's web search)
-  fee <- suppressWarnings(as.numeric(p$request %||% 0)); if (length(fee) != 1 || is.na(fee)) fee <- 0
-  usd <- (tin * as.numeric(p$input %||% 1) + tout * as.numeric(p$output %||% 3)) / 1e6 + (rounds + batches) * fee
-  list(calls = rounds + batches, low = round(usd * 0.6, 2), high = round(usd * 1.6, 2), model = m)
+  usd <- (tin * pr$input + tout * pr$output) / 1e6 + (rounds + batches) * pr$fee
+  list(calls = rounds + batches, low = round(usd * 0.6, 2), high = round(usd * 1.6, 2), model = pr$model)
 }
 
 #' Adjudicate a finished (or saved) debate: extract the claim register from the

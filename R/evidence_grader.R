@@ -494,9 +494,15 @@ resolve_source <- function(ctx, e) {
       words <- unique(.title_tokens(gsub(ax, " ", cited, fixed = TRUE)))   # the citation's own words, the id aside
       tw <- unique(.title_tokens(r$title))
       share <- if (length(tw)) length(intersect(words, tw)) / length(tw) else 0
-      if (length(words) < 3 || share >= 0.6)
+      # A citation may describe the right paper in its own words ("Vaswani 2017,
+      # the transformer paper"): the exact id with the named author and year is
+      # found; a MISMATCH needs the year or a named author to disagree too, as on
+      # the DOI path -- different wording alone goes to "check this".
+      named <- length(.cited_authors(cited)) > 0; auth_ok <- .authors_ok(cited, r)
+      yr_ok <- is.na(year) || is.na(r$year %||% NA) || abs(year - r$year) <= 2   # a preprint often predates the journal year
+      if (length(words) < 3 || share >= 0.6 || (named && auth_ok && yr_ok))
         return(list(status = "FOUND", record = r, method = paste("arXiv id", ax, "at arxiv"), doi_given = FALSE))
-      if (share < 0.2)
+      if (share < 0.2 && (!yr_ok || (named && !auth_ok)))
         return(list(status = "MISMATCH", record = r, method = paste("arXiv id", ax, "at arxiv"),
                     note = "The arXiv id belongs to a different paper.", doi_given = FALSE))
       return(list(status = "AMBIGUOUS", record = r, candidates = list(r), doi_given = FALSE,

@@ -1076,11 +1076,8 @@ inv_draft_profile <- function(cfg, judge, description, language = "") {
 # ---- cost estimate and outputs -------------------------------------------------------------------------
 
 inv_estimate <- function(cfg, seats, judge, n1 = 3, n2 = 2, online = TRUE, arxiv = FALSE) {
-  price <- function(prov, m) {
-    m <- m %||% meta_default_model(cfg, prov)
-    cfg$pricing$models[[m %||% ""]] %||% cfg$pricing[["_default"]] %||% list(input = 1, output = 3)
-  }
-  cost <- function(p, tin, tout) (tin * as.numeric(p$input %||% 1) + tout * as.numeric(p$output %||% 3)) / 1e6
+  price <- function(prov, m) model_price(cfg, prov, m)
+  cost <- function(p, tin, tout) (tin * p$input + tout * p$output) / 1e6      # (no request fee: as before)
   ideas <- length(seats) * (n1 + n2) * 0.85
   r2 <- inv_swap_providers(seats)                                   # round 2 runs on swapped providers
   seat_usd <- sum(vapply(seq_along(seats), function(k) { s <- seats[[k]]; p <- price(s$provider, s$model)

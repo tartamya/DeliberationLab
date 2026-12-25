@@ -619,6 +619,31 @@ consensus_html <- function(topic, con, meta = NULL, plan = NULL, kg_png = NULL, 
   }
 }
 
+# ---- shared report helpers (merged 2026-12-25: Root Cause and the Problem tab had their own copies) ----
+#' Text made safe for HTML.
+html_esc <- function(x) htmltools::htmlEscape(x %||% "")
+#' A bulleted list, or a line saying there is nothing (`empty`).
+html_ul <- function(x, empty = "None.") if (length(x)) paste0("<ul>", paste0("<li>", html_esc(x), "</li>", collapse = ""), "</ul>") else paste0("<p><i>", empty, "</i></p>")
+#' A report's HTML as plain text, for the PDF made without Chrome.
+html_to_plain <- function(h) {
+  h <- sub("(?s)^.*<body>", "", h, perl = TRUE)
+  h <- gsub("</(h1|h2|h3|p|li|tr|ul|ol|table)>|<br>|<hr>", "\n", h)
+  h <- gsub("</td>", " | ", h)
+  h <- gsub("<[^>]+>", "", h)
+  for (p in list(c("&rarr;", "->"), c("&ldquo;", "\""), c("&rdquo;", "\""), c("&middot;", "-"),
+                 c("&lt;", "<"), c("&gt;", ">"), c("&quot;", "\""), c("&#39;", "'"), c("&amp;", "&")))   # &amp; last
+    h <- gsub(p[1], p[2], h, fixed = TRUE)
+  gsub("\n{3,}", "\n\n", trimws(h))
+}
+#' A PDF report: from HTML through Chrome, or from plain text when Chrome
+#' cannot make it or `plain` is TRUE (during a run). `html` and `text` are
+#' functions, so only the one needed is built. @return TRUE if the HTML route worked
+pdf_or_text <- function(file, html, text, title = NULL, subtitle = NULL, plain = FALSE) {
+  ok <- !isTRUE(plain) && tryCatch({ html_to_pdf(html(), file); TRUE }, error = function(e) FALSE)
+  if (!ok) text_to_pdf(text(), file, title = title, subtitle = subtitle)
+  invisible(ok)
+}
+
 # Render an HTML string to `file` as PDF via headless Chrome (chromote).
 # Errors (no chromote / no Chrome / timeout) propagate so callers can fall back.
 html_to_pdf <- function(html, file) {

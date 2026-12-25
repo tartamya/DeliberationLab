@@ -337,9 +337,8 @@ method_match_attachment <- function(cae, text) {
 
 #' Rough cost of auditing n sources.
 method_estimate <- function(cfg, provider_id, model = NULL, n = METHOD_MAX_SOURCES, chars_each = 20000) {
-  m <- model %||% meta_default_model(cfg, provider_id)
-  p <- cfg$pricing$models[[m %||% ""]] %||% cfg$pricing[["_default"]] %||% list(input = 1, output = 3)
+  pr <- model_price(cfg, provider_id, model)
   tin <- n * 2 * (chars_each / 4 + 1500); tout <- n * 2 * 2500
-  usd <- (tin * as.numeric(p$input %||% 1) + tout * as.numeric(p$output %||% 3)) / 1e6
-  list(calls = 2 * n, low = round(usd * 0.6, 2), high = round(usd * 1.8, 2), model = m)
+  usd <- (tin * pr$input + tout * pr$output) / 1e6                              # (no request fee: as before)
+  list(calls = 2 * n, low = round(usd * 0.6, 2), high = round(usd * 1.8, 2), model = pr$model)
 }

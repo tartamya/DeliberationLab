@@ -4,6 +4,9 @@ config/secrets.R
 # Saved deliberation sessions (may be large / private)
 sessions/
 
+# Saved problem definitions (the Problem tab) -- the user's own
+problems/
+
 # Saved report bundles + index (generated output artifacts)
 reports/
 

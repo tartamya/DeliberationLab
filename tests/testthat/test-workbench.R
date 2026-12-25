@@ -277,3 +277,15 @@ test_that("a run with no API keys at all (local models only) still launches", {
   expect_no_error(wb_launch(dir, APP, list(deepseek = "", grok = "")))
   expect_equal(wb_load_state(dir)$run_status, "done")
 })
+
+test_that("a run given the Problem tab's definition passes it to every question, and resume keeps it", {
+  dir <- new_wb_run(settings = list(problem_definition = "THE OVERALL PROBLEM (agreed on the Problem tab): Clinics lose vaccines."))
+  log <- wb_stubs()
+  st <- run_workbench(dir, CFG, KEYS)
+  expect_equal(st$run_status, "done")
+  pds <- vapply(log$cons, function(x) x$pd, "")
+  expect_true(all(startsWith(pds, "THE OVERALL PROBLEM (agreed on the Problem tab): Clinics lose vaccines.")))
+  expect_equal(wb_load_state(dir)$settings$problem_definition, "THE OVERALL PROBLEM (agreed on the Problem tab): Clinics lose vaccines.")
+  i1 <- Filter(function(x) x$id == "I1", workbench_nodes(WMAP, CFG))[[1]]
+  expect_false(startsWith(node_context(i1, WMAP, list()), "THE OVERALL"))                      # none given: as before
+})

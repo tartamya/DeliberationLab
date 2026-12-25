@@ -80,3 +80,23 @@ test_that("the page stores keys only in the browser, and the key boxes show what
   expect_match(src, 'passwordInput(paste0("key_", p$key_name), p$label, value = have[[p$key_name]] %||% "")', fixed = TRUE)
   expect_false(grepl("keys_remember[^\n]*writeLines|saveRDS\\(rv\\$ui_keys", src))   # never written on the server
 })
+
+test_that("applying keys keeps the user's provider ticks and never ticks opt-in providers (bug check, 2026-12-25)", {
+  a <- keys_app(); e <- a$e
+  withr::local_envvar(DEEPSEEK_API_KEY = "", MISTRAL_API_KEY = "", OPENAI_API_KEY = "", GROK_API_KEY = "")
+  sel <- new.env(); sel$s <- list()
+  assign("updateCheckboxGroupInput", function(session, inputId, ..., selected = NULL) {
+    if (identical(inputId, "active_providers")) sel$s[[length(sel$s) + 1]] <- selected; invisible() }, envir = e)
+  assign("keys_browser_send", function(session, keys) invisible(), envir = e)
+  shiny::testServer(e$server, {
+    session$setInputs(active_providers = "grok")                                # the user's own choice
+    rv$ui_keys <- list(grok = "gk-typed")
+    session$setInputs(keys_remembered = '{"deepseek":"sk-r","openai":"oa-r"}')
+    last <- sel$s[[length(sel$s)]]
+    expect_true("grok" %in% last)                                               # kept
+    expect_true("deepseek" %in% last)                                           # newly keyed: ticked
+    expect_false("openai" %in% last)                                            # opt-in: left for the user to tick
+    session$setInputs(active_providers = last, key_grok = "", key_deepseek = "sk-r", key_openai = "oa-r", save_keys = 1)
+    expect_false("grok" %in% sel$s[[length(sel$s)]])                            # its key was removed: unticked
+  })
+})

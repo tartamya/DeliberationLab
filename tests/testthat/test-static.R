@@ -12,7 +12,7 @@ test_that("every R file parses", {
 test_that("no duplicate Shiny input ids", {
   ui <- paste(readLines(file.path(APP, "app.R"), warn = FALSE), collapse = "\n")
   ids <- gsub('"', '', regmatches(ui,
-    gregexpr('(?<=(Input|Button|Panel)\\()"[a-zA-Z0-9_]+"', ui, perl = TRUE))[[1]])
+    gregexpr('(?<!modalButton\\()(?<=(Input|Button|Panel)\\()"[a-zA-Z0-9_]+"', ui, perl = TRUE))[[1]])   # modalButton takes a label, not an id
   dup <- names(which(table(ids) > 1))
   expect_equal(dup, character(0),
                info = paste("duplicate input ids:", paste(dup, collapse = ", ")))
