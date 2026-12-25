@@ -382,6 +382,7 @@ text_to_pdf <- function(text, file, title = NULL, subtitle = NULL) {
   "")
 
 plan_html <- function(plan, inputs = NULL) {
+  plan <- plan_tidy(plan)
   if (is.null(plan)) return("")
   card <- function(title, ...) htmltools::tags$div(class = "info-card", htmltools::tags$h5(title), ...)
   # Long free text: keep the author's line breaks rather than reflowing to a blob.
@@ -454,6 +455,7 @@ plan_html <- function(plan, inputs = NULL) {
 # Plain-text plan rendering: the fallback when the HTML->PDF pipeline (chromote)
 # is unavailable, mirroring the consensus report's text fallback.
 plan_to_text <- function(plan, topic = "", inputs = NULL) {
+  plan <- plan_tidy(plan)
   if (is.null(plan)) return("No plan yet. Run the Planner first.")
   b <- function(x) { x <- unlist(x); if (length(x) == 0) "  (none)" else paste0("  - ", x, collapse = "\n") }
   fld <- function(lbl, val) if (nzchar(val %||% "")) paste0("\n", lbl, ":\n", val, "\n") else ""

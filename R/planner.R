@@ -33,6 +33,33 @@
 # EXCEPTION: the five-role panel fixes mode and moderator architecturally --
 # its four seated roles ARE the Adversarial Scrutiny protocol -- so a choice
 # cannot be honoured there and the report says that instead.
+# ---- every plan field in the shape the app expects ------------------------------------------
+# A model may send a list where one text was expected ("evidence": ["trials",
+# "reviews"]). Passed on as is, a field with two values broke the plan's page
+# ("Text to be written must be a length-one character vector" -- reported with
+# the Planner's free choice of experts, 2026-12-25) and the agents built from
+# it. plan_tidy() joins such text into one string, keeps one value for a name or
+# a recommendation, and makes numbers numbers. It is idempotent: run when a plan
+# is made, when a saved debate is loaded, and before a plan is shown or printed.
+.plan_text <- function(x, default = "") { v <- .cae_chr(x); if (length(v)) paste(v, collapse = "; ") else default }
+.plan_one <- function(x, default = "") { v <- .cae_str(x); if (nzchar(v)) v else default }
+.plan_num <- function(x, default) { v <- suppressWarnings(as.numeric(.cae_str(x))); if (length(v) == 1 && !is.na(v)) v else default }
+plan_tidy <- function(plan) {
+  if (!is.list(plan)) return(plan)
+  plan$dimensions <- lapply(plan$dimensions %||% list(), function(d)
+    list(name = .plan_one(d$name, "Uncategorized"), importance = .plan_num(d$importance, 0.6), why = .plan_text(d$why)))
+  plan$experts <- lapply(plan$experts %||% list(), function(e) {
+    e$role <- .plan_one(e$role, "Generalist Facilitator")
+    if (!is.null(e$name)) e$name <- .plan_one(e$name)
+    for (k in c("expertise", "reasoning", "evidence", "why")) e[[k]] <- .plan_text(e[[k]])
+    e })
+  for (k in c("recommended_mode", "recommended_moderator")) if (!is.null(plan[[k]])) plan[[k]] <- .plan_one(plan[[k]])
+  for (k in c("rationale", "mode_rationale")) plan[[k]] <- .plan_text(plan[[k]])
+  for (k in c("debate_questions", "expected_agreements", "expected_controversies", "required_evidence"))
+    plan[[k]] <- as.list(.cae_chr(plan[[k]]))
+  plan
+}
+
 .apply_chosen <- function(plan, settings, five = FALSE) {
   g <- function(k) trimws(as.character(settings[[k]] %||% ""))
   mode <- g("mode"); mod <- g("moderator"); obj <- g("objective")
@@ -57,7 +84,7 @@
   }
   experts <- lapply(.FIVE_ROLE_PANEL, function(slot) {
     e <- find_entry(slot$panel)
-    lens <- trimws(as.character(e$lens %||% ""))
+    lens <- .plan_text(e$lens)     # one string even when the model sends a list (two values crashed the if() below)
     list(role = slot$lib, name = slot$panel,
          # the lens becomes the agent's expertise; shown as "Challenger" whose
          # expertise is e.g. "clinical pharmacology"
@@ -86,7 +113,7 @@
     rationale = as.character(parsed$rationale %||% ""),
     panel = "five_role",
     source = "llm"
-  ), settings, five = TRUE)
+  ), settings, five = TRUE) |> plan_tidy()
 }
 
 # LLM-free five-role fallback: the fixed panel with no domain lenses (each role
@@ -141,7 +168,7 @@ planner_heuristic_five_role <- function(topic, cfg) {
     rationale = as.character(parsed$rationale %||% ""),
     panel = "free",
     source = "llm"
-  ), settings, five = FALSE)
+  ), settings, five = FALSE) |> plan_tidy()
 }
 
 # Transparent, LLM-free fallback. Picks dimensions by keyword hits in the

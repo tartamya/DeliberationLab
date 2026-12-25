@@ -1719,7 +1719,7 @@ server <- function(input, output, session) {
       out$plan$mode_rationale <- paste("Fixed by the narrative target you set: the myth-engineering",
                                        "loop only operates in this mode.")
     }
-    rv$plan <- out$plan
+    rv$plan <- plan_tidy(out$plan)
     rv$plan_msg <- out$error
     if (!is.null(out$error)) log_event("WARN", paste("Planner:", out$error))
     if (is.null(out$error) && !is.null(out$provider) && !identical(out$provider, input$meta_provider))
@@ -2409,7 +2409,7 @@ server <- function(input, output, session) {
     })
 
   output$planner_view <- renderUI({
-    p <- rv$plan
+    p <- plan_tidy(rv$plan)
     if (is.null(p)) return(p("Run the planner to design a deliberation."))
     dim_items <- lapply(p$dimensions, function(d)
       tags$li(strong(d$name), sprintf(" (importance %.2f) ", d$importance %||% NA), em(d$why)))
@@ -6058,7 +6058,7 @@ server <- function(input, output, session) {
     if (is.null(state)) { showNotification("Could not load debate.", type = "error"); return() }
     # ---- restore results ----
     rv$agents <- state$agents %||% rv$agents
-    rv$plan <- state$plan
+    rv$plan <- plan_tidy(state$plan)          # a plan saved before plan_tidy() may hold list-valued fields
     rv$history <- state$history %||% list()
     rv$kg <- state$kg %||% empty_kg()
     rv$analytics <- state$analytics

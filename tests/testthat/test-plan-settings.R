@@ -103,3 +103,39 @@ test_that("plan renderers still survive a plan with no settings at all", {
   expect_equal(plan_html(NULL), "")
   expect_match(plan_to_text(NULL, "T"), "No plan")
 })
+
+# ---- a plan whose fields came back as lists (reported 2026-12-25) ----------------------------------
+LISTY <- list(
+  dimensions = list(list(name = list("Feasibility"), importance = list(0.8), why = list("Cost", "Logistics"))),
+  experts = list(list(role = list("Health Economist", "Engineer"), reasoning = list("Empirical", "Systems"),
+                      evidence = list("trials", "reviews"), why = list("Costs drive adoption", "Field reliability"))),
+  debate_questions = list("Q1", list("Q2")), recommended_mode = list("Round Table", "Delphi"),
+  recommended_moderator = "Neutral", mode_rationale = list("Broad views", "then convergence"),
+  rationale = list("Part one.", "Part two."), recommended_num_agents = "3")
+
+test_that("the free-choice plan copes with fields sent as lists: one string each, and the page draws", {
+  p <- .normalize_plan(LISTY, CFG)
+  expect_equal(p$experts[[1]]$evidence, "trials; reviews"); expect_equal(p$experts[[1]]$role, "Health Economist")
+  expect_equal(p$dimensions[[1]]$why, "Cost; Logistics"); expect_equal(p$dimensions[[1]]$importance, 0.8)
+  expect_equal(p$recommended_mode, "Round Table"); expect_equal(p$rationale, "Part one.; Part two.")
+  expect_equal(unlist(p$debate_questions), c("Q1", "Q2"))
+  for (f in c("reasoning", "evidence", "why")) expect_length(p$experts[[1]][[f]], 1)
+  expect_identical(plan_tidy(p), p)                                                  # idempotent
+  p5 <- .normalize_plan_five_role(list(experts = list(list(role = "Challenger", lens = list("pharmacology", "statistics"),
+                                                           evidence = list("RCTs", "cohorts")))), CFG)
+  ch <- Filter(function(e) identical(e$name, "Challenger"), p5$experts)[[1]]
+  expect_equal(ch$expertise, "pharmacology; statistics"); expect_equal(ch$evidence, "RCTs; cohorts")
+  expect_no_error(plan_html(p)); expect_no_error(plan_to_text(p, "t"))
+  ag <- agents_from_plan(CFG, p, c("deepseek", "mistral"))
+  expect_true(all(vapply(ag, function(a) length(a$evidence %||% "") <= 1 && length(a$reasoning %||% "") <= 1, NA)))
+})
+
+test_that("the Planner tab draws such a plan -- also one saved before the fix, with list fields still in it", {
+  e <- load_app_env()
+  shiny::testServer(e$server, {
+    old <- .normalize_plan(LISTY, cfg); old$experts[[1]]$evidence <- c("trials", "reviews"); old$rationale <- c("a", "b")   # as saved before
+    rv$plan <- old
+    html <- paste(as.character(output$planner_view$html))
+    expect_match(html, "trials; reviews", fixed = TRUE); expect_match(html, "a; b", fixed = TRUE)
+  })
+})
