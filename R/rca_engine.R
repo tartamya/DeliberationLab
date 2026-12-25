@@ -702,7 +702,7 @@ rca_search_messages <- function(eff, cause, state, language = "") {
 # could not be reached / time ran out), WEB (not a scholarly source: never
 # verified), NONE / MISMATCH (no such paper: dropped).
 .rca_verify <- function(ctx, f) {
-  scholarly <- f$source_type %in% RCA_SCHOLARLY || nzchar(f$doi)
+  scholarly <- f$source_type %in% RCA_SCHOLARLY || nzchar(f$doi) || nzchar(arxiv_id_in(f$url))   # an arXiv link is checkable too
   if (!scholarly) return(list(status = "WEB"))
   cite <- paste0(f$title, if (nzchar(f$first_author) && !is.na(f$year)) paste0(" (", f$first_author, " ", f$year, ")") else "")
   r <- tryCatch(resolve_source(ctx, list(source_title = cite, doi = f$doi, source_url = f$url,
@@ -717,7 +717,8 @@ rca_search_messages <- function(eff, cause, state, language = "") {
     ab <- if (is.list(x) && !isTRUE(x$failed)) .rca_str(x$text) else ""
   }
   list(status = "FOUND", record = list(title = .rca_str(rec$title), year = rec$year %||% NA, venue = .rca_str(rec$venue),
-                                       doi = .rca_str(rec$doi), source = .rca_str(rec$source)),
+                                       doi = .rca_str(rec$doi), source = .rca_str(rec$source), arxiv_id = .rca_str(rec$arxiv_id),
+                                       preprint = source_is_preprint(rec)),
        abstract = substr(ab, 1, 3000), quote_ok = nchar(ab) >= 80 && .quote_in(f$quote, ab))
 }
 
@@ -726,13 +727,14 @@ rca_search_messages <- function(eff, cause, state, language = "") {
   lapply(names(found), function(id) { f <- found[[id]]; v <- f$check
     who <- paste0(if (nzchar(f$first_author)) paste0(f$first_author, " ") else "", if (!is.na(f$year)) f$year else "")
     how <- switch(v$status,
-      FOUND = if (isTRUE(f$confirmed)) "source verified; its abstract confirms the finding" else "source verified; the finding is not confirmed by its abstract",
+      FOUND = paste0(if (isTRUE(f$confirmed)) "source verified; its abstract confirms the finding" else "source verified; the finding is not confirmed by its abstract",
+                     if (isTRUE(v$record$preprint)) paste0(" (", source_preprint_label, ")") else ""),
       UNCLEAR = "source not clearly identified", NOT_CHECKED = "source could not be checked",
       WEB = "web source, not verified", "unverified")
     list(id = id, text = .rca_clip(paste0(.rca_clip(f$finding, 220), " [", .rca_clip(f$title, 90), "]"), 330),
          source = paste0("found by search, ", f$stance, " ", f$cause_id, ", ", f$directness, ": ", trimws(who),
                          if (nzchar(trimws(who))) " -- " else "", how),
-         strong = identical(v$status, "FOUND") && isTRUE(f$confirmed)) })
+         strong = identical(v$status, "FOUND") && isTRUE(f$confirmed) && !isTRUE(v$record$preprint)) })
 }
 
 #' Search for evidence on an analysed effect's leading causes, check the
@@ -904,6 +906,16 @@ rca_estimate <- function(n, cfg, roles, pack_chars = 6000, search = FALSE, analy
 # ---- report -----------------------------------------------------------------------------------
 .rca_h <- function(x) htmltools::htmlEscape(x %||% "")
 RCA_ASSUMPTION_RED <- "#C62828"   # assumptions, and causes that rest on one
+#' An address from outside (the searcher reports what it found on the web) made
+#' safe for an href: only a plain http(s) address -- no spaces, quotes, angle
+#' brackets or backticks, so it cannot close the attribute and add its own --
+#' escaped for an attribute; anything else gives "" and no link is drawn.
+#' (Security review, 2026-12-24: a single quote used to pass through.)
+.rca_safe_url <- function(u) {
+  u <- trimws(.rca_str(u))
+  if (nchar(u) > 2000 || !grepl("^https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?([/?#][^[:space:]\"'<>`\\\\]*)?$", u)) return("")
+  htmltools::htmlEscape(u, attribute = TRUE)
+}
 .rca_ul <- function(x) if (length(x)) paste0("<ul>", paste0("<li>", .rca_h(x), "</li>", collapse = ""), "</ul>") else "<p><i>None given.</i></p>"
 
 #' One effect's analysis as HTML (the tab's view and the report share it).
@@ -978,14 +990,16 @@ rca_analysis_html <- function(eff, a) {
   if (!length(f)) return(paste0(head, "<p><i>No usable findings.</i></p>"))
   items <- vapply(names(f), function(id) { x <- f[[id]]; v <- x$check
     ok <- identical(v$status, "FOUND") && isTRUE(x$confirmed)
-    lab <- switch(v$status, FOUND = if (ok) "verified, abstract confirms" else "verified source, finding not confirmed",
+    lab <- switch(v$status, FOUND = paste0(if (ok) "verified, abstract confirms" else "verified source, finding not confirmed",
+                                           if (isTRUE(v$record$preprint)) paste0("; ", source_preprint_label, ", so not counted as reliable") else ""),
                   UNCLEAR = "source not clearly identified", NOT_CHECKED = "not checked", WEB = "web source, not verified", "unverified")
     ttl <- .rca_h(if (identical(v$status, "FOUND")) v$record$title %||% x$title else x$title)
-    link <- if (grepl("^https?://", x$url)) paste0(" <a href='", .rca_h(x$url), "'>link</a>") else ""
+    u <- .rca_safe_url(x$url)
+    link <- if (nzchar(u)) paste0(" <a href=\"", u, "\" target=\"_blank\" rel=\"noopener noreferrer nofollow\">link</a>") else ""
     doi <- if (identical(v$status, "FOUND") && nzchar(v$record$doi %||% "")) paste0(" doi:", .rca_h(v$record$doi)) else ""
     q <- x$confirm_quote %||% (if (isTRUE(v$quote_ok)) x$quote else "")
     paste0("<li><b>", id, "</b> <span style='color:", if (identical(x$stance, "for")) "#2E7D32" else "#B23B3B", "'>",
-           x$stance, " ", x$cause_id, "</span> (", x$directness, "; <span style='color:", if (ok) "#2E7D32" else "#8a949c", "'>",
+           x$stance, " ", x$cause_id, "</span> (", x$directness, "; <span style='color:", if (ok && !isTRUE(v$record$preprint)) "#2E7D32" else "#8a949c", "'>",
            lab, "</span>): ", .rca_h(x$finding), "<br><small><i>", ttl, "</i>",
            if (!is.na(x$year)) paste0(", ", x$year) else "", doi, link,
            if (nzchar(q)) paste0("<br>&ldquo;", .rca_h(.rca_clip(q, 300)), "&rdquo;") else "", "</small></li>") }, "")

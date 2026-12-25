@@ -971,7 +971,8 @@ build_method_audit_messages <- function(e, claims, mat, language = "") {
     '"missing_information": string, "recommended_action": string}], ',
     '"overall": {"assessment": string, "summary": string}, "claim_implications": [{"claim_id": string, "implication": string}]}')
   user <- paste0("SOURCE ", e$evidence_id, ": ", e$source_title,
-                 if (!is.null(e$matched_record)) paste0(" (record: ", e$matched_record$title, ", ", e$matched_record$year %||% "?", ")") else "", "\n",
+                 if (!is.null(e$matched_record)) paste0(" (record: ", e$matched_record$title, ", ", e$matched_record$year %||% "?",
+                                                    if (source_is_preprint(e$matched_record)) paste0("; ", source_preprint_label) else "", ")") else "", "\n",
                  if (nzchar(e$extracted_finding %||% "")) paste0("Finding the debater attributed to it: ", e$extracted_finding, "\n") else "",
                  .method_claims_block(claims), "\n\n", .method_material_block(mat), "\n\nReturn the JSON now.")
   list(list(role = "system", content = sys), list(role = "user", content = user))
@@ -1224,11 +1225,12 @@ build_inv_profile_messages <- function(description, language = "") {
     "and optionally 'methods': the two or three methods that seat should use for this kind (else its usual ones; STRONG_INFERENCE suits ",
     "research questions).\n",
     "- prior_art_note: where prior art for this kind mostly lives, and what a search of scientific literature would miss.\n",
+    "- arxiv: true if prior art for this kind often appears first as arXiv preprints (physics, computing, mathematics, engineering, quantitative fields), else false.\n",
     "- feasibility_dimensions: 5-7 UPPER_SNAKE_CASE lenses for judging whether such an invention would work.\n",
     .inv_lang_line(language), "\n",
     'Reply with JSON only: { "profile": { "name": string, "description": string, "brief_fields": [ { "name", "label", "hint" } ], ',
     '"idea_extra": { "name", "label", "hint" }, "method_weights": { ... }, "seats": [ { "seat", "label", "methods" } ], ',
-    '"prior_art_note": string, "feasibility_dimensions": [string], "claim_types": ["PROBLEM","MECHANISM","NOVELTY","FEASIBILITY","BENEFIT"], ',
+    '"prior_art_note": string, "arxiv": boolean, "feasibility_dimensions": [string], "claim_types": ["PROBLEM","MECHANISM","NOVELTY","FEASIBILITY","BENEFIT"], ',
     '"report_template": "concept_note" } }')
   list(list(role = "system", content = sys), list(role = "user", content = description))
 }

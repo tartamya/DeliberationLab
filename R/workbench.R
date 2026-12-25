@@ -191,7 +191,7 @@ run_node_debate <- function(cfg, node, agents, problem_details, keys, meta, opts
     }
     if (exists("usage_note", mode = "function")) usage_note("moderator", NULL, r)
     mod <- moderator_call(cfg, topic, round_texts, r, meta$provider, meta$key, node$mode, node$moderator,
-                          fallbacks = meta$fallbacks %||% list(), model = meta$model)
+                          fallbacks = meta$fallbacks %||% list(), model = meta$model, objective = node$objective)
     kg <- kg_add_round(kg, mod$data$nodes %||% list(), mod$data$edges %||% list(), r)
     hist[[length(hist)]]$moderator <- mod$data                                               # app.R: last turn only
     use("moderator", mod)
@@ -201,7 +201,7 @@ run_node_debate <- function(cfg, node, agents, problem_details, keys, meta, opts
   if (exists("usage_note", mode = "function")) usage_note("consensus")
   con <- consensus_engine(cfg, topic, transcript, meta$provider, meta$key,
                           fallbacks = meta$fallbacks %||% list(), critical_rules = opts$critical_rules,
-                          problem_details = problem_details, model = meta$model)
+                          problem_details = problem_details, model = meta$model, objective = node$objective)
   use("consensus", con)
   list(ok = isTRUE(con$ok) && errors < length(hist), aborted = FALSE, history = hist, kg = kg,
        consensus = con$data, consensus_ok = isTRUE(con$ok), usage = usage, errors = errors, turns = length(hist))

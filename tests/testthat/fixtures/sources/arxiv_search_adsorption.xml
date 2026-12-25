@@ -1,0 +1,256 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<feed xmlns:opensearch="http://a9.com/-/spec/opensearch/1.1/" xmlns:arxiv="http://arxiv.org/schemas/atom" xmlns="http://www.w3.org/2005/Atom">
+  <id>https://arxiv.org/api/yA4oTG5C86xCTAnX5Poh+cBz/Bw</id>
+  <title>arXiv Query: search_query=all:adsorption AND all:refrigeration&amp;id_list=&amp;start=0&amp;max_results=6</title>
+  <updated>2026-12-24T10:47:22Z</updated>
+  <link href="https://arxiv.org/api/query?search_query=all:adsorption+AND+all:refrigeration&amp;start=0&amp;max_results=6&amp;id_list=" type="application/atom+xml"/>
+  <opensearch:itemsPerPage>6</opensearch:itemsPerPage>
+  <opensearch:totalResults>7</opensearch:totalResults>
+  <opensearch:startIndex>0</opensearch:startIndex>
+  <entry>
+    <id>http://arxiv.org/abs/2309.01777v1</id>
+    <title>Adsorption Characteristics of Refrigerants for Thermochemical Energy Storage in Metal-Organic Frameworks</title>
+    <updated>2023-09-04T19:38:58Z</updated>
+    <link href="https://arxiv.org/abs/2309.01777v1" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/2309.01777v1" rel="related" type="application/pdf" title="pdf"/>
+    <summary>The adsorption of fluorocarbons has gained significant importance as its use as refrigerants in energy storage applications. In this context, the adsorption behavior of two low global warming potential refrigerants, R125 fluorocarbon and its hydrocarbon analog, R170, within four nanoporous materials, namely MIL-101, Cu-BTC, ZIF-8, and UiO-66 has been investigated. By analyzing the validity of our models against experimental observations, we ensure the reliability of our molecular simulations. Our analysis encompasses a range of crucial parameters, including adsorption isotherms, enthalpy of adsorption, and energy storage densities, all under varying operating conditions.We find remarkable agreement between computed and observed adsorption isotherms for R125 within MIL-101. However, to obtain similar success for the rest of the adsorbents, we need to take into account a few considerations, such as the presence of inaccessible cages in Cu-BTC, the flexibility of ZIF-8, or the defects in UiO-66. Transitioning to energy storage properties, we investigated various scenarios, including processes with varying adsorption and desorption conditions. Our findings underscore the dominance of MIL-101 in terms of storage densities, with R125 exhibiting superior affinity over R170. Complex mechanisms governed by changes in pressure, temperature, and desorption behavior make for complicated patterns, demanding a case-specific approach. In summary, this study navigates the complex landscape of refrigerant adsorption in diverse nanoporous materials. It highlights the significance of operating conditions, model selection, and refrigerant and adsorbent choices for energy storage applications.</summary>
+    <category term="cond-mat.mtrl-sci" scheme="http://arxiv.org/schemas/atom"/>
+    <published>2023-09-04T19:38:58Z</published>
+    <arxiv:primary_category term="cond-mat.mtrl-sci"/>
+    <author>
+      <name>J. M. Vicent-Luna</name>
+    </author>
+    <author>
+      <name>A. Luna-Triguero</name>
+    </author>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/2605.20446v1</id>
+    <title>Evaluating Blended Refrigerants for Thermochemical Energy Storage and Circular Refrigerant Recovery using Activated Carbons</title>
+    <updated>2026-05-19T19:57:29Z</updated>
+    <link href="https://arxiv.org/abs/2605.20446v1" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/2605.20446v1" rel="related" type="application/pdf" title="pdf"/>
+    <summary>The climate crisis demands a rapid shift to sustainable energy technologies and higher efficiency in existing energy systems. Adsorption-based thermochemical energy storage is a promising alternative due to its high energy density and compatibility with renewable heat sources. In this work, we investigate the adsorption behavior of pure refrigerants (R32, R125, R134a, and R600) and their commercial blends (R410A, R407F, R417A, and R417C) in six activated carbons for thermochemical energy storage and circular refrigerant recovery. A multiscale computational workflow combining Monte Carlo simulations, thermodynamic modeling, and breakthrough simulations is developed to predict adsorption, storage, and separation behavior from pure-component adsorption data. The methodology integrates adsorption potential theory (APT), ideal adsorbed solution theory (IAST), and models for the isosteric heat of adsorption. In addition, an in-house computational framework is developed to calculate heats of adsorption and energy storage densities for both pure refrigerants and multicomponent mixtures. Although developed using molecular simulations as a benchmark, the methodology is directly applicable to experimental studies, since it only requires adsorption isotherms of the pure components as input to evaluate the performance of refrigerant blends. The results show that refrigerant blends can achieve higher storage densities than their pure counterparts due to cooperative adsorption and more efficient molecular packing. Furthermore, the activated carbons selectively separate key refrigerant components, highlighting their potential for sustainable refrigerant recovery. Overall, this work provides a general framework for the rational design and screening of next-generation refrigerant blends for adsorption-driven energy storage and separation applications.</summary>
+    <category term="cond-mat.mtrl-sci" scheme="http://arxiv.org/schemas/atom"/>
+    <published>2026-05-19T19:57:29Z</published>
+    <arxiv:primary_category term="cond-mat.mtrl-sci"/>
+    <author>
+      <name>H. Lucassen</name>
+    </author>
+    <author>
+      <name>A. Luna-Triguero</name>
+    </author>
+    <author>
+      <name>J. M. Vicent-Luna</name>
+    </author>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/1510.00093v1</id>
+    <title>Intrinsic leakage and adsorption currents associated with the electrocaloric effect in multilayer capacitors</title>
+    <updated>2015-10-01T02:25:02Z</updated>
+    <link href="https://arxiv.org/abs/1510.00093v1" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/1510.00093v1" rel="related" type="application/pdf" title="pdf"/>
+    <summary>During the last few years, the increasing demand of energy for refrigeration applications has relived the interest of the scientific community in the study of alternative methods to the traditional gas-based refrigeration. Within this framework, the use of solid state refrigeration based on the electrocaloric effect reveals itself as one of the most promising technologies. In this work, we analyze how the temperature change associated with the electrocaloric effect shows a correlation with the electrical properties of a commercial multilayer capacitor. In that sense we established a clear relation between the adsorption currents and the temperature change produced by the electrocaloric effect. Additionally, intrinsic leakage currents are responsible for the sample heating due to the Joule effect. These well distinguished contributions can be useful during the design of solid state refrigeration devices based on the electrocaloric effect.</summary>
+    <category term="cond-mat.other" scheme="http://arxiv.org/schemas/atom"/>
+    <published>2015-10-01T02:25:02Z</published>
+    <arxiv:comment>Acepted to be published in Applied Physics Letters</arxiv:comment>
+    <arxiv:primary_category term="cond-mat.other"/>
+    <author>
+      <name>M. Quintero</name>
+    </author>
+    <author>
+      <name>P. Gaztañaga</name>
+    </author>
+    <author>
+      <name>I. Irurzun</name>
+    </author>
+    <arxiv:doi>10.1063/1.4933048</arxiv:doi>
+    <link rel="related" href="https://doi.org/10.1063/1.4933048" title="doi"/>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/2104.12353v1</id>
+    <title>Molecular Dynamics Study of Droplets on Flat Crystalline Surface during Cooling and Ice formation</title>
+    <updated>2021-04-26T05:29:12Z</updated>
+    <link href="https://arxiv.org/abs/2104.12353v1" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/2104.12353v1" rel="related" type="application/pdf" title="pdf"/>
+    <summary>Condensation and frost formation degrade the heat transfer performance of air-conditioners and refrigerators. Yet, the frost formation mechanism has not been fully understood. In the present study, we numerically investigated H2O droplets during cooling and ice formation by means of classical molecular dynamics simulations. The mW potential was employed for the H2O molecules. A nanoscale H2O droplet was placed on a flat solid wall consisting of Pt atoms. The fcc (110) crystal plane faced the droplet. We examined where ice nucleation was formed and how the ice formation proceeded inside the droplet, and then evaluated temporal change in interfacial thermal resistance between the H2O molecules and the solid wall. We found that the cooling and ice formation changed the interfacial thermal resistance; however, its tendency differed depending on the solid-wall wettability. It was influenced by the nearest neighbor adsorption layer consisting of H2O molecules transformed during the cooling and ice formation.</summary>
+    <category term="cond-mat.mes-hall" scheme="http://arxiv.org/schemas/atom"/>
+    <published>2021-04-26T05:29:12Z</published>
+    <arxiv:primary_category term="cond-mat.mes-hall"/>
+    <author>
+      <name>Yoshitaka Ueki</name>
+    </author>
+    <author>
+      <name>Yuta Tsutsumi</name>
+    </author>
+    <author>
+      <name>Masahiko Shibahara</name>
+    </author>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/2011.03184v2</id>
+    <title>Molecular Dynamic Study of Local Interfacial Thermal Resistance of Solid-Liquid and Solid-Solid Interfaces: Water and Nanotextured Surface</title>
+    <updated>2021-04-13T02:47:45Z</updated>
+    <link href="https://arxiv.org/abs/2011.03184v2" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/2011.03184v2" rel="related" type="application/pdf" title="pdf"/>
+    <summary>Degradation in performances of air conditioners and refrigerators is caused by a frost formation and adhesion on the surface. In the present study, by means of the classical molecular dynamics simulation, we investigate how and how much the nanotextured surface characteristics, such as surface wettability and geometry, influenced the interfacial thermal resistance (ITR) between the solid wall and the water/ice. The ITR of the interfacial region was comparable in both the water and the ice states. As the nanostructure gaps became narrower, the ITR of the interfacial region decreased. The local ITR had a weak negative correlation with the local H2O molecule density regardless of the phase of the H2O molecules. The local ITR decreased as the local density increased. The greater amount of the thermal energy was transferred through the material interface by means of the intermolecular interaction when more the H2O molecules were located in the proximity area, which was closer to the Pt solid wall than the first adsorption layer peak. When the H2O molecules were in the crystal form on the solid wall, the proximity molecules decreased, and then the local ITR significantly increased.</summary>
+    <category term="cond-mat.mes-hall" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="physics.app-ph" scheme="http://arxiv.org/schemas/atom"/>
+    <published>2020-11-06T04:22:36Z</published>
+    <arxiv:primary_category term="cond-mat.mes-hall"/>
+    <author>
+      <name>Yoshitaka Ueki</name>
+    </author>
+    <author>
+      <name>Satoshi Matsuo</name>
+    </author>
+    <author>
+      <name>Masahiko Shibahara</name>
+    </author>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/1106.2507v1</id>
+    <title>Thermal architecture for the SPIDER flight cryostat</title>
+    <updated>2011-06-13T18:10:36Z</updated>
+    <link href="https://arxiv.org/abs/1106.2507v1" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/1106.2507v1" rel="related" type="application/pdf" title="pdf"/>
+    <summary>We describe the cryogenic system for SPIDER, a balloon-borne microwave polarimeter that will map 8% of the sky with degree-scale angular resolution. The system consists of a 1284 L liquid helium cryostat and a 16 L capillary-filled superfluid helium tank, which provide base operating temperatures of 4 K and 1.5 K, respectively. Closed-cycle helium-3 adsorption refrigerators supply sub-Kelvin cooling power to multiple focal planes, which are housed in monochromatic telescope inserts. The main helium tank is suspended inside the vacuum vessel with thermally insulating fiberglass flexures, and shielded from thermal radiation by a combination of two vapor cooled shields and multi-layer insulation. This system allows for an extremely low instrumental background and a hold time in excess of 25 days. The total mass of the cryogenic system, including cryogens, is approximately 1000 kg. This enables conventional long duration balloon flights. We will discuss the design, thermal analysis, and qualification of the cryogenic system.</summary>
+    <category term="astro-ph.IM" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="physics.ins-det" scheme="http://arxiv.org/schemas/atom"/>
+    <published>2011-06-13T18:10:36Z</published>
+    <arxiv:comment>11 pages, 4 figures; as published in the conference proceedings for SPIE Millimeter, Submillimeter, and Far-Infrared Detectors and Instrumentation for Astronomy V (2010)</arxiv:comment>
+    <arxiv:primary_category term="astro-ph.IM"/>
+    <arxiv:journal_ref>Proceedings of the SPIE, Volume 7741, pp. 77411M-77411M-11 (2010)</arxiv:journal_ref>
+    <author>
+      <name>J. E. Gudmundsson</name>
+    </author>
+    <author>
+      <name>P. A. R. Ade</name>
+    </author>
+    <author>
+      <name>M. Amiri</name>
+    </author>
+    <author>
+      <name>S. J. Benton</name>
+    </author>
+    <author>
+      <name>R. Bihary</name>
+    </author>
+    <author>
+      <name>J. J. Bock</name>
+    </author>
+    <author>
+      <name>J. R. Bond</name>
+    </author>
+    <author>
+      <name>J. A. Bonetti</name>
+    </author>
+    <author>
+      <name>S. A. Bryan</name>
+    </author>
+    <author>
+      <name>H. C. Chiang</name>
+    </author>
+    <author>
+      <name>C. R. Contaldi</name>
+    </author>
+    <author>
+      <name>B. P. Crill</name>
+    </author>
+    <author>
+      <name>D. O'Dea</name>
+    </author>
+    <author>
+      <name>M. Farhang</name>
+    </author>
+    <author>
+      <name>J. P. Filippini</name>
+    </author>
+    <author>
+      <name>L. M. Fissel</name>
+    </author>
+    <author>
+      <name>N. N. Gandilo</name>
+    </author>
+    <author>
+      <name>S. R. Golwala</name>
+    </author>
+    <author>
+      <name>M. Halpern</name>
+    </author>
+    <author>
+      <name>M. Hasselfield</name>
+    </author>
+    <author>
+      <name>K. R. Helson</name>
+    </author>
+    <author>
+      <name>G. Hilton</name>
+    </author>
+    <author>
+      <name>W. Holmes</name>
+    </author>
+    <author>
+      <name>V. V. Hristov</name>
+    </author>
+    <author>
+      <name>K. D. Irwin</name>
+    </author>
+    <author>
+      <name>W. C. Jones</name>
+    </author>
+    <author>
+      <name>C. L. Kuo</name>
+    </author>
+    <author>
+      <name>C. J. MacTavish</name>
+    </author>
+    <author>
+      <name>P. V. Mason</name>
+    </author>
+    <author>
+      <name>T. E. Montroy</name>
+    </author>
+    <author>
+      <name>T. A. Morford</name>
+    </author>
+    <author>
+      <name>C. B. Netterfield</name>
+    </author>
+    <author>
+      <name>A. S. Rahlin</name>
+    </author>
+    <author>
+      <name>C. D. Reintsema</name>
+    </author>
+    <author>
+      <name>J. E. Ruhl</name>
+    </author>
+    <author>
+      <name>M. C. Runyan</name>
+    </author>
+    <author>
+      <name>M. A. Schenker</name>
+    </author>
+    <author>
+      <name>J. A. Shariff</name>
+    </author>
+    <author>
+      <name>J. D. Soler</name>
+    </author>
+    <author>
+      <name>A. Trangsrud</name>
+    </author>
+    <author>
+      <name>C. Tucker</name>
+    </author>
+    <author>
+      <name>R. S. Tucker</name>
+    </author>
+    <author>
+      <name>A. D. Turner</name>
+    </author>
+    <arxiv:doi>10.1117/12.857925</arxiv:doi>
+    <link rel="related" href="https://doi.org/10.1117/12.857925" title="doi"/>
+  </entry>
+</feed>

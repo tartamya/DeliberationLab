@@ -71,6 +71,7 @@
           "label": "Manufacturing and cost"
         }
       ],
+      "arxiv": true,
       "prior_art_note": "Most prior art for devices is in patents, which this search does not yet cover; a literature search finds only published research.",
       "claim_types": [
         "PROBLEM",
@@ -161,6 +162,7 @@
           "seat": "ECONOMIST"
         }
       ],
+      "arxiv": true,
       "prior_art_note": "Process prior art is often in patents and trade practice, which this search does not yet cover.",
       "claim_types": [
         "PROBLEM",
@@ -248,6 +250,7 @@
           "seat": "ECONOMIST"
         }
       ],
+      "arxiv": true,
       "prior_art_note": "Composition prior art is largely in patents, which this search does not yet cover.",
       "claim_types": [
         "PROBLEM",
@@ -338,6 +341,7 @@
           "label": "Cost and scale"
         }
       ],
+      "arxiv": true,
       "prior_art_note": "Much software prior art is in code, products and patents rather than papers; a literature search covers published research only.",
       "claim_types": [
         "PROBLEM",
@@ -436,6 +440,7 @@
           "label": "Clinician or practitioner"
         }
       ],
+      "arxiv": true,
       "prior_art_note": "Literature search suits hypotheses well, but an idea may exist in preprints, theses or conference talks not indexed here.",
       "claim_types": [
         "PROBLEM",
@@ -524,6 +529,7 @@
           "label": "Unit economics"
         }
       ],
+      "arxiv": false,
       "prior_art_note": "Most prior art for services is existing businesses, which a literature search barely covers; check the market as well.",
       "claim_types": [
         "PROBLEM",
@@ -611,6 +617,7 @@
           "label": "Implementation and cost"
         }
       ],
+      "arxiv": false,
       "prior_art_note": "Policy prior art is often in government reports and grey literature, only partly indexed here.",
       "claim_types": [
         "PROBLEM",
@@ -703,6 +710,7 @@
           "label": "Combines sensors, behavior design, care networks, and emergency workflows"
         }
       ],
+      "arxiv": true,
       "prior_art_note": "Prior art for this kind mostly lives in wearable-device patents, mobile health apps, remote patient monitoring systems, sports and occupational safety products, emergency alert services, FDA or medical-device filings, app-store products, insurance wellness programs, school safety systems, and proprietary consumer-device algorithms. A search of scientific literature would miss unpublished product features, real-world alert workflows, commercial sensor-fusion methods, user-engagement tactics, platform integrations, and patent claims around emergency escalation and device design.",
       "feasibility_dimensions": [
         "CLINICAL_VALIDITY",

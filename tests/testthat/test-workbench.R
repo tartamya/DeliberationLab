@@ -35,13 +35,13 @@ wb_stubs <- function(env = globalenv(), verdict = "settled", stop_after = Inf, r
          usage = list(prompt_tokens = 100, completion_tokens = 50))
   }, envir = env)
   assign("moderator_call", function(cfg, topic, round_texts, round_number, provider_id, api_key, mode_name,
-                                    moderator_name = "Neutral", use_cache = FALSE, fallbacks = list(), model = NULL) {
-    log$mods[[length(log$mods) + 1]] <- list(topic = topic, round = round_number, moderator = moderator_name, model = model)
+                                    moderator_name = "Neutral", use_cache = FALSE, fallbacks = list(), model = NULL, objective = NULL) {
+    log$mods[[length(log$mods) + 1]] <- list(topic = topic, round = round_number, moderator = moderator_name, model = model, objective = objective)
     list(ok = TRUE, data = list(nodes = list(list(id = paste0("c", round_number), type = "Claim", label = paste("claim", round_number))),
                                 edges = list()), usage = list(prompt_tokens = 10, completion_tokens = 5))
   }, envir = env)
-  assign("consensus_engine", function(cfg, topic, full_history_txt, provider_id, api_key, ..., problem_details = NULL, model = NULL) {
-    log$cons[[length(log$cons) + 1]] <- list(topic = topic, pd = problem_details, model = model)
+  assign("consensus_engine", function(cfg, topic, full_history_txt, provider_id, api_key, ..., problem_details = NULL, model = NULL, objective = NULL) {
+    log$cons[[length(log$cons) + 1]] <- list(topic = topic, pd = problem_details, model = model, objective = objective)
     if (length(log$cons) >= stop_after && !is.null(run_dir)) writeLines("stop", file.path(run_dir(), "STOP"))
     list(ok = TRUE, data = list(consensus = paste("Consensus on", topic), minority_report = "", final_output = ""),
          usage = list(prompt_tokens = 20, completion_tokens = 10))
@@ -128,6 +128,8 @@ test_that("a node's debate mirrors the app's run loop", {
   with_mod <- vapply(d$history, function(h) !is.null(h$moderator), logical(1))
   expect_equal(which(with_mod), c(3L, 6L))                              # last turn of each round only
   expect_equal(log$cons[[1]]$pd, "PD-TEXT")
+  expect_true(nzchar(i1$objective %||% ""))                             # the node's objective reaches the moderator and the consensus
+  expect_equal(log$mods[[1]]$objective, i1$objective); expect_equal(log$cons[[1]]$objective, i1$objective)
 
   log2 <- wb_stubs()
   i2 <- Filter(function(x) x$id == "I2", n)[[1]]                        # five-role: auditor's digest window

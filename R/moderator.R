@@ -11,9 +11,31 @@
 
 # reasoning_effort is deliberately NULL here: structured-JSON call, reasoning
 # tokens would starve the output budget and truncate the JSON.
+# ---- the debate's objective, beyond the agents' turns (the user's request, 2026-12-25) ----
+# The objective used to reach only the Planner and each agent's turn; the
+# moderator and the consensus never saw it, so every debate ended in the same
+# verdict shape whatever it was for. Both now get it. An unknown or empty
+# objective adds nothing, so their prompts are as before.
+#' The moderator's line about the objective ("" if none).
+objective_moderator_line <- function(cfg, objective) {
+  o <- if (nzchar(objective %||% "")) cfg_find(cfg$objectives, objective) else NULL
+  if (is.null(o)) return("")
+  paste0("The deliberation's shared objective is ", toupper(o$name), ": ", o$description %||% "", " ",
+         "In the agreements, disagreements and uncertainty, report how far this round moved the panel toward that objective.\n")
+}
+#' The consensus block about the objective ("" if none): what the panel was
+#' trying to achieve, and what the synthesis should put first.
+objective_synthesis_block <- function(cfg, objective) {
+  o <- if (nzchar(objective %||% "")) cfg_find(cfg$objectives, objective) else NULL
+  if (is.null(o)) return("")
+  paste0("THE DELIBERATION'S OBJECTIVE: ", toupper(o$name), " -- ", o$description %||% "", "\n",
+         if (nzchar(o$synthesis_focus %||% "")) paste0("Shape the synthesis to serve it: ", o$synthesis_focus, "\n") else "",
+         "Keep every field of the JSON below; the objective decides what each field emphasises, never which fields there are.\n\n")
+}
+
 moderator_call <- function(cfg, topic, round_texts, round_number, provider_id, api_key,
                            mode_name, moderator_name = "Neutral", use_cache = FALSE,
-                           fallbacks = list(), model = NULL) {
+                           fallbacks = list(), model = NULL, objective = NULL) {
   # `model`: optional, for the primary provider only (NULL = its default_model,
   # as the main debate loop uses). The workbench passes the user's choice.
   mod_cfg <- cfg_find(cfg$moderators, moderator_name)
@@ -21,6 +43,7 @@ moderator_call <- function(cfg, topic, round_texts, round_number, provider_id, a
   prompt <- paste0(
     style, "\n",
     "You are moderating a multi-agent discussion on: \"", topic, "\".\n",
+    objective_moderator_line(cfg, objective),
     "Below are this round's contributions (round ", round_number, ", mode: ", mode_name, ").\n\n",
     paste(vapply(names(round_texts), function(n) paste0(n, ": ", round_texts[[n]]), character(1)),
           collapse = "\n\n"),

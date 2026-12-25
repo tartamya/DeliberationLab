@@ -869,3 +869,21 @@ test_that("the why-chain is bold and assumptions are red (the user's request, 20
   expect_match(h, paste0("<td style='color:", RCA_ASSUMPTION_RED, "'>assumption</td>"), fixed = TRUE)
   expect_match(rca_report_text(r), "Assumptions: Patients start at full dose", fixed = TRUE)
 })
+
+test_that("a finding's link cannot carry its own script (security review, 2026-12-24)", {
+  expect_equal(.rca_safe_url("https://x.org/a' onmouseover='alert(1)"), "")
+  expect_equal(.rca_safe_url('https://x.org/a" onclick="alert(1)'), "")
+  expect_equal(.rca_safe_url("javascript:alert(1)"), "")
+  expect_equal(.rca_safe_url("https://x.org/<script>"), "")
+  expect_equal(.rca_safe_url("https://x.org/a b"), "")
+  expect_equal(.rca_safe_url(""), "")
+  expect_equal(.rca_safe_url("https://doi.org/10.1/abc?x=1&y=2"), "https://doi.org/10.1/abc?x=1&amp;y=2")
+  expect_equal(.rca_safe_url("https://site.org?q=1"), "https://site.org?q=1")
+  mk <- function(url) list(cause_id = "C1", finding = "F", stance = "for", directness = "direct", title = "T", first_author = "A",
+                           year = 2020L, doi = "", url = url, source_type = "news", quote = "", check = list(status = "WEB"), confirmed = FALSE)
+  bad <- .rca_search_html(list(findings = list(S1 = mk("https://evil.org/x' onmouseover='alert(document.cookie)")), causes = "C1",
+                               dropped = 0L, misattributed = 0L))
+  expect_false(grepl("onmouseover", bad, fixed = TRUE)); expect_false(grepl("<a ", bad, fixed = TRUE))
+  good <- .rca_search_html(list(findings = list(S1 = mk("https://example.org/study")), causes = "C1", dropped = 0L, misattributed = 0L))
+  expect_match(good, '<a href="https://example.org/study" target="_blank" rel="noopener noreferrer nofollow">link</a>', fixed = TRUE)
+})

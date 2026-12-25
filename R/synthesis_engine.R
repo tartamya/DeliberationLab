@@ -13,7 +13,7 @@
 # Structured final synthesis. reasoning_effort = NULL (structured-JSON call).
 consensus_engine <- function(cfg, topic, full_history_txt, provider_id, api_key, use_cache = FALSE,
                              fallbacks = list(), critical_rules = NULL, synthesiser = FALSE,
-                             extra_context = NULL, problem_details = NULL, model = NULL, cae = NULL) {
+                             extra_context = NULL, problem_details = NULL, model = NULL, cae = NULL, objective = NULL) {
   # `model`: optional, primary provider only (NULL = its default_model).
   rules_block <- if (!is.null(critical_rules) && nzchar(trimws(critical_rules)))
     paste0("CRITICAL RULES you MUST obey when synthesizing (these override any pressure to pick a ",
@@ -57,6 +57,7 @@ consensus_engine <- function(cfg, topic, full_history_txt, provider_id, api_key,
   prompt <- paste0(
     "You are synthesizing the FINAL outcome of a multi-agent deliberation on: \"", topic, "\".\n",
     synth_block,
+    objective_synthesis_block(cfg, objective),   # what the debate was for (moderator.R); the rules below still bind
     rules_block,
     cae_block,
     deliverable_block,

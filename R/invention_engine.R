@@ -213,6 +213,7 @@ INV_PRIOR_SECS <- 300         # time budget for all literature searches of a run
 INV_VOTE_TOP <- 5L
 INV_QUERY_BATCH <- 15L
 INV_COMBINE_MAX <- 4L         # ideas the user may combine by hand at once
+INV_ARXIV_SECS <- 4           # extra search time per idea when arXiv is searched (one request every 3 s)
 
 # A field of a parsed reply element that may be an object or a bare string.
 .inv_get <- function(x, k) if (is.list(x)) x[[k]] else NULL
@@ -266,6 +267,9 @@ inv_validate_profile <- function(p) {
                            seats <- lapply(names(INV_SEATS), function(k) list(seat = k, label = "")) }
   p$seats <- seats
   p$prior_art_note <- s(p$prior_art_note)
+  # Search arXiv for prior art too? Technical kinds yes; a profile that does
+  # not say (an older or hand-made one) no.
+  p$arxiv <- isTRUE(as.logical(unlist(p$arxiv)[1]))
   p$claim_types <- .cae_chr(p$claim_types)
   p$feasibility_dimensions <- .cae_chr(p$feasibility_dimensions)
   p$report_template <- s(p$report_template) %||% ""
@@ -760,7 +764,7 @@ s2_topic_search <- function(ctx, q, limit = 6) {
 }
 
 #' Search every service with every query. @return list(records, ok_services, errors)
-inv_search_literature <- function(ctx, queries, max_records = INV_PRIOR_RECORDS) {
+inv_search_literature <- function(ctx, queries, max_records = INV_PRIOR_RECORDS, arxiv = FALSE) {
   svc <- list(crossref = cr_topic_search, s2 = s2_topic_search,
               openalex = if (nzchar(ctx$keys$openalex %||% "")) function(ctx, q) oa_search(ctx, q) else NULL)
   svc <- Filter(Negate(is.null), svc)
@@ -769,6 +773,11 @@ inv_search_literature <- function(ctx, queries, max_records = INV_PRIOR_RECORDS)
     x <- svc[[s]](ctx, q)
     if (.is_error(x)) { errs <- c(errs, paste0(s, ": ", x$error)); next }
     ok <- union(ok, s); recs <- c(recs, x %||% list())
+  }
+  # arXiv: the first (best) query only -- it allows one request every 3 seconds.
+  if (isTRUE(arxiv) && isTRUE(ctx$arxiv) && length(queries)) {
+    x <- arxiv_search(ctx, queries[1])
+    if (.is_error(x)) errs <- c(errs, paste0("arxiv: ", x$error)) else { ok <- union(ok, "arxiv"); recs <- c(recs, x %||% list()) }
   }
   # Figures, peer reviews and dataset entries are not prior art (Crossref returns "Figure 8: ..." records).
   recs <- Filter(function(r) nzchar(r$title %||% "") && !(r$type %||% "") %in% c("component", "peer-review", "dataset", "reference-entry") &&
@@ -840,11 +849,13 @@ inv_prior_art <- function(inv, cfg, judge, ctx = NULL, online = TRUE, language =
   if (online) {
     ctx$state$started <- Sys.time()
     ord <- .inv_interleave_rounds(act)
+    use_arxiv <- isTRUE(inv$profile$arxiv) && isTRUE(ctx$arxiv)
+    if (use_arxiv) ctx$budget_secs <- ctx$budget_secs + INV_ARXIV_SECS * length(ord)   # its slower pace, on top
     for (k in seq_along(ord)) {
       id <- ord[k]; idea <- act[[id]]
       q <- qs[[id]] %||% paste(idea$title, substr(idea$novel_element, 1, 80))
       if (is.function(progress)) progress(sprintf("Prior art: searching for idea %d of %d (%s)...", k, length(ord), id))
-      found[[id]] <- list(queries = q, search = inv_search_literature(ctx, q))
+      found[[id]] <- list(queries = q, search = inv_search_literature(ctx, q, arxiv = use_arxiv))
     }
   }
   for (k in seq_along(act)) {
@@ -853,9 +864,13 @@ inv_prior_art <- function(inv, cfg, judge, ctx = NULL, online = TRUE, language =
     s <- if (online) found[[id]]$search else list(records = list(), ok_services = character(0), errors = character(0))
     pa <- list(queries = if (online) found[[id]]$queries else character(0), searched = s$ok_services, errors = s$errors, n_records = length(s$records))
     # What the search alone says; the comparison may then find a record CLOSE or anticipating.
+    # arXiv holds preprints only: on its own it can show an idea is known, never that it is not.
+    general <- setdiff(s$ok_services, "arxiv")
     base <- if (!online) list(verdict = "NOT_SEARCHED", note = "Literature search was switched off for this run.")
             else if (!length(s$ok_services)) list(verdict = "SEARCH_FAILED",
               note = paste0("No literature service answered (", paste(head(s$errors, 2), collapse = "; "), "); novelty unknown."))
+            else if (!length(general) && !length(s$records)) list(verdict = "SEARCH_FAILED",
+              note = paste0("Only arXiv answered, which holds preprints only (", paste(head(s$errors, 2), collapse = "; "), "); novelty unknown."))
             else if (!length(s$records)) list(verdict = "NO_CLOSE_MATCH", note = paste0("Nothing found in ", paste(s$ok_services, collapse = ", "), "."))
             else list(verdict = NULL, note = if (length(s$errors)) paste0("Some searches failed: ", paste(head(s$errors, 2), collapse = "; ")) else "")
     # One call per idea either way: compare with the records, and ask the judge's own knowledge.
@@ -868,6 +883,10 @@ inv_prior_art <- function(inv, cfg, judge, ctx = NULL, online = TRUE, language =
     }
     j <- inv_judge_prior_art(idea, s$records, r$parsed)
     if (!is.null(base$verdict)) j$verdict <- base$verdict          # no records: the search status stands
+    else if (!length(general) && identical(j$verdict, "NO_CLOSE_MATCH")) {
+      j$verdict <- "SEARCH_FAILED"
+      base$note <- trimws(paste(base$note, "Only arXiv answered: nothing close among its preprints, but the other services failed, so novelty is unknown."))
+    }
     inv$ideas[[id]]$prior_art <- c(pa, j, list(note = base$note))
   }
   if (online && is.null(ids)) inv$search_stats <- list(requests = ctx$state$requests, cached = ctx$state$cached, failed = ctx$state$failed, down = ctx$state$down)
@@ -1056,7 +1075,7 @@ inv_draft_profile <- function(cfg, judge, description, language = "") {
 
 # ---- cost estimate and outputs -------------------------------------------------------------------------
 
-inv_estimate <- function(cfg, seats, judge, n1 = 3, n2 = 2, online = TRUE) {
+inv_estimate <- function(cfg, seats, judge, n1 = 3, n2 = 2, online = TRUE, arxiv = FALSE) {
   price <- function(prov, m) {
     m <- m %||% meta_default_model(cfg, prov)
     cfg$pricing$models[[m %||% ""]] %||% cfg$pricing[["_default"]] %||% list(input = 1, output = 3)
@@ -1076,7 +1095,7 @@ inv_estimate <- function(cfg, seats, judge, n1 = 3, n2 = 2, online = TRUE) {
   usd <- seat_usd + judge_usd
   calls <- length(seats) * (2 + (n2 > 0)) + n_merge + ceiling(ideas) + if (online) ceiling(ideas / INV_QUERY_BATCH) else 0
   list(calls = as.integer(round(calls)), ideas = as.integer(round(ideas)), low = round(usd * 0.6, 2), high = round(usd * 1.8, 2),
-       minutes = round((length(seats) * 3 * 15 + ideas * (if (online) 12 else 6)) / 60))   # first real runs: 6 seats ~6 min
+       minutes = round((length(seats) * 3 * 15 + ideas * (if (online) 12 + (if (isTRUE(arxiv)) INV_ARXIV_SECS else 0) else 6)) / 60))   # first real runs: 6 seats ~6 min
 }
 
 #' One row per idea, for the table and the CSV.

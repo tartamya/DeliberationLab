@@ -295,7 +295,7 @@ ui <- page_navbar(
                 selected = "Neutral"),
     selectInput("objective", "Objective", choices = vocab_choices(CONFIG$objectives),
                 selected = "Truth Seeking"),
-    sliderInput("n_rounds", "Rounds", min = 1, max = 20, value = 3),
+    sliderInput("n_rounds", "Rounds", min = 1, max = 20, value = 2),   # default 2 (the user's choice, 2026-12-25)
     sliderInput("max_tokens", "Max tokens", min = 256, max = 8192, value = 4096, step = 256),
     uiOutput("token_warning"),
     sliderInput("temperature", "Temperature", min = 0, max = 1, value = 0.7, step = 0.05),
@@ -905,7 +905,9 @@ ui <- page_navbar(
     ),
     card(
       card_header("Token usage & cost of this debate"),
-      card_body(
+      # fillable = FALSE: in a fill container a table gets a fixed 400 px box and the
+      # rest spills over what follows (the user saw buttons over the ledger, 2026-12-24).
+      card_body(fillable = FALSE,
         uiOutput("cost_summary"),
         div(downloadButton("dl_debate_usage", "This debate's calls (CSV)", class = "btn-sm"),
             actionButton("reset_cost", "Clear this meter", class = "btn-sm"),
@@ -928,7 +930,7 @@ ui <- page_navbar(
         downloadButton("dl_graphml", "GraphML"), br(), br(),
         downloadButton("dl_kg_csv", "Nodes+Edges CSV")))
     ),
-    card(card_header("Idea evolution"), card_body(DTOutput("idea_evolution_table")))
+    card(card_header("Idea evolution"), card_body(fillable = FALSE, DTOutput("idea_evolution_table")))
   ),
 
   # ---- Consensus ----------------------------------------------------------
@@ -1125,7 +1127,7 @@ ui <- page_navbar(
           "Unticked tabs are hidden, and your choice is remembered the next time the app starts. Home and Settings are always shown. ",
           "Hiding a tab only hides it: nothing it does is switched off, and the app shows it again if it needs to take you there."))),
       # R/usage_ledger.R: every AI request the app has made, kept in usage/.
-      card(card_header("Token and cost ledger"), card_body(
+      card(card_header("Token and cost ledger"), card_body(fillable = FALSE,
         p(class = "small text-muted", "Every AI request the app has made -- debates (with their preparation), the Invention tab, ",
           "the Topic Finder, the Workbench, key tests -- recorded as the provider reported it and priced at the rates in ",
           "config/pricing.json when it was made. Kept in the usage/ folder, whether or not a session is saved."),
@@ -1162,11 +1164,16 @@ ui <- page_navbar(
       # scholarly databases. Free; no key needed for Crossref.
       card(card_header("Source checks (claim adjudication)"), card_body(
         checkboxInput("cae_check_sources", "Check cited sources against Crossref, Semantic Scholar and OpenAlex", value = TRUE),
-        checkboxInput("cae_strict_sources", "A critical claim can be Supported only if at least one of its sources was found there", value = TRUE),
+        checkboxInput("cae_strict_sources", "A critical claim can be Supported only if at least one of its sources was found there (a preprint counts only once published)", value = TRUE),
+        # arXiv (the user's choice, 2026-12-24): exact arXiv ids, abstracts other
+        # services lack, and prior art for technical inventions. Reaches the
+        # background jobs through DELIB_ARXIV (source_arxiv_on()).
+        checkboxInput("src_arxiv", "Also look up arXiv: cited arXiv papers by their id, abstracts the other services lack, and prior art for technical inventions", value = TRUE),
         textInput("cae_crossref_email", "Contact email for Crossref's faster lane (optional)", value = "", placeholder = "leave blank -- nothing is sent"),
         p(class = "small text-muted", "The email, if given, is sent to Crossref only. Lookups are cached in cache/sources, so each source is looked up once. ",
           "Unticking the first box also stops the methodology audit looking up open-access full texts and abstracts (Europe PMC, Crossref, Semantic Scholar), ",
-          "and unticks the Invention tab's literature search."),
+          "and unticks the Invention tab's literature search. arXiv allows one request every 3 seconds, so its lookups are slower. ",
+          "A preprint (arXiv, bioRxiv, medRxiv, SSRN...) is marked as not peer reviewed; it counts as a reliable source only when its published version is known."),
         uiOutput("source_key_status")))
     )
   )
@@ -3263,7 +3270,8 @@ server <- function(input, output, session) {
     if (staged_mode && isTRUE(input$auto_stop))
       log_event("INFO", paste0("Auto-stop ignored: '", mode_name,
                                "' is a staged protocol and always completes its stages."))
-    obj_fragment <- (cfg_find(cfg$objectives, input$objective)$prompt_fragment) %||% ""
+    obj_name <- input$objective %||% ""                      # captured at run start, like the fragment (the moderator gets it too)
+    obj_fragment <- (cfg_find(cfg$objectives, obj_name)$prompt_fragment) %||% ""
     # Narrative target rides with the objective so every turn engineers the
     # same kind of story (captured once at run start, like the objective).
     nf <- narrative_fragment()
@@ -3517,7 +3525,7 @@ server <- function(input, output, session) {
             }
           }
           mod <- moderator_call(cfg, topic, round_texts, r, meta_prov, meta_k, mode_name, moderator_name,
-                                fallbacks = meta_fb, model = meta_mdl)
+                                fallbacks = meta_fb, model = meta_mdl, objective = obj_name)
           if (isTRUE(mod$ok) && !is.null(mod$provider) && !identical(mod$provider, meta_prov))
             log_event("WARN", paste0("Round ", r, " moderator failed over from '", meta_prov,
                                      "' to '", mod$provider, "'.", failover_reason(mod)))
@@ -3740,7 +3748,10 @@ server <- function(input, output, session) {
                                       ifelse(sm$unpriced > 0, paste0(sm$unpriced, " unpriced; "), ""),
                                       ifelse(sm$failed > 0, paste0(sm$failed, " failed"), "")),
                        check.names = FALSE, stringsAsFactors = FALSE)
-    datatable(show, rownames = FALSE, options = list(pageLength = 10, dom = "tip", order = list()))
+    # A narrow column on the Settings tab: compact rows, and the table scrolls sideways rather than squashing its columns.
+    DT::formatStyle(datatable(show, rownames = FALSE, class = "compact stripe", options = list(pageLength = 10, dom = "tip", order = list(), scrollX = TRUE)),
+                    c("When", "What", "Requests", "Input tok", "Output tok", "Cost (USD)"), `white-space` = "nowrap") |>   # the subject alone wraps,
+      DT::formatStyle("Subject", `min-width` = "240px")                                                          # in lines of a few words
   })
   output$dl_ledger <- downloadHandler(
     filename = function() out_filename("UsageLedger", "csv"),
@@ -3813,6 +3824,7 @@ server <- function(input, output, session) {
     req(length(rv$history) > 0)
     withProgress(message = "Synthesizing consensus...", value = 0.5, {
       res <- consensus_engine(cfg, input$topic, export_txt(rv$history), input$meta_provider, meta_key(),
+                              objective = input$objective %||% "",   # what the debate was for: what the verdict puts first
                               use_cache = input$use_cache,
                               fallbacks = meta_fallbacks(input$meta_provider),
                               model = meta_model(),
@@ -3934,6 +3946,9 @@ server <- function(input, output, session) {
     col <- switch(fc, SUPPORTED_BY_ABSTRACT = "#2E7D32", CONTRADICTED_BY_ABSTRACT = "#C62828", "#5F6B76")
     tags$span(lab, style = paste0("font-size:0.8em;padding:0 6px;border-radius:5px;border:1px solid ", col, ";color:", col, ";"))
   }
+  # arXiv lookups on or off for this app (source_arxiv_on() reads it; the
+  # background jobs get it with their environment).
+  observeEvent(input$src_arxiv, Sys.setenv(DELIB_ARXIV = if (isTRUE(input$src_arxiv)) "1" else "0"))
   output$source_key_status <- renderUI({
     k <- source_keys(file.path(APP_DIR, ".secrets", "keys.txt"))
     p(class = "small", "OpenAlex key: ", if (nzchar(k$openalex)) "present" else "not set (optional; free at openalex.org, needed since Feb 2026)",
@@ -4166,7 +4181,9 @@ server <- function(input, output, session) {
                       if (!is.null(mr)) div(class = "text-muted", style = "margin-left:0.5em;",
                         "Record: ", mr$title, sprintf(" (%s%s)", if (is.na(mr$year %||% NA)) "?" else mr$year,
                                                        if (nzchar(mr$venue %||% "")) paste0(", ", mr$venue) else ""),
-                        if (nzchar(mr$doi %||% "")) tagList(" ", tags$a(paste0("doi:", mr$doi), href = paste0("https://doi.org/", mr$doi), target = "_blank"))),
+                        if (nzchar(mr$doi %||% "")) tagList(" ", tags$a(paste0("doi:", mr$doi), href = paste0("https://doi.org/", mr$doi), target = "_blank")),
+                        if (nzchar(mr$arxiv_id %||% "")) tagList(" ", tags$a(paste0("arXiv:", mr$arxiv_id), href = paste0("https://arxiv.org/abs/", mr$arxiv_id), target = "_blank")),
+                        if (source_is_preprint(mr)) tags$span(style = "color:#B26A00;font-weight:600;", paste0(" -- ", source_preprint_label))),
                       if (nzchar(ev$verification_note %||% "")) div(class = "text-muted", style = "margin-left:0.5em;", ev$verification_note),
                       if (!is.null(ev$finding_quote)) div(style = "margin-left:0.5em;font-style:italic;", paste0("Abstract: \"", ev$finding_quote, "\"")),
                       if (!is.null(ev$grades[[id]])) div(class = "text-muted", style = "margin-left:0.5em;",
@@ -4255,7 +4272,7 @@ server <- function(input, output, session) {
     prov <- input$cae_live_provider %||% ""
     if (!nzchar(prov)) return(p(class = "small text-danger", "No judge available: add a key for a provider that is not on the panel."))
     n_ag <- max(1L, length(Filter(function(a) (a$provider %||% "") %in% (input$active_providers %||% character(0)), rv$agents)))
-    e <- cae_estimate_live(input$n_rounds %||% 3, n_ag, cfg, prov, input$cae_live_model, input$cae_live_level %||% "standard")
+    e <- cae_estimate_live(input$n_rounds %||% 2, n_ag, cfg, prov, input$cae_live_model, input$cae_live_level %||% "standard")
     p(class = "small text-muted", sprintf("About %d extra calls, $%.2f-$%.2f, plus slightly longer turns.", e$calls, e$low, e$high),
       if (prov %in% cae_live_panel()) span(class = "text-danger", " This provider is on the panel -- not independent."))
   })
@@ -4543,7 +4560,8 @@ server <- function(input, output, session) {
     sp <- inv_seats_now(); j <- input$inv_provider %||% ""
     if (!length(sp) || !nzchar(j)) return(NULL)
     e <- inv_estimate(cfg, sp, list(provider = j, model = if (nzchar(input$inv_model %||% "")) input$inv_model else NULL),
-                      inv_n(input$inv_n1, 1, 5, 3), inv_n(input$inv_n2, 0, 3, 2), isTRUE(input$inv_online))
+                      inv_n(input$inv_n1, 1, 5, 3), inv_n(input$inv_n2, 0, 3, 2), isTRUE(input$inv_online),
+                      arxiv = isTRUE(inv_cur_profile()$arxiv) && isTRUE(input$src_arxiv))
     span(class = "small text-muted", sprintf(" About %d AI calls for ~%d ideas, $%.2f-$%.2f, roughly %d min. Runs in the background.",
                                              e$calls, e$ideas, e$low, e$high, max(1, e$minutes)))
   })

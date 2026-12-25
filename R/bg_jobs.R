@@ -98,6 +98,9 @@ bg_start <- function(task, args, secrets = character(0), app_dir = .app_dir(), l
   env <- secrets
   if (length(env)) names(env) <- vapply(names(env), .bg_env_name, "")
   env <- env[nzchar(env)]
+  # Settings the job's lookups follow (Settings > Source checks): passed on
+  # explicitly rather than relying on the child inheriting them.
+  if (nzchar(Sys.getenv("DELIB_ARXIV"))) env <- c(env, DELIB_ARXIV = Sys.getenv("DELIB_ARXIV"))
   if (identical(Sys.getenv("DELIB_BG_SYNC"), "1")) {
     # In-process: set the secrets just for the call, then restore.
     old <- if (length(env)) Sys.getenv(names(env), unset = NA, names = TRUE) else character(0)

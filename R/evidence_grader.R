@@ -165,6 +165,9 @@ FINDING_CHECKS <- c("SUPPORTED_BY_ABSTRACT", "CONTRADICTED_BY_ABSTRACT", "NOT_AD
 .NON_SCHOLARLY_TYPES <- c("GOVERNMENT_REPORT", "EXPERT_CONSENSUS", "THEORETICAL_ARGUMENT")
 .NON_SCHOLARLY_CUES <- "guideline|recommendation statement|report|website|web ?page|news|press release|white paper|policy|fact ?sheet|blog|book"
 .SRC_UA <- "DeliberationLab/1.0 (claim adjudication)"
+# Seconds between requests to a service, where it asks for more than the usual
+# 1.1 s between searches -- for every request, lookups included.
+.SRC_SPACING <- list(arxiv = 3.1)
 
 #' Optional keys for the scholarly databases: environment first, then
 #' .secrets/keys.txt (names `openalex`, `semantic_scholar`). Values are never logged.
@@ -189,19 +192,25 @@ source_cache_dir <- function() Sys.getenv("DELIB_SOURCE_CACHE", file.path(.app_d
   resp <- tryCatch(httr2::req_perform(req), error = function(e) e)
   if (inherits(resp, "error")) return(list(status = 0L, body = NULL, error = conditionMessage(resp)))
   st <- httr2::resp_status(resp)
-  body <- if (st == 200) tryCatch(jsonlite::fromJSON(httr2::resp_body_string(resp), simplifyVector = FALSE),
-                                  error = function(e) NULL) else NULL
+  # arXiv answers in Atom XML: its text is passed on as body$xml, unparsed.
+  ct <- tryCatch(httr2::resp_content_type(resp), error = function(e) "")
+  body <- if (st != 200) NULL else if (grepl("xml", ct %||% "")) list(xml = httr2::resp_body_string(resp)) else
+    tryCatch(jsonlite::fromJSON(httr2::resp_body_string(resp), simplifyVector = FALSE), error = function(e) NULL)
   list(status = st, body = body, error = if (st == 200 && is.null(body)) "reply did not parse" else NULL)
 }
+
+#' Is arXiv looked up? Settings > Source checks (on unless the user unticks it);
+#' DELIB_ARXIV reaches the background jobs too.
+source_arxiv_on <- function() !identical(Sys.getenv("DELIB_ARXIV"), "0")
 
 #' A source-checking context: keys, the fetch function, the cache folder, and
 #' mutable counters. Build one per adjudication.
 source_context <- function(keys = source_keys(), mailto = "", fetch = .src_fetch, cache_dir = source_cache_dir(),
-                           sleep = Sys.sleep, use_cache = TRUE, budget_secs = 180) {
+                           sleep = Sys.sleep, use_cache = TRUE, budget_secs = 180, arxiv = source_arxiv_on()) {
   st <- new.env(); st$last <- list(); st$requests <- 0L; st$cached <- 0L; st$failed <- 0L
   st$strikes <- list(); st$down <- character(0); st$started <- Sys.time()
   list(keys = keys, mailto = trimws(mailto %||% ""), fetch = fetch, cache_dir = cache_dir, sleep = sleep,
-       use_cache = isTRUE(use_cache), state = st, budget_secs = budget_secs)
+       use_cache = isTRUE(use_cache), state = st, budget_secs = budget_secs, arxiv = isTRUE(arxiv))
 }
 # Out of time for lookups? (First real run: an outage made 9 abstract fetches take 21 minutes.)
 .src_out_of_time <- function(ctx) is.finite(ctx$budget_secs %||% Inf) &&
@@ -231,9 +240,11 @@ source_context <- function(keys = source_keys(), mailto = "", fetch = .src_fetch
   if (identical(service, "crossref") && nzchar(ctx$mailto)) query$mailto <- ctx$mailto
   res <- NULL
   for (attempt in 1:3) {
-    if (search) {
+    # arXiv asks for one request every 3 seconds, lookups included.
+    if (search || service %in% names(.SRC_SPACING)) {
       last <- ctx$state$last[[service]]
-      if (!is.null(last)) { wait <- 1.1 - as.numeric(difftime(Sys.time(), last, units = "secs")); if (wait > 0) ctx$sleep(wait) }
+      gap <- .SRC_SPACING[[service]] %||% 1.1
+      if (!is.null(last)) { wait <- gap - as.numeric(difftime(Sys.time(), last, units = "secs")); if (wait > 0) ctx$sleep(wait) }
       ctx$state$last[[service]] <- Sys.time()
     }
     ctx$state$requests <- ctx$state$requests + 1L
@@ -274,7 +285,8 @@ source_context <- function(keys = source_keys(), mailto = "", fetch = .src_fetch
   au <- vapply(p$authors %||% list(), function(a) .cae_str(a$name), "")
   list(source = "semantic_scholar", doi = tolower(.cae_str(p$externalIds$DOI)), title = .cae_str(p$title),
        authors = au[nzchar(au)], year = suppressWarnings(as.integer(.cae_str(p$year))), venue = .cae_str(p$venue),
-       type = "journal-article", abstract = .cae_str(p$abstract), tldr = .cae_str(p$tldr$text), s2_id = .cae_str(p$paperId))
+       type = "journal-article", abstract = .cae_str(p$abstract), tldr = .cae_str(p$tldr$text), s2_id = .cae_str(p$paperId),
+       arxiv_id = .cae_str(p$externalIds$ArXiv))
 }
 .oa_abstract <- function(inv) {
   if (!length(inv)) return("")
@@ -339,6 +351,79 @@ oa_by_doi <- function(ctx, doi) {
 }
 .is_error <- function(x) is.list(x) && identical(names(x), "error")   # a service failure marker, not a record list
 
+# ---- arXiv (the user's choice, 2026-12-24) ------------------------------------------------
+# Exact lookups of arXiv ids (and abstracts Semantic Scholar lacks for papers it
+# knows by arXiv id), plus a topic search for the prior art of technical
+# inventions. No key; one request every 3 seconds (.SRC_SPACING). Replies are
+# Atom XML. An arXiv paper is a PREPRINT -- not peer reviewed -- unless arXiv
+# lists its published version (a journal reference or a DOI).
+ARXIV_API <- "https://export.arxiv.org/api/query"
+.arxiv_bare_id <- function(x) sub("v[0-9]+$", "", sub("^.*arxiv\\.org/(abs|pdf)/", "", sub("\\.pdf$", "", x %||% "")))
+.arxiv_records <- function(xml_text) {
+  doc <- tryCatch(xml2::read_xml(xml_text %||% ""), error = function(e) NULL)
+  if (is.null(doc)) return(list(error = "arXiv reply did not parse"))
+  one <- function(node, name) { x <- xml2::xml_find_first(node, paste0("./*[local-name()='", name, "']"))
+    if (inherits(x, "xml_missing")) "" else trimws(gsub("\\s+", " ", xml2::xml_text(x))) }
+  entries <- xml2::xml_find_all(doc, "./*[local-name()='entry']")
+  recs <- lapply(entries, function(en) {
+    id <- one(en, "id")
+    if (!nzchar(id) || grepl("api/errors", id, fixed = TRUE)) return(NULL)    # arXiv reports a bad id as an "entry"
+    au <- xml2::xml_text(xml2::xml_find_all(en, "./*[local-name()='author']/*[local-name()='name']"))
+    jref <- one(en, "journal_ref"); doi <- tolower(one(en, "doi"))
+    yr <- suppressWarnings(as.integer(substr(one(en, "published"), 1, 4)))
+    list(source = "arxiv", arxiv_id = .arxiv_bare_id(id), doi = doi, title = one(en, "title"), authors = trimws(au[nzchar(trimws(au))]),
+         year = if (length(yr)) yr else NA_integer_, venue = if (nzchar(jref)) jref else "arXiv preprint",
+         type = if (nzchar(jref) || nzchar(doi)) "journal-article" else "preprint", abstract = one(en, "summary"),
+         preprint = !(nzchar(jref) || nzchar(doi)), published_as = if (nzchar(jref)) jref else if (nzchar(doi)) paste0("doi:", doi) else "",
+         url = paste0("https://arxiv.org/abs/", .arxiv_bare_id(id)))
+  })
+  Filter(Negate(is.null), recs)
+}
+.arxiv_get <- function(ctx, query, search = FALSE) {
+  res <- .src_get(ctx, "arxiv", ARXIV_API, query, search = search)
+  if (.svc_failed(res)) return(list(error = res$error %||% paste("HTTP", res$status)))
+  if (res$status == 404L || is.null(res$body$xml)) return(NULL)
+  .arxiv_records(res$body$xml)
+}
+#' One arXiv paper by its id ("2301.01234", "hep-th/9901001"; a version is dropped).
+arxiv_by_id <- function(ctx, id) {
+  if (!isTRUE(ctx$arxiv) || !nzchar(id %||% "")) return(NULL)
+  r <- .arxiv_get(ctx, list(id_list = .arxiv_bare_id(id), max_results = 1))
+  if (.is_error(r) || !length(r)) r else r[1]
+}
+#' A topic search: every content word of the query must appear (up to five words).
+arxiv_search <- function(ctx, q, n = 6) {
+  if (!isTRUE(ctx$arxiv)) return(NULL)
+  w <- utils::head(unique(gsub("[^a-z0-9-]", "", .title_tokens(q))), 5); w <- w[nchar(w) >= 3]
+  if (!length(w)) return(list())
+  .arxiv_get(ctx, list(search_query = paste0("all:", w, collapse = " AND "), max_results = n, sortBy = "relevance"), search = TRUE)
+}
+#' The arXiv id a citation carries -- "arXiv:2301.01234v2", an arxiv.org link, or
+#' an arXiv DOI (10.48550/arXiv.2301.01234) -- or "".
+arxiv_id_in <- function(...) {
+  t <- paste(..., collapse = " ")
+  pats <- c("(?i)10\\.48550/arxiv\\.([0-9]{4}\\.[0-9]{4,5})", "(?i)arxiv(?:\\.org/(?:abs|pdf)/|\\s*:\\s*|\\s+)([0-9]{4}\\.[0-9]{4,5})",
+            "(?i)arxiv(?:\\.org/(?:abs|pdf)/|\\s*:\\s*)([a-z][a-z.-]+/[0-9]{7})")
+  for (p in pats) { m <- regmatches(t, regexec(p, t, perl = TRUE))[[1]]; if (length(m) >= 2) return(m[2]) }
+  ""
+}
+
+# ---- preprints --------------------------------------------------------------------------
+# Not peer reviewed: shown as such, and never enough on its own where a source
+# must be reliable (a critical claim's found source; a Root Cause "reliable
+# fact"). Prior art is different: there a preprint counts in full.
+.PREPRINT_DOI <- "^10\\.(48550/|1101/[0-9]|21203/rs|2139/ssrn|20944/preprints|31219/osf|31234/osf|26434/chemrxiv|36227/techrxiv)"
+.PREPRINT_VENUE <- "arxiv|biorxiv|medrxiv|ssrn|research ?square|preprints\\.org|osf preprints|chemrxiv|techrxiv|psyarxiv|socarxiv|eartharxiv"
+#' Is this database record a preprint without a known published version?
+source_is_preprint <- function(r) {
+  if (!is.list(r)) return(FALSE)
+  if (!is.null(r$preprint)) return(isTRUE(r$preprint))
+  doi <- tolower(r$doi %||% "")
+  (r$type %||% "") %in% c("posted-content", "preprint") || grepl(.PREPRINT_DOI, doi) ||
+    (!nzchar(doi) && grepl(.PREPRINT_VENUE, tolower(r$venue %||% "")))
+}
+source_preprint_label <- "preprint, not peer reviewed"
+
 # ---- matching ---------------------------------------------------------------------------
 .year_in <- function(txt) { y <- regmatches(txt, regexpr("\\b(19|20)[0-9]{2}\\b", txt)); if (length(y)) as.integer(y) else NA_integer_ }
 .cited_year <- function(e) {
@@ -397,6 +482,27 @@ resolve_source <- function(ctx, e) {
   failures <- 0L; calls <- 0L
   take <- function(x) { calls <<- calls + 1L; if (.is_error(x)) { failures <<- failures + 1L; list() } else x %||% list() }
   doi <- e$doi %||% ""
+  # An arXiv id is an exact key. An arXiv DOI (10.48550/...) is registered with
+  # DataCite, not Crossref -- which would call it absent, and a correct citation
+  # a MISMATCH -- so it is looked up on arXiv instead.
+  ax <- arxiv_id_in(cited, e$source_url %||% "", doi)
+  if (grepl("^10\\.48550/", tolower(doi))) doi <- ""
+  if (nzchar(ax) && isTRUE(ctx$arxiv)) {
+    rec <- Filter(function(r) !is.null(r$title), take(arxiv_by_id(ctx, ax)))
+    if (length(rec)) {
+      r <- rec[[1]]
+      words <- unique(.title_tokens(gsub(ax, " ", cited, fixed = TRUE)))   # the citation's own words, the id aside
+      tw <- unique(.title_tokens(r$title))
+      share <- if (length(tw)) length(intersect(words, tw)) / length(tw) else 0
+      if (length(words) < 3 || share >= 0.6)
+        return(list(status = "FOUND", record = r, method = paste("arXiv id", ax, "at arxiv"), doi_given = FALSE))
+      if (share < 0.2)
+        return(list(status = "MISMATCH", record = r, method = paste("arXiv id", ax, "at arxiv"),
+                    note = "The arXiv id belongs to a different paper.", doi_given = FALSE))
+      return(list(status = "AMBIGUOUS", record = r, candidates = list(r), doi_given = FALSE,
+                  note = "The arXiv id resolves, but the citation's wording does not clearly match the paper."))
+    }
+  }
   # What became of the DOI: "resolved" (a record), "absent" (Crossref says no
   # such DOI) or "unchecked" (the lookup failed). Only an ABSENT or a resolved
   # but different DOI can make a MISMATCH -- never one that was not checked
@@ -599,6 +705,14 @@ source_abstract <- function(ctx, e) {
         if (nzchar(.cae_str(x[[1]]$tldr))) return(list(text = x[[1]]$tldr, from = paste(x[[1]]$source, "summary")))
       }
     }
+  }
+  # A paper known by its arXiv id (Semantic Scholar lists it) has its abstract
+  # there, whatever the publisher's licence.
+  ax <- .cae_str(r$arxiv_id)
+  if (nzchar(ax) && isTRUE(ctx$arxiv)) {
+    x <- arxiv_by_id(ctx, ax)
+    if (.is_error(x)) failed <- TRUE
+    else if (length(x) && nchar(.cae_str(x[[1]]$abstract)) >= 80) return(list(text = x[[1]]$abstract, from = "arxiv"))
   }
   # Nothing found because a lookup FAILED is not "no abstract": say so, so the
   # source is retried instead of being labelled for good (review, 2026-12-14).

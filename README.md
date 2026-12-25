@@ -46,6 +46,18 @@ or exports. Local providers (GPT4All, Ollama) need no key.
 
 ## Using it
 
+**The objective** (sidebar → *Objective*) is what the debate is for: Truth
+Seeking, Consensus, Brainstorming, Policy Recommendation, Decision Support,
+Research Agenda, Teaching, Red Teaming, Strategic Planning, Risk Analysis or
+Investment Evaluation. The Planner designs the dimensions and questions to serve
+it, every participant's turn is told it, the moderator reports each round's
+progress toward it, and the consensus puts first what it calls for -- the most
+promising ideas for Brainstorming, the ranked open questions for a Research
+Agenda, the ranked risks for Risk Analysis -- while keeping all its sections.
+Each objective's wording is in `config/objectives.json` (`prompt_fragment` for
+the turns, `synthesis_focus` for the consensus). Claim adjudication and Root
+Cause apply the same rules whatever the objective.
+
 The **sidebar** is always visible: active providers, the provider for the
 planner/moderator/synthesis calls, debate mode, moderator, objective, rounds,
 max tokens, temperature, reasoning effort, response language, auto-stop,
@@ -285,7 +297,15 @@ onto this code: `docs/CAE_Architecture_Mapping.md`). It works on the
 debater cites is looked up in open scholarly databases: **Crossref** (no key),
 **Semantic Scholar** (works without a key; a free key is faster) and
 **OpenAlex** (only with a free key — required since February 2026; put
-`openalex=...` and `semantic_scholar=...` in `.secrets/keys.txt`). A source is
+`openalex=...` and `semantic_scholar=...` in `.secrets/keys.txt`). **arXiv**
+(no key; Settings → *Also look up arXiv*, on by default) answers exactly for a
+citation that carries an arXiv id, link or arXiv DOI, and supplies the abstract
+of a paper Semantic Scholar knows by its arXiv id. arXiv allows one request
+every 3 seconds, so its lookups are slower. A **preprint** -- arXiv, bioRxiv,
+medRxiv, SSRN and the like -- is marked *preprint, not peer reviewed*: it is
+weighed like any source, but it is not enough on its own where a reliable
+source is required (the found source a critical claim needs; a Root Cause
+reliable fact) unless its published version is known. A source is
 *Found* (title, year and any named author agree with a real record), a
 *Mismatch* (the DOI or details belong to a different paper), *Check this* (a
 likely record the app will not confirm on its own), *Not in databases*, or *Not
@@ -347,7 +367,9 @@ another's. Duplicates are merged: in one judge call when the ideas fit its
 context window, otherwise in batches with every pair of batches compared (at
 most 15 calls; the ideas are shortened first if more would be needed), and a
 reply cut off mid-way still contributes the groups it completed. Each idea is searched for in the literature
-(Crossref, Semantic Scholar, OpenAlex with a key) and compared with the closest
+(Crossref, Semantic Scholar, OpenAlex with a key; arXiv too for technical kinds
+of invention -- `"arxiv": true` in `config/invention_types.json` -- where a
+preprint counts in full as prior art) and compared with the closest
 records -- "anticipated" only with a verified quote, and a failed search is
 reported as such, never as "no match". The seats vote, never for their own
 ideas, and the shortlist is built by rule (votes 60%, prior art 40%;

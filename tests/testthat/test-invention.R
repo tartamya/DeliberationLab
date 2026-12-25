@@ -88,8 +88,9 @@ lit_fetch <- function(log = new.env(), cr = "ok", s2 = "ok") {
     list(status = 404L, body = NULL)
   }
 }
-lit_ctx <- function(...) source_context(keys = list(openalex = "", semantic_scholar = ""), fetch = lit_fetch(...),
-                                        cache_dir = tempfile(), sleep = function(s) NULL, use_cache = FALSE)
+# arXiv off: these tests are about Crossref and Semantic Scholar (arXiv has its own, test-arxiv.R).
+lit_ctx <- function(..., arxiv = FALSE) source_context(keys = list(openalex = "", semantic_scholar = ""), fetch = lit_fetch(...),
+                                        cache_dir = tempfile(), sleep = function(s) NULL, use_cache = FALSE, arxiv = arxiv)
 
 with_brief <- function(name = DEV) {
   inv <- inv_new(name, iprof(name))
@@ -1118,4 +1119,24 @@ test_that("a reply cut off mid-JSON still gives its complete groups", {
 test_that("the estimate counts the extra merge calls of a small-window judge", {
   sp <- inv_seat_plan(iprof(), "deepseek")
   expect_gt(inv_estimate(small_cfg(4000), sp, JUDGE, 3, 2, TRUE)$calls, inv_estimate(CFG, sp, JUDGE, 3, 2, TRUE)$calls)
+})
+
+# ---- arXiv in prior art (2026-12-24; more in test-arxiv.R) -------------------------------------------------
+test_that("prior art: arXiv alone can show an idea is known, never that it is new", {
+  calls <- script_inv()
+  inv <- inv_generate_round1(with_brief(), CFG, inv_seat_plan(iprof(), "deepseek")[1], n = 1)
+  expect_true(isTRUE(inv$profile$arxiv))                                             # a device: arXiv is searched
+  ax_xml <- function(f) paste(readLines(file.path(APP, "tests", "testthat", "fixtures", "sources", f), warn = FALSE, encoding = "UTF-8"), collapse = "\n")
+  only_ax <- function(found) {
+    function(url, query = list(), headers = list(), timeout = 10) {
+      if (identical(url, ARXIV_API)) return(if (found) list(status = 200L, body = list(xml = ax_xml("arxiv_search_adsorption.xml")))
+                                            else list(status = 200L, body = list(xml = ax_xml("arxiv_search_empty.xml"))))
+      list(status = 503L, body = NULL) } }                                              # Crossref and Semantic Scholar down
+  ctx_of <- function(found) source_context(keys = list(openalex = "", semantic_scholar = ""), fetch = only_ax(found),
+                                           cache_dir = tempfile(), sleep = function(s) NULL, use_cache = FALSE, arxiv = TRUE)
+  a <- inv_prior_art(inv, CFG, JUDGE, ctx = ctx_of(FALSE))$ideas[[1]]$prior_art
+  expect_equal(a$verdict, "SEARCH_FAILED"); expect_match(a$note, "Only arXiv answered, which holds preprints only")
+  b <- inv_prior_art(inv, CFG, JUDGE, ctx = ctx_of(TRUE))$ideas[[1]]$prior_art
+  expect_equal(b$searched, "arxiv"); expect_gt(b$n_records, 0)
+  expect_false(identical(b$verdict, "NO_CLOSE_MATCH"))                               # never "new" on preprints alone
 })

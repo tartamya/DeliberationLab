@@ -119,9 +119,12 @@ evaluate_hard_gates <- function(claim, challenges, responses, assessment, falsif
   usable <- function(ids) if (is.null(evidence)) ids else
     ids[vapply(ids, function(i) { e <- evidence[[i]]; !is.null(e) && is.null(e$merged_into) && !isTRUE(e$withdrawn) &&
       !((e$verification_status %||% "NOT_VERIFIED") %in% c("NOT_FOUND", "MISMATCH")) }, logical(1))]
+  # A preprint with no known published version is not peer reviewed: it is
+  # weighed like any source, but cannot by itself be the found source a critical
+  # claim needs (the user's choice, 2026-12-24).
   found_support <- function() any(vapply(claim$supporting_evidence_ids, function(i) { e <- evidence[[i]]
     !is.null(e) && identical(e$verification_status, "FOUND") && !identical(e$finding_check, "CONTRADICTED_BY_ABSTRACT") &&
-      is.null(e$merged_into) && !isTRUE(e$withdrawn) }, logical(1)))
+      !source_is_preprint(e$matched_record) && is.null(e$merged_into) && !isTRUE(e$withdrawn) }, logical(1)))
   thr <- policy$challenge_quality_threshold %||% 2L
   grade <- function(ch) as.integer(ch$quality_grade %||% 0L)
   substantive <- Filter(function(ch) grade(ch) >= thr && isTRUE(ch$independent), challenges)
@@ -300,8 +303,8 @@ determine_resolution_status <- function(claim, gates, assessment, challenges, re
     lines <- c(lines, sprintf("  %s %s (%s, database check: %s, cited by %s): %s%s%s%s", e, dir, ev$source_type,
                               ev$verification_status %||% "NOT_VERIFIED", ev$cited_by %||% "?", ev$source_title,
                               if (nzchar(ev$extracted_finding %||% "")) paste0(" -- finding as cited: ", ev$extracted_finding) else "",
-                              if (!is.null(mr)) sprintf(" | database record: \"%s\" (%s, %s)", mr$title, if (is.na(mr$year %||% NA)) "?" else mr$year,
-                                                       mr$venue %||% "") else "",
+                              if (!is.null(mr)) sprintf(" | database record: \"%s\" (%s, %s%s)", mr$title, if (is.na(mr$year %||% NA)) "?" else mr$year,
+                                                       mr$venue %||% "", if (source_is_preprint(mr)) paste0("; ", source_preprint_label) else "") else "",
                               if (!is.null(ev$finding_check)) paste0(" | abstract check: ", ev$finding_check,
                                                                       if (!is.null(ev$finding_quote)) paste0(" -- \"", ev$finding_quote, "\"") else "") else ""))
   }
