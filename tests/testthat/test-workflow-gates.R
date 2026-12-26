@@ -30,9 +30,11 @@ test_that("no deliberation before the Planner and the Participants steps; the ba
   shiny::testServer(e$server, {
     setup_inputs(session)
     expect_false(isTRUE(rv$roster_ready))                                   # the starter roster does not count
-    expect_match(paste(as.character(output$run_gate$html)), "The deliberation cannot start yet", fixed = TRUE)
-    expect_match(paste(as.character(output$run_gate$html)), "Step 1 -- run the Planner", fixed = TRUE)
+    expect_false(any(grepl("cannot start", as.character(output$run_gate$html), fixed = TRUE)))   # nothing until Run is clicked
     session$setInputs(run_discussion = 1)
+    expect_match(paste(as.character(output$run_gate$html)), "The deliberation cannot start yet", fixed = TRUE)   # then, large
+    expect_match(paste(as.character(output$run_gate$html)), "Step 1 -- run the Planner", fixed = TRUE)
+    expect_match(paste(as.character(output$run_gate$html)), "gate-big", fixed = TRUE)
     expect_false(rv$running); expect_length(rv$history, 0); expect_equal(log$turns, 0L)
     expect_true(any(grepl("before the steps it needs: Step 1 -- run the Planner", msgs(rv), fixed = TRUE)))
     # the Planner has run, the participants are not built: still no
@@ -41,10 +43,15 @@ test_that("no deliberation before the Planner and the Participants steps; the ba
     expect_no_match(paste(as.character(output$run_gate2$html)), "Step 1", fixed = TRUE)
     session$setInputs(run_discussion2 = 1)
     expect_equal(log$turns, 0L)
-    # built from the plan: ready
+    # built from the plan: ready, and the box is gone
     session$setInputs(apply_plan_agents = 1)
     expect_true(rv$roster_ready)
-    expect_match(paste(as.character(output$run_gate$html)), "Ready: plan and", fixed = TRUE)
+    expect_false(any(grepl("cannot start", as.character(output$run_gate$html), fixed = TRUE)))
+    # ... and after its 30 seconds it is gone too
+    rv$roster_ready <- FALSE; session$setInputs(run_discussion = 3)
+    expect_match(paste(as.character(output$run_gate$html)), "cannot start", fixed = TRUE)
+    rv$gate_flash_until <- Sys.time() - 1; session$flushReact()
+    expect_false(any(grepl("cannot start", as.character(output$run_gate$html), fixed = TRUE)))
   })
 })
 

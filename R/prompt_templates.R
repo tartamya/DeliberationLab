@@ -1321,3 +1321,24 @@ build_inv_profile_messages <- function(description, language = "") {
     '"report_template": "concept_note" } }')
   list(list(role = "system", content = sys), list(role = "user", content = description))
 }
+
+#' Does each idea fit the problem as defined on the Problem tab: its success
+#' criteria, its constraints, and what is out of scope? (2026-12-26)
+build_inv_fit_messages <- function(ctx, ideas, language = "") {
+  num <- function(lab, x) if (length(x)) paste0(lab, ":\n", paste0("  ", seq_along(x), ". ", x, collapse = "\n"), "\n") else ""
+  sys <- paste0(
+    "PROBLEM FIT. You check invention ideas against the problem they are meant to solve, as the person defined it. ",
+    "For EACH idea: for each numbered success criterion, say whether the idea, as described, would meet it -- \"meets\", ",
+    "\"partly\", \"does_not\", or \"unclear\" when the description does not say enough; for each numbered constraint, whether ",
+    "the idea respects it (true, false, or null when unclear); and list the numbers of any out-of-scope items the idea ",
+    "falls into. Judge only from what the idea says; do not credit what it might do if changed. Give a short reason for ",
+    "every \"does_not\", every false and every out-of-scope item.\n", .inv_lang_line(language), "\n",
+    'Reply with JSON only: { "ideas": [ { "id": "the idea id", "criteria": [ { "n": integer, "verdict": "meets|partly|does_not|unclear", "reason": string } ], ',
+    '"constraints": [ { "n": integer, "respects": true|false|null, "reason": string } ], "out_of_scope": [ { "n": integer, "reason": string } ], ',
+    '"summary": string } ] }')
+  usr <- paste0("THE PROBLEM: ", ctx$statement, "\n",
+                if (nzchar(ctx$underlying %||% "")) paste0("Underlying problem: ", ctx$underlying, "\n") else "", "\n",
+                num("SUCCESS CRITERIA", ctx$criteria), num("CONSTRAINTS", ctx$constraints), num("OUT OF SCOPE", ctx$out_of_scope),
+                "\nIDEAS:\n", paste(vapply(ideas, .inv_idea_line, "", full = TRUE), collapse = "\n"))
+  list(list(role = "system", content = sys), list(role = "user", content = usr))
+}

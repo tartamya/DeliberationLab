@@ -612,3 +612,30 @@ prob_workbench_context <- function(p) {
   if (!prob_analysed(p)) return("")
   paste0("THE OVERALL PROBLEM (agreed on the Problem tab): ", p$analysis$statement, "\n", prob_definition_text(p))
 }
+
+# ---- checking invention ideas against the definition (2026-12-26) ------------------------
+
+#' What an invention's ideas are checked against: the statement, the underlying
+#' problem, the success criteria (one line each), the constraints and what is out
+#' of scope. NULL when the problem has not been analysed or gives nothing to check.
+prob_fit_context <- function(p) {
+  if (!prob_analysed(p)) return(NULL)
+  a <- p$analysis
+  crit <- vapply(a$criteria %||% list(), function(cr) paste0(cr$criterion, if (nzchar(cr$metric %||% "")) paste0(" (", cr$metric, ")") else "",
+                                                           if (nzchar(cr$target %||% "")) paste0(": target ", cr$target) else ""), "")
+  ctx <- list(statement = a$statement %||% "", underlying = a$underlying_problem %||% "",
+              criteria = crit[nzchar(crit)], constraints = as.character(unlist(a$scope$constraints %||% list())),
+              out_of_scope = as.character(unlist(a$scope$out %||% list())))
+  ctx$constraints <- ctx$constraints[nzchar(trimws(ctx$constraints))]
+  ctx$out_of_scope <- ctx$out_of_scope[nzchar(trimws(ctx$out_of_scope))]
+  if (!length(ctx$criteria) && !length(ctx$constraints) && !length(ctx$out_of_scope)) return(NULL)
+  ctx
+}
+
+#' Is `text` (the Invention tab's problem) the definition copied from the Problem
+#' tab, unchanged since? Then its ideas can be checked against it.
+prob_linked_invention <- function(p, text) {
+  prob_analysed(p) && !is.null(p$used$invention) &&
+    identical(trimws(text %||% ""), trimws(p$used$invention$text %||% "")) &&
+    identical(prob_use_state(p, "invention"), "current")
+}

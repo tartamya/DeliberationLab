@@ -229,6 +229,33 @@ Forge, Adversarial Scrutiny.
   Six Thinking Hats run White, Black and Blue only. Use 6 rounds for all six
   hats.
 
+## What the problem definition does downstream
+
+The Problem tab's definition, once sent on (2026-12-26):
+
+* **The debate's settings follow the recommended method.** "Use for the debate"
+  sets the sidebar's mode, moderator and objective to those the Structure
+  step's primary method suits -- Delphi forecasting gives the Delphi mode,
+  Multi-criteria decision analysis the Panel Discussion. The Planner keeps them
+  as its recommendation and says why ("Set by the Problem tab's recommended
+  method ..."), so "Apply recommended mode" does not undo them. A narrative
+  target still fixes the Narrative Forge mode.
+* **The problem's categories become dimensions.** When the Planner runs on a
+  topic sent from the Problem tab, each category of the problem's types
+  (confirmed, or suspected and not disputed) is added to the plan's dimensions,
+  with what that kind of problem requires of the answer. Both happen only while
+  the structure is up to date.
+* **Invention ideas are checked against the definition.** When the Invention
+  tab's problem was copied from the Problem tab and has not changed since, a
+  run ends with one more call: the judge checks each shortlisted idea against
+  the success criteria (meets, partly, does not, unclear), the constraints
+  (respected or broken) and what is out of scope. Code keeps only verdicts on
+  items that exist and decides each idea's fit: **fits**, **partly**,
+  **conflicts** (a broken constraint or out of scope) or **unclear**. The ideas
+  table has a "Problem fit" column; the idea's detail and the report give the
+  reasons. Nothing is taken off the shortlist: you decide. A combination you
+  make is checked too.
+
 ## The step order
 
 Each step waits for the one before it, and says so plainly (2026-12-26).
@@ -237,9 +264,10 @@ Each step waits for the one before it, and says so plainly (2026-12-26).
   participants are built: on the Planner tab, Build participants from plan, or
   compose them on the Participants tab (shuffle, add, or seat from the
   library). The starter roster does not count, and a new plan needs its
-  participants built again. A banner above both Run buttons lists what is
-  missing. A click before then shows it in large type and reads it aloud
-  (Settings, "Announce completed stages aloud").
+  participants built again. A click on Run before then shows what is missing
+  in large type and reads it aloud (Settings, "Announce completed stages
+  aloud"); the same box then stays above the Run buttons for 30 seconds, or
+  until both steps are done. Nothing is shown there otherwise.
 * **Stop deliberation**, under both Run buttons, ends the run after the turn in
   progress: each turn is now its own step, so Stop no longer waits for the end
   of the round. The turns so far are kept. Stop is enabled only while a

@@ -1378,6 +1378,7 @@ server <- function(input, output, session) {
     usage_log = list(),  # the debate's meter: one record per AI request (from the strict ledger)
     tme_plan = NULL, tme_plan_args = NULL,      # the debate's token budget (R/tme_budget.R), set when it starts
     roster_ready = FALSE,   # the Participants step done for the current plan (built from it, or composed by hand)
+    gate_flash_until = NULL,   # after a premature Run click: show the missing steps above Run until then (30 s)
     tme_alerts = list(), tme_fired = character(0),   # the budget warnings shown for this debate
     debate_id = NULL,    # the debate the current transcript belongs to (set by Run, or by loading one)
     next_debate_id = new_debate_id(),   # the debate being prepared: planner / role calls count toward it
@@ -1832,6 +1833,17 @@ server <- function(input, output, session) {
                                          moderator = input$moderator,
                                          objective = input$objective))
     })
+    # The Problem tab's structure (when this topic came from there, unchanged):
+    # its recommended method sets the recommended mode, moderator and objective,
+    # and the problem's categories are added to the dimensions (the user's
+    # choice, 2026-12-26). A narrative target, below, still overrides the mode.
+    pa <- if (!is.null(out$plan) && identical(trimws(input$topic %||% ""), trimws(rv$prob$used_statement %||% "")))
+            tryCatch(pst_plan_additions(rv$prob, cfg), error = function(e) NULL)
+    if (!is.null(pa)) {
+      out$plan <- pst_apply_to_plan(out$plan, pa)
+      if (length(pa$dimensions)) log_event("INFO", paste0("Planner: dimensions added from the problem's categories: ", paste(vapply(pa$dimensions, function(d) d$name, ""), collapse = "; "), "."))
+      if (!is.null(pa$settings)) log_event("INFO", paste0("Planner: mode set by the problem's method (", pa$method, "): ", pa$settings$mode, ", ", pa$settings$objective, "."))
+    }
     # Stamp the narrative target onto the plan so the plan PDF (the design
     # record) shows what kind of story the deliberation was planned around.
     # Also pin the plan's recommendation to Narrative Forge: the target only
@@ -2590,7 +2602,9 @@ server <- function(input, output, session) {
       updateSelectInput(session, "mode", selected = rv$plan$recommended_mode)
     if (rv$plan$recommended_moderator %in% cfg_names(cfg$moderators))
       updateSelectInput(session, "moderator", selected = rv$plan$recommended_moderator)
-    showNotification("Applied recommended mode and moderator.", type = "message")
+    obj <- rv$plan$recommended_objective %||% ""
+    if (nzchar(obj) && obj %in% cfg_names(cfg$objectives)) updateSelectInput(session, "objective", selected = obj)
+    showNotification(paste0("Applied recommended mode and moderator", if (nzchar(obj)) " and objective" else "", "."), type = "message")
   })
 
   # =========================================================================
@@ -3909,9 +3923,18 @@ server <- function(input, output, session) {
     else if (!length(rv$history)) list(ok = FALSE, why = "No deliberation has run yet. Run the Planner, build the participants and run the deliberation first.")
     else list(ok = TRUE, why = "")
   })
+  # Nothing above Run until it is clicked too early (the user's choice,
+  # 2026-12-26): then the missing steps show, large, for GATE_FLASH_S seconds or
+  # until both steps are done. While a deliberation runs, one small line says so.
+  GATE_FLASH_S <- 30
   run_gate_ui <- function() {
     if (isTRUE(rv$running)) return(tags$div(class = "gate-box gate-run", icon("spinner"), " Deliberation running -- ", rv$current_speaker %||% "starting", "."))
-    gate_box(delib_gate())
+    g <- delib_gate(); until <- rv$gate_flash_until
+    if (isTRUE(g$ok) || is.null(until)) return(NULL)
+    left <- as.numeric(difftime(until, Sys.time(), units = "secs"))
+    if (left <= 0) return(NULL)
+    invalidateLater(ceiling(left * 1000) + 50)                 # gone when the time is up
+    gate_box(g, big = TRUE)
   }
   output$run_gate <- renderUI(run_gate_ui())
   output$run_gate2 <- renderUI(run_gate_ui())
@@ -3932,6 +3955,7 @@ server <- function(input, output, session) {
     if (!isTRUE(rv$running) && !g$ok) {
       log_event("WARN", paste0("Run deliberation clicked (", source, ") before the steps it needs: ", paste(g$missing, collapse = "; "), " -- not started."))
       showModal(modalDialog(title = NULL, easyClose = TRUE, footer = modalButton("OK"), gate_box(g, big = TRUE)))
+      rv$gate_flash_until <- Sys.time() + GATE_FLASH_S
       announce(paste("The deliberation cannot start yet.", paste(g$spoken, collapse = " ")))
       return(invisible())
     }
@@ -5043,7 +5067,9 @@ server <- function(input, output, session) {
     if (!length(sp) || !nzchar(j)) return(NULL)
     e <- inv_estimate(cfg, sp, list(provider = j, model = if (nzchar(input$inv_model %||% "")) input$inv_model else NULL),
                       inv_n(input$inv_n1, 1, 5, 3), inv_n(input$inv_n2, 0, 3, 2), isTRUE(input$inv_online),
-                      arxiv = isTRUE(inv_cur_profile()$arxiv) && isTRUE(input$src_arxiv))
+                      arxiv = isTRUE(inv_cur_profile()$arxiv) && isTRUE(input$src_arxiv),
+                      fit = prob_linked_invention(rv$prob, input$inv_problem) && !is.null(prob_fit_context(rv$prob)),
+                      shortlist_n = inv_n(input$inv_short, 2, 12, 6))
     span(class = "small text-muted", sprintf(" About %d AI calls for ~%d ideas, $%.2f-$%.2f, roughly %d min. Runs in the background.",
                                              e$calls, e$ideas, e$low, e$high, max(1, e$minutes)))
   })
@@ -5068,6 +5094,12 @@ server <- function(input, output, session) {
     j <- inv_judge(); if (is.null(j)) { showNotification("Choose a judge provider.", type = "warning"); return() }
     inv <- inv_brief_inputs(inv_ensure())
     if (!inv_brief_ready(inv)) { return(step_block("Write the problem or fill in the brief first.", c("Invention tab: describe the problem, then Draft the brief."))) }
+    # Checked against the Problem tab's definition (criteria, constraints, scope)
+    # when the problem was copied from there and has not changed since.
+    linked <- prob_linked_invention(rv$prob, input$inv_problem)
+    inv$problem_fit_context <- if (linked) prob_fit_context(rv$prob) else NULL
+    if (!linked && prob_analysed(rv$prob) && !is.null(rv$prob$used$invention))
+      log_event("INFO", "Invention: the problem differs from the Problem tab's definition now, so the ideas will not be checked against it (copy it again to check them).")
     rv$inv <- inv
     # Keys: one marker per provider, resolved in the job from its environment -- never written to disk.
     secrets <- character(0)
@@ -5109,7 +5141,9 @@ server <- function(input, output, session) {
     show <- data.frame(Id = d$id, Rank = ifelse(d$manual, "manual", as.character(d$rank)), Shortlist = ifelse(d$shortlisted, "yes", ""), Idea = d$title, Seats = d$seats,
                        Method = inv_method_text(d$method), `Prior art` = tolower(gsub("_", " ", d$prior_art)),
                        `Judge knows it` = tolower(gsub("_", " ", sub("NOT_KNOWN_TO_JUDGE", "", d$known))),
-                       Votes = ifelse(d$manual, "", format(d$votes)), `Merged into` = d$merged_into, check.names = FALSE)
+                       Votes = ifelse(d$manual, "", format(d$votes)),
+                       `Problem fit` = ifelse(nzchar(d$problem_fit), d$problem_fit, ifelse(d$shortlisted, "not checked", "")),
+                       `Merged into` = d$merged_into, check.names = FALSE)
     datatable(show, selection = "multiple", rownames = FALSE, options = list(pageLength = 15, dom = "tip"))
   })
   # Several rows can be selected (to combine them); the detail shows the last one clicked.
@@ -5151,7 +5185,13 @@ server <- function(input, output, session) {
         if (!is.null(cl$note)) div(class = "text-muted", cl$note)))),
       if (nzchar(pa$note %||% "")) p(class = "text-muted", pa$note),
       if (length(i$votes)) p(tags$b(sprintf("Votes (%s points): ", i$vote_points %||% 0)),
-        paste(vapply(i$votes, function(v) sprintf("%s (%d): %s", v$seat_label, as.integer(v$points), v$reason), ""), collapse = " | ")))
+        paste(vapply(i$votes, function(v) sprintf("%s (%d): %s", v$seat_label, as.integer(v$points), v$reason), ""), collapse = " | ")),
+      # against the Problem tab's definition (when the run was linked to it)
+      { fl <- inv_fit_lines(i$problem_fit)
+        if (length(fl)) div(style = if (identical(i$problem_fit$verdict, "conflicts")) "color:#9b1c1c;" else NULL,
+                            p(tags$b("Problem definition: "), INV_FIT_TEXT[[i$problem_fit$verdict]],
+                              if (nzchar(i$problem_fit$summary %||% "")) paste0(" -- ", i$problem_fit$summary) else ""),
+                            tags$ul(lapply(sub("^  - ", "", fl[-1]), tags$li))) })
   })
   # Every selected idea flips; merged ones are skipped.
   observeEvent(input$inv_toggle, {
@@ -6538,10 +6578,23 @@ server <- function(input, output, session) {
     p <- prob_mark_used(p, "debate", st)
     p$used$debate$resolution <- resolution_context(p, cfg)   # what the consensus is checked against (phase 3)
     rv$prob <- p
+    # The recommended method chooses the debate's mode, moderator and objective
+    # (the user's choice, 2026-12-26); the Planner keeps them as its recommendation.
+    pa <- tryCatch(pst_plan_additions(p, cfg), error = function(e) NULL)
+    if (!is.null(pa$settings) && nzchar(pa$settings$mode %||% "")) {
+      if (pa$settings$mode %in% cfg_names(cfg$debate_modes)) updateSelectInput(session, "mode", selected = pa$settings$mode)
+      if (nzchar(pa$settings$moderator %||% "") && pa$settings$moderator %in% cfg_names(cfg$moderators)) updateSelectInput(session, "moderator", selected = pa$settings$moderator)
+      if (nzchar(pa$settings$objective %||% "") && pa$settings$objective %in% cfg_names(cfg$objectives)) updateSelectInput(session, "objective", selected = pa$settings$objective)
+      log_event("INFO", paste0("Debate settings from the problem's method (", pa$method, "): ", pa$settings$mode, " mode, ",
+                               pa$settings$moderator %||% "", " moderator, ", pa$settings$objective %||% "", " objective."))
+    }
     log_event("INFO", "Problem definition sent to the Planner (topic and problem details).")
     sent <- if (pst_present(p) && pst_stale(p)) " The structure is out of date, so it was not sent: diagnose it again on the Problem tab."
             else if (nzchar(pst_debate_text(p))) paste0(" They also carry the problem's structure and the approach (primary method: ",
                                                         p$structure$approach$primary$name %||% "none", ").") else ""
+    if (!is.null(pa$settings) && nzchar(pa$settings$mode %||% ""))
+      sent <- paste0(sent, " The debate mode is now ", pa$settings$mode, " (with the ", pa$settings$objective %||% "", " objective), as the method suits.",
+                     if (length(pa$dimensions)) paste0(" The Planner will add ", length(pa$dimensions), " dimension", if (length(pa$dimensions) == 1) "" else "s", " from the problem's categories.") else "")
     showNotification(paste0("The Planner's topic and problem details now carry this definition.", sent, " Run the Planner next."),
                      type = if (startsWith(sent, " The structure is out")) "warning" else "message", duration = 10)
   })

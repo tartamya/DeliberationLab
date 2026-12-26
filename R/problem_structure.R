@@ -571,3 +571,47 @@ resolution_context_for <- function(p, topic, problem_details, cfg = NULL) {
   if (identical(prob_use_state(p, "debate"), "current")) resolution_context(p, cfg) else NULL
 }
 
+
+# ---- what the structure adds to the Planner's plan (2026-12-26) ------------------------------
+
+#' The structure's contribution to the plan, when the debate's topic came from the
+#' Problem tab and the structure is up to date: the recommended method's debate
+#' settings (mode, moderator, objective) and one extra dimension per category of
+#' the problem's types (confirmed, or suspected and not disputed). NULL otherwise.
+pst_plan_additions <- function(p, cfg) {
+  if (!pst_present(p) || pst_stale(p)) return(NULL)
+  s <- p$structure; ts <- pst_debate_types(s)
+  fams <- unique(vapply(ts, function(x) .cae_str(pst_type(cfg, x$id)$family), ""))
+  fams <- fams[nzchar(fams)]
+  dims <- lapply(fams, function(fid) {
+    f <- Filter(function(f) identical(f$id, fid), pst_taxonomy(cfg)$families %||% list())
+    if (!length(f)) return(NULL)
+    mine <- Filter(function(x) identical(.cae_str(pst_type(cfg, x$id)$family), fid), ts)
+    conf <- any(vapply(mine, function(x) identical(x$status, "confirmed"), NA))
+    list(name = f[[1]]$name, importance = if (conf) 0.8 else 0.6,
+         why = paste0("From the Problem tab: the problem is of this kind (", paste(vapply(mine, function(x) x$name %||% x$id, ""), collapse = ", "),
+                      "). ", .cae_str(f[[1]]$resolution$must_state)))
+  })
+  ap <- s$approach
+  list(dimensions = Filter(Negate(is.null), dims), settings = ap$settings,
+       method = ap$primary$name %||% "", chosen = isTRUE(ap$chosen), by_task = isTRUE(ap$by_task))
+}
+
+#' Add the structure's dimensions and method settings to a plan (names already
+#' there are not repeated). The method sets the recommended mode, moderator and
+#' objective, with the reason given in mode_rationale.
+pst_apply_to_plan <- function(plan, add) {
+  if (is.null(plan) || is.null(add)) return(plan)
+  have <- tolower(vapply(plan$dimensions %||% list(), function(d) .cae_str(d$name), ""))
+  for (d in add$dimensions) if (!(tolower(d$name) %in% have)) { plan$dimensions <- c(plan$dimensions %||% list(), list(d)); have <- c(have, tolower(d$name)) }
+  st <- add$settings
+  if (!is.null(st) && nzchar(.cae_str(st$mode))) {
+    plan$recommended_mode <- st$mode
+    if (nzchar(.cae_str(st$moderator))) plan$recommended_moderator <- st$moderator
+    if (nzchar(.cae_str(st$objective))) plan$recommended_objective <- st$objective
+    plan$mode_rationale <- paste0("Set by the Problem tab's ", if (isTRUE(add$chosen)) "chosen" else "recommended", " method, ", add$method,
+                                  ": it suits the ", st$mode, " mode", if (nzchar(.cae_str(st$objective))) paste0(" with the ", st$objective, " objective") else "", ".")
+  }
+  plan$from_problem <- list(method = add$method, dimensions = vapply(add$dimensions, function(d) d$name, ""))
+  plan
+}

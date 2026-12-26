@@ -313,7 +313,7 @@ INV_LEDGER_TYPES <- list(`INVENTION BRIEF` = "invention brief", `GENERATE IDEAS`
   `CROSS-POLLINATE` = "invention cross-pollination", `DUPLICATE IDEAS` = "invention merge",
   `SEARCH QUERIES` = "invention queries", `PRIOR ART COMPARISON` = "invention prior art", VOTE = "invention votes",
   `COMBINE IDEAS` = "invention manual combination", `SAME IDEA CHECK` = "invention same-idea check",
-  `INVENTION PROFILE` = "invention profile")
+  `INVENTION PROFILE` = "invention profile", `PROBLEM FIT` = "invention problem fit")
 .inv_use <- function(inv, r, type, who) {
   inv$usage[[length(inv$usage) + 1]] <- list(call_type = type, round = NA, provider = r$provider %||% who$provider,
                                              model = r$model, usage = r$usage, cached = isTRUE(r$cached))
@@ -1030,7 +1030,68 @@ inv_check_new_idea <- function(inv, cfg, judge, id, ctx = NULL, online = TRUE, l
     }
   }
   if (isTRUE(online)) ctx <- ctx %||% source_context(budget_secs = INV_PRIOR_SECS)
-  inv_prior_art(inv, cfg, judge, ctx, online, language, progress, ids = id)
+  inv <- inv_prior_art(inv, cfg, judge, ctx, online, language, progress, ids = id)
+  inv_problem_fit(inv, cfg, judge, language, progress, ids = id)    # a combination is checked against the problem too
+}
+
+# ---- fit with the problem definition (2026-12-26) ---------------------------------------------------
+# When the invention's problem came from the Problem tab, unchanged, the record
+# carries its criteria, constraints and out-of-scope items (inv$problem_fit_context,
+# set by the app). The judge checks the shortlisted ideas against them in one
+# call; code keeps only verdicts on items that exist and decides each idea's fit:
+#   conflicts -- it breaks a constraint or falls out of scope;
+#   fits      -- it meets every criterion and breaks nothing;
+#   partly    -- it meets some criteria, breaks nothing;
+#   unclear   -- the descriptions do not say enough.
+# Ideas are flagged, never removed: the shortlist stays the user's to change.
+
+#' The fit of one idea from its checked verdicts.
+inv_fit_verdict <- function(f) {
+  if (is.null(f)) return("")
+  cv <- vapply(f$criteria %||% list(), function(x) x$verdict, "")
+  broken <- any(vapply(f$constraints %||% list(), function(x) identical(x$respects, FALSE), NA)) || length(f$out_of_scope %||% list()) > 0
+  if (broken) "conflicts"
+  else if (length(cv) && all(cv == "meets")) "fits"
+  else if (any(cv %in% c("meets", "partly"))) "partly"
+  else if (!length(cv) && length(f$constraints %||% list()) && all(vapply(f$constraints, function(x) isTRUE(x$respects), NA))) "fits"
+  else "unclear"
+}
+
+#' Check ideas (the shortlisted ones by default) against the problem definition.
+inv_problem_fit <- function(inv, cfg, judge, language = "", progress = NULL, ids = NULL) {
+  ctx <- inv$problem_fit_context
+  if (is.null(ctx)) return(inv)
+  act <- inv_active(inv)
+  ids <- ids %||% names(Filter(function(i) isTRUE(i$shortlisted), act))
+  ids <- intersect(ids, names(act))
+  if (!length(ids)) return(inv)
+  if (is.function(progress)) progress(sprintf("Checking %d idea%s against the problem definition...", length(ids), if (length(ids) == 1) "" else "s"))
+  r <- .inv_llm(cfg, judge, build_inv_fit_messages(ctx, act[ids], language))
+  inv <- .inv_use(inv, r, "invention problem fit", judge)
+  if (!isTRUE(r$ok) || !is.list(r$parsed)) {
+    inv$notes <- c(inv$notes, paste0("The check against the problem definition failed (", .inv_fail(r), "); the ideas are not checked."))
+    return(inv)
+  }
+  nc <- length(ctx$criteria); nk <- length(ctx$constraints); no <- length(ctx$out_of_scope)
+  okn <- function(n, max) { v <- suppressWarnings(as.integer(.cae_str(n))); if (length(v) == 1 && !is.na(v) && v >= 1 && v <= max) v else NA_integer_ }
+  for (x in r$parsed$ideas %||% list()) {
+    id <- .cae_str(x$id); if (!(id %in% ids)) next                   # an id the judge was not given: ignored
+    crit <- Filter(Negate(is.null), lapply(x$criteria %||% list(), function(c) { n <- okn(c$n, nc); v <- .cae_str(c$verdict)
+      if (is.na(n) || !(v %in% c("meets", "partly", "does_not", "unclear"))) NULL else list(n = n, criterion = ctx$criteria[n], verdict = v, reason = .cae_str(c$reason)) }))
+    cons <- Filter(Negate(is.null), lapply(x$constraints %||% list(), function(c) { n <- okn(c$n, nk); if (is.na(n)) return(NULL)
+      list(n = n, constraint = ctx$constraints[n], respects = if (isTRUE(c$respects)) TRUE else if (identical(c$respects, FALSE)) FALSE else NA, reason = .cae_str(c$reason)) }))
+    oos <- Filter(Negate(is.null), lapply(x$out_of_scope %||% list(), function(c) { n <- okn(c$n, no); if (is.na(n)) NULL else list(n = n, item = ctx$out_of_scope[n], reason = .cae_str(c$reason)) }))
+    f <- list(criteria = crit[!duplicated(vapply(crit, function(z) z$n, 0L))], constraints = cons[!duplicated(vapply(cons, function(z) z$n, 0L))],
+              out_of_scope = oos[!duplicated(vapply(oos, function(z) z$n, 0L))], summary = .cae_str(x$summary), checked_at = Sys.time())
+    f$verdict <- inv_fit_verdict(f)
+    inv$ideas[[id]]$problem_fit <- f
+  }
+  missing <- setdiff(ids, names(Filter(function(i) !is.null(i$problem_fit), inv$ideas[ids])))
+  if (length(missing)) inv$notes <- c(inv$notes, paste0("Not checked against the problem definition (no verdict came back): ", paste(missing, collapse = ", "), "."))
+  bad <- names(Filter(function(i) identical(i$problem_fit$verdict, "conflicts"), inv$ideas[ids]))
+  if (length(bad)) inv$notes <- c(inv$notes, paste0("Shortlisted but in conflict with the problem definition (a constraint broken or out of scope): ",
+                                                    paste(bad, collapse = ", "), ". They stay on the shortlist for you to decide."))
+  inv
 }
 
 # ---- the whole of phase 1 ------------------------------------------------------------------------------
@@ -1052,6 +1113,7 @@ inv_run_phase1 <- function(inv, cfg, seats, judge, n1 = 3, n2 = 2, shortlist_n =
   inv <- inv_prior_art(inv, cfg, judge, ctx, online, language, progress)
   inv <- inv_vote(inv, cfg, seats, language = language, progress = progress)
   inv <- inv_shortlist(inv, shortlist_n)
+  inv <- inv_problem_fit(inv, cfg, judge, language, progress)       # only when the problem came from the Problem tab
   # what was run -- never the keys
   inv$run <- list(started = t0, finished = Sys.time(), n1 = n1, n2 = n2, shortlist_n = shortlist_n, online = isTRUE(online),
                   judge = list(provider = judge$provider, model = judge$model %||% ""),
@@ -1075,7 +1137,7 @@ inv_draft_profile <- function(cfg, judge, description, language = "") {
 
 # ---- cost estimate and outputs -------------------------------------------------------------------------
 
-inv_estimate <- function(cfg, seats, judge, n1 = 3, n2 = 2, online = TRUE, arxiv = FALSE) {
+inv_estimate <- function(cfg, seats, judge, n1 = 3, n2 = 2, online = TRUE, arxiv = FALSE, fit = FALSE, shortlist_n = 6) {
   price <- function(prov, m) model_price(cfg, prov, m)
   cost <- function(p, tin, tout) (tin * p$input + tout * p$output) / 1e6      # (no request fee: as before)
   ideas <- length(seats) * (n1 + n2) * 0.85
@@ -1089,8 +1151,10 @@ inv_estimate <- function(cfg, seats, judge, n1 = 3, n2 = 2, online = TRUE, arxiv
   nb <- if (tot <= room) 1 else ceiling(tot / (room %/% 2))
   n_merge <- if (nb <= 1) 1 else min(choose(nb, 2), INV_MERGE_MAX_CALLS)
   judge_usd <- n_merge * cost(jp, min(tot, room) + 800, 600) + ideas * cost(jp, if (online) 4500 else 1200, 900) + if (online) cost(jp, ideas * 300, ideas * 120) else 0
-  usd <- seat_usd + judge_usd
-  calls <- length(seats) * (2 + (n2 > 0)) + n_merge + ceiling(ideas) + if (online) ceiling(ideas / INV_QUERY_BATCH) else 0
+  # the check against the problem definition: one judge call over the shortlist
+  fit_usd <- if (isTRUE(fit)) cost(jp, 1500 + 300 * shortlist_n, 250 * shortlist_n) else 0
+  usd <- seat_usd + judge_usd + fit_usd
+  calls <- length(seats) * (2 + (n2 > 0)) + n_merge + ceiling(ideas) + (if (online) ceiling(ideas / INV_QUERY_BATCH) else 0) + isTRUE(fit)
   list(calls = as.integer(round(calls)), ideas = as.integer(round(ideas)), low = round(usd * 0.6, 2), high = round(usd * 1.8, 2),
        minutes = round((length(seats) * 3 * 15 + ideas * (if (online) 12 + (if (isTRUE(arxiv)) INV_ARXIV_SECS else 0) else 6)) / 60))   # first real runs: 6 seats ~6 min
 }
@@ -1121,6 +1185,7 @@ inv_ideas_df <- function(inv) {
     votes = vapply(inv$ideas, function(i) as.numeric(i$vote_points %||% 0), numeric(1)),
     score = vapply(inv$ideas, function(i) as.numeric(i$score %||% NA), numeric(1)),
     merged_into = g(function(i) i$merged_into %||% ""),
+    problem_fit = g(function(i) i$problem_fit$verdict %||% ""),
     summary = g(function(i) i$summary), stringsAsFactors = FALSE, row.names = NULL)
 }
 
@@ -1170,6 +1235,8 @@ inv_report_md <- function(inv, usage_cost = NA) {
     for (cl in head(pa$closest %||% list(), 3))
       out <- c(out, line("  - ", tolower(gsub("_", " ", cl$relation)), ": ", cl$title, " (", if (is.na(cl$year)) "n.d." else cl$year,
                          if (nzchar(cl$doi)) line(", doi:", cl$doi) else "", ")", if (nzchar(cl$difference)) line(" -- ", cl$difference) else ""))
+    fl <- inv_fit_lines(i$problem_fit)
+    if (length(fl)) out <- c(out, fl)
     out <- c(out, if (isTRUE(i$manual)) "- **Votes:** none -- added after the vote, so unranked; shortlisted by the user"
       else line("- **Votes:** ", i$vote_points %||% 0, " points", if (length(i$votes))
       line(" (", paste(vapply(i$votes, function(v) line(v$seat_label, ": ", v$reason), ""), collapse = "; "), ")") else ""), "")
@@ -1209,3 +1276,17 @@ inv_cost <- function(inv, pricing) sum(vapply(inv$usage %||% list(), function(u)
   if (isTRUE(u$cached)) return(0)
   pt <- suppressWarnings(as.numeric(u$usage$prompt_tokens %||% NA)); ct <- suppressWarnings(as.numeric(u$usage$completion_tokens %||% NA))
   v <- tryCatch(llm_cost(pricing, u$model, pt, ct), error = function(e) NA_real_); if (length(v) && !is.na(v)) v else 0 }, numeric(1)))
+
+#' An idea's fit with the problem definition, as report lines (none if not checked).
+INV_FIT_TEXT <- c(fits = "fits the problem definition", partly = "partly fits the problem definition",
+                  conflicts = "conflicts with the problem definition", unclear = "fit with the problem definition unclear")
+inv_fit_lines <- function(f) {
+  if (is.null(f) || !nzchar(f$verdict %||% "")) return(character(0))
+  vt <- c(meets = "meets", partly = "partly meets", does_not = "does not meet", unclear = "unclear on")
+  c(paste0("- **Problem definition:** ", INV_FIT_TEXT[[f$verdict]], if (nzchar(f$summary %||% "")) paste0(" -- ", f$summary) else ""),
+    vapply(f$criteria %||% list(), function(x) paste0("  - ", vt[[x$verdict]], " criterion ", x$n, " (", x$criterion, ")",
+                                                     if (nzchar(x$reason)) paste0(": ", x$reason) else ""), ""),
+    vapply(Filter(function(x) identical(x$respects, FALSE), f$constraints %||% list()),
+           function(x) paste0("  - breaks constraint ", x$n, " (", x$constraint, ")", if (nzchar(x$reason)) paste0(": ", x$reason) else ""), ""),
+    vapply(f$out_of_scope %||% list(), function(x) paste0("  - out of scope: ", x$item, if (nzchar(x$reason)) paste0(" -- ", x$reason) else ""), ""))
+}
