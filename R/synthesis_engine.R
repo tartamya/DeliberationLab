@@ -340,6 +340,8 @@ text_to_pdf <- function(text, file, title = NULL, subtitle = NULL) {
   .turn-body { white-space:pre-wrap; margin-top:4px; }
   .conf-badge { display:inline-block; font-size:85%; padding:1px 8px; border-radius:10px; background:#EAF0F6; color:#2C5F8A; margin-left:6px; }
   .info-card { border:1px solid #DFE1E6; border-left:4px solid #2C5F8A; border-radius:6px; padding:10px 12px; margin-bottom:10px; background:#FFFFFF; page-break-inside:avoid; }
+  .info-card.can-break { page-break-inside:auto; break-inside:auto; }   /* a long card may run across pages rather than leave one blank */
+  .info-card.can-break tr, .info-card.can-break li { page-break-inside:avoid; break-inside:avoid; }
   .info-card h5 { margin:0 0 6px 0; font-size:17px; }
   .info-card p { margin:2px 0; white-space:pre-wrap; }
   /* bslib supplies .text-muted in the app; the report has no Bootstrap, so

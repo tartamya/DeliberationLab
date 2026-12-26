@@ -116,6 +116,14 @@ pst_taxonomy_problems <- function(cfg) {
     if (length(bad)) out <- c(out, sprintf("Type %s: unknown method %s.", t$id, paste(bad, collapse = ", ")))
     if (!length(.pst_stages(t)) || length(setdiff(.pst_stages(t), c("problem", "argument", "evidence"))))
       out <- c(out, sprintf("Type %s: stages must be problem, argument or evidence.", t$id))
+    if (!is.null(t$resolution) && !is.character(t$resolution)) out <- c(out, sprintf("Type %s: 'resolution' must be text.", t$id))
+  }
+  # Resolution rules (phase 3b): every family has one; outcomes from the six the consensus knows.
+  oc <- c("resolved", "resolved_with_tradeoffs", "value_disagreement", "underdetermined", "insufficient_evidence", "reframed")
+  for (f in tx$families %||% list()) {
+    if (!nzchar(.cae_str(f$resolution$must_state))) out <- c(out, sprintf("Family %s has no resolution rule (must_state).", f$id))
+    bad <- setdiff(as.character(unlist(f$resolution$outcomes %||% list())), oc)
+    if (length(bad)) out <- c(out, sprintf("Family %s: unknown outcome %s.", f$id, paste(bad, collapse = ", ")))
   }
   out
 }
@@ -266,6 +274,7 @@ pst_refresh <- function(s, cfg) {
   s$methods <- pst_methods(s$types, cfg, s$task_kind %||% "")
   s$task_kind_name <- pst_task_kind(cfg, s$task_kind %||% "")$name %||% ""
   s$approach <- pst_approach(s, cfg)
+  s$resolution <- pst_resolution_rules(s, cfg)   # what the synthesis must state for this kind of problem (phase 3b)
   s
 }
 #' The approach: the primary method (the user's choice, else the best scored),
@@ -281,7 +290,13 @@ pst_approach <- function(s, cfg) {
     else pick <- ""
   }
   if (!length(ms)) return(NULL)
-  k <- if (nzchar(pick)) match(pick, ids) else 1L
+  # The kind of task leads (the Blueprint's method selector): its first method is
+  # the primary unless the user chose one; the types then decide the secondary
+  # ones. (Scored together, eight types outweighed the kind, and changing it
+  # showed no effect -- the user's report, 2026-12-26.)
+  lead <- .pst_methods_of(pst_task_kind(cfg, s$task_kind %||% "") %||% list())[1]
+  by_task <- !nzchar(pick) && !is.na(lead) && lead %in% ids
+  k <- if (nzchar(pick)) match(pick, ids) else if (by_task) match(lead, ids) else 1L
   prim <- ms[[k]]; sec <- utils::head(ms[-k], 2)
   out1 <- function(m) { mm <- pst_method(cfg, m$id); c(m, list(output = .cae_str(mm$output), mode = .cae_str(mm$mode), objective = .cae_str(mm$objective))) }
   prim <- out1(prim); sec <- lapply(sec, out1)
@@ -289,7 +304,27 @@ pst_approach <- function(s, cfg) {
     v <- validate_structure(list(mode = prim$mode, objective = prim$objective), cfg)
     v[c("panel", "mode", "moderator", "objective", "structure_note")]
   }
-  list(primary = prim, secondary = sec, chosen = nzchar(pick), settings = settings)
+  list(primary = prim, secondary = sec, chosen = nzchar(pick), by_task = by_task, settings = settings)
+}
+#' What this kind of problem requires of the final synthesis (phase 3b), as HTML ("" when nothing).
+pst_rules_html <- function(s) {
+  rr <- s$resolution$rules %||% list(); if (!length(rr)) return("")
+  paste0("<p><b>What the final synthesis must state for this kind of problem</b></p><ul>",
+         paste0(vapply(rr, function(r) paste0("<li>", html_esc(r$must_state), " <span class='doc-meta'>(", html_esc(r$from), ")</span></li>"), ""), collapse = ""),
+         "</ul><p class='doc-meta'>From the types not rejected and their categories; the consensus is checked against these.</p>")
+}
+#' The approach's heading: who chose the primary method.
+pst_approach_title <- function(ap) if (isTRUE(ap$chosen)) "Approach (primary method chosen by you)" else
+  if (isTRUE(ap$by_task)) "Suggested approach (primary method from the kind of task)" else "Suggested approach"
+#' What a change of the kind of task (or primary) did, for the notification.
+pst_change_note <- function(before, after) {
+  b <- before$approach; a <- after$approach
+  nm <- function(ap) ap$primary$name %||% "none"
+  st <- function(ap) { x <- ap$settings; if (is.null(x)) "" else paste0(x$mode, " / ", x$objective) }
+  if (isTRUE(a$chosen)) return(paste0("The primary method stays your choice (", nm(a), "); the kind of task now changes only the secondary methods."))
+  if (!identical(nm(b), nm(a))) return(paste0("Primary method: ", nm(a), " (was ", nm(b), ")", if (nzchar(st(a)) && !identical(st(a), st(b))) paste0("; debate settings it suits: ", st(a)) else "", "."))
+  paste0("The primary method is unchanged (", nm(a), "); the secondary methods now: ",
+         paste(vapply(a$secondary %||% list(), function(m) m$name, ""), collapse = ", "), ".")
 }
 pst_set_task_kind <- function(s, cfg, id) {
   s$task_kind <- if (!is.null(pst_task_kind(cfg, id %||% ""))) id else ""
@@ -324,6 +359,8 @@ pst_debate_text <- function(p) {
            "Primary method: ", ap$primary$name, " -- ", ap$primary$what, "\n",
            if (length(ap$secondary)) paste0("Secondary: ", paste(vapply(ap$secondary, function(m) paste0(m$name, " -- ", sub("[.]\\s*$", "", m$what)), ""), collapse = "; "), ".\n") else "",
            if (length(outs)) paste0("The final synthesis must state: ", paste(outs, collapse = "; "), ".\n") else "") else "",
+         if (length(s$resolution$rules)) paste0("WHAT THIS KIND OF PROBLEM REQUIRES (the final synthesis must state each):\n",
+           paste(vapply(s$resolution$rules, function(r) paste0("- ", r$must_state, " [", r$from, "]"), ""), collapse = "\n"), "\n") else "",
          if ((s$answer_shape %||% "") %in% c("trade_off", "disagreement", "evidence_limited"))
            "If the structure leaves more than one defensible answer, say so plainly rather than forcing one.\n" else "")
 }
@@ -450,12 +487,13 @@ pst_html <- function(p) {
                              rows, "</table>")
     else "<p><i>No structural difficulty was found.</i></p>",
     if (length(rej)) paste0("<p class='doc-meta'>Considered and rejected by you: ", html_esc(paste(vapply(rej, `[[`, "", "name"), collapse = ", ")), "</p>") else "",
-    if (!is.null(ap)) paste0("<p><b>", if (isTRUE(ap$chosen)) "Approach (primary method chosen by you)" else "Suggested approach", "</b></p><ul>",
+    if (!is.null(ap)) paste0("<p><b>", pst_approach_title(ap), "</b></p><ul>",
                              mline(ap$primary, "Primary"),
                              paste0(vapply(ap$secondary %||% list(), function(m) mline(m, "Secondary"), ""), collapse = ""), "</ul>",
                              if (!is.null(ap$settings)) paste0("<p class='doc-meta'>Debate settings it suits: ", html_esc(ap$settings$mode), " mode, ",
                                html_esc(ap$settings$moderator), " moderator, ", html_esc(ap$settings$objective), " objective, ",
                                if (identical(ap$settings$panel, "five_role")) "five-role panel" else "free choice of experts", ".</p>") else "") else "",
+    pst_rules_html(s),
     "<p><b>Framings</b></p><ul>",
     "<li><b>Original:</b> ", html_esc(fr$original), "</li>",
     "<li><b>Diagnostic:</b> ", html_esc(fr$diagnostic), "</li>",
@@ -477,7 +515,34 @@ res_criterion_line <- function(cr) paste0(cr$criterion %||% "",
 #' The success criteria, the expected answer and the outputs the approach
 #' requires, from a problem record (NULL when there is none of these). The
 #' structure counts only when it is present and up to date, as when it is sent.
-resolution_context <- function(p) {
+PST_MAX_RULES <- 10L   # category and type rules sent to one consensus (type rules first)
+#' What the problem's categories and types require of the final synthesis
+#' (phase 3b; config/problem_taxonomy.json "resolution"): type rules first, then
+#' one rule per category, the same words once; and the outcomes each category
+#' with a CONFIRMED type usually ends in (for a note, never a failure).
+pst_resolution_rules <- function(s, cfg) {
+  ts <- pst_debate_types(s); rules <- list(); outcomes <- list()
+  add <- function(from, text, kind) { if (!nzchar(text)) return()
+    k <- which(vapply(rules, function(r) identical(r$must_state, text), NA))
+    if (length(k)) rules[[k]]$from <<- paste0(rules[[k]]$from, ", ", from)
+    else rules[[length(rules) + 1L]] <<- list(from = from, must_state = text, kind = kind) }
+  for (x in ts) add(x$name, .cae_str(pst_type(cfg, x$id)$resolution), "type")
+  fams <- unique(vapply(ts, function(x) .cae_str(pst_type(cfg, x$id)$family), ""))
+  for (fid in fams[nzchar(fams)]) {
+    f <- Filter(function(f) identical(f$id, fid), pst_taxonomy(cfg)$families %||% list())
+    if (!length(f)) next
+    r <- f[[1]]$resolution; nm <- paste0(f[[1]]$name, " (", fid, ")")
+    # The category's rule only if one of its types found here has no rule of its own.
+    own <- vapply(Filter(function(x) identical(.cae_str(pst_type(cfg, x$id)$family), fid), ts), function(x) nzchar(.cae_str(pst_type(cfg, x$id)$resolution)), NA)
+    if (!all(own)) add(nm, .cae_str(r$must_state), "family")
+    oc <- as.character(unlist(r$outcomes %||% list()))
+    conf <- any(vapply(ts, function(x) identical(x$status, "confirmed") && identical(.cae_str(pst_type(cfg, x$id)$family), fid), NA))
+    if (conf && length(oc) && length(oc) < 6) outcomes[[length(outcomes) + 1L]] <- list(family = f[[1]]$name, outcomes = oc)
+  }
+  list(rules = utils::head(rules, PST_MAX_RULES), outcomes = outcomes,
+       types = lapply(ts, function(x) list(name = x$name, family_name = x$family_name %||% pst_family_name(cfg, x$family %||% ""), status = x$status)))
+}
+resolution_context <- function(p, cfg = NULL) {
   if (!isTRUE(prob_analysed(p))) return(NULL)
   crit <- vapply(p$analysis$criteria %||% list(), res_criterion_line, "")
   crit <- crit[nzchar(trimws(crit))]
@@ -487,20 +552,22 @@ resolution_context <- function(p) {
   outs <- Filter(function(o) nzchar(o$output), lapply(c(if (!is.null(ap$primary)) list(ap$primary), ap$secondary %||% list()),
                                                       function(m) list(method = m$name %||% "", output = sub("[.]\\s*$", "", .cae_str(m$output)))))
   shape <- s$answer_shape %||% ""
-  if (!length(crit) && !length(outs) && !nzchar(shape)) return(NULL)
-  list(criteria = unname(crit), outputs = outs, answer_shape = shape, task_kind = s$task_kind_name %||% "", at = Sys.time())
+  rr <- if (!fresh) list() else if (!is.null(cfg)) pst_resolution_rules(s, cfg) else s$resolution %||% list()   # phase 3b
+  if (!length(crit) && !length(outs) && !nzchar(shape) && !length(rr$rules)) return(NULL)
+  list(criteria = unname(crit), outputs = outs, answer_shape = shape, task_kind = s$task_kind_name %||% "",
+       rules = rr$rules %||% list(), outcomes = rr$outcomes %||% list(), types = rr$types %||% list(), at = Sys.time())
 }
 
 #' The context for this consensus: only if the Problem tab's definition was sent
 #' to this debate (same topic, the definition still in the problem details).
 #' The context kept when it was sent wins; a use from before phase 3 falls
 #' back to the record, if it has not changed since.
-resolution_context_for <- function(p, topic, problem_details) {
+resolution_context_for <- function(p, topic, problem_details, cfg = NULL) {
   u <- p$used$debate
   if (is.null(u) || !nzchar(trimws(p$used_statement %||% ""))) return(NULL)
   if (!identical(trimws(topic %||% ""), trimws(p$used_statement))) return(NULL)
   if (!grepl(RES_MARKER, problem_details %||% "", fixed = TRUE)) return(NULL)
   if (!is.null(u$resolution)) return(u$resolution)
-  if (identical(prob_use_state(p, "debate"), "current")) resolution_context(p) else NULL
+  if (identical(prob_use_state(p, "debate"), "current")) resolution_context(p, cfg) else NULL
 }
 

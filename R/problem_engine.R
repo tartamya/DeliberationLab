@@ -367,6 +367,13 @@ prob_default_name <- function(p) {
   w <- strsplit(trimws(p$analysis$statement %||% p$original %||% ""), "\\s+")[[1]]
   n <- .prob_slug(paste(utils::head(w, 7), collapse = " ")); if (nzchar(n)) n else "Problem definition"
 }
+#' The Problem definition PDF's file name (the user's request, 2026-12-26): "Problem_Definition_", then the
+#' name in "Save this definition as" -- blank, the record's own name, else the
+#' first words of the statement, as Save uses -- then the date and time.
+prob_pdf_filename <- function(p, box = "", when = Sys.time()) {
+  nm <- .prob_slug(box); if (!nzchar(nm)) nm <- .prob_slug(p$name %||% ""); if (!nzchar(nm)) nm <- prob_default_name(p)
+  paste0("Problem_Definition_", gsub(" ", "_", nm), "_", format(when, "%Y-%m-%d_%H-%M"), ".pdf")
+}
 .prob_file <- function(name, dir) file.path(dir, paste0(gsub(" ", "_", .prob_slug(name)), ".rds"))
 #' Save under the given name. @return the file, attr "replaced" (TRUE when a file of that name existed)
 prob_save <- function(p, name = NULL, dir = prob_dir()) {

@@ -467,8 +467,10 @@ drafter revises it (3 calls, about $0.01-0.03). You get:
    malfunction, complex organisational problem, strategic decision, resource
    allocation, scientific problem, innovation, forecasting, policy, conceptual
    problem or implementation failure (the Blueprint's method selector) -- and
-   its methods count towards the suggestion like a confirmed type. You can
-   change the kind of task, and choose the primary method yourself. Each method
+   it leads: its first method is the primary one, unless you choose the primary
+   yourself, and the types decide the secondary methods (a notification says
+   what a change did). You can change the kind of task, and choose the primary
+   method yourself. Each method
    carries the debate mode and objective it suits (checked against the app's
    own rules: the five-role panel always runs Adversarial Scrutiny) and what
    the final synthesis must state. *Use for the debate* then adds **PROBLEM
@@ -485,8 +487,8 @@ drafter revises it (3 calls, about $0.01-0.03). You get:
 
    **The consensus is checked against it (phase 3).** Every consensus now says
    how far the question was resolved: *resolved*, *resolved with trade-offs*,
-   *legitimate value disagreement*, *underdetermined by the evidence* or
-   *insufficient evidence*. The last three mean there is **no single defensible
+   *legitimate value disagreement*, *underdetermined by the evidence*,
+   *insufficient evidence* or *question reframed* (phase 3b). The middle three mean there is **no single defensible
    solution** -- a valid, honest finding, reported even when the objective or
    the moderator pushed for agreement. When the debate came from the Problem
    tab (same topic, the definition still in the problem details), the verdict
@@ -503,6 +505,26 @@ drafter revises it (3 calls, about $0.01-0.03). You get:
    reason, any warnings, and the criteria and outputs tables; Run Integrity
    repeats the warnings. The checks use what was sent with *Use for the
    debate*, so a later edit on the Problem tab does not change them.
+
+   **What this kind of problem requires (phase 3b).** Each of the 14 categories
+   in `config/problem_taxonomy.json` has a resolution rule -- what the final
+   synthesis must state when the problem has that category (value conflicts:
+   which values were put first and why; distributional: who gains, who loses,
+   and any compensation; uncertainty: how the choice holds up across scenarios,
+   worst case included...) -- and the outcomes it usually ends in. 48 types
+   have a rule of their own where they need more (false dichotomy: the options
+   beyond the two offered; correlation vs causation: the evidence of cause;
+   sunk cost: that past spending was not a reason...). For the confirmed and
+   undisputed types, the type rules come first, then each category's rule
+   unless every type found in it has its own; the same words once; at most 10.
+   The rules appear on the Problem tab and in its PDF, go to the debate with
+   the structure, and the consensus says where it states each; code flags any
+   not stated or placed in an empty section. A verdict outside a confirmed
+   category's usual outcomes is noted, not failed. The sixth outcome, *question
+   reframed*, counts "this was the wrong question; here is the better one" as
+   a result (the better question goes in the final output). The Resolution
+   card names the kind of task and the types with their categories. Edit the
+   rules freely in the taxonomy file.
 
    **Flaws in the reasoning, during the debate (phase 4).** 26 of the
    taxonomy's types show only once someone argues: false dichotomy, sunk cost,

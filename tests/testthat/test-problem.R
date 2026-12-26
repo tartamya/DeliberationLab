@@ -384,3 +384,19 @@ test_that("the tab: answers typed in Clarify reach the report, a saved definitio
     expect_match(paste(as.character(output$prob_clarify$html)), 'value="Outages twice a week"', fixed = TRUE)
   })
 })
+
+test_that("the Problem definition PDF is named from 'Save this definition as' (the user's request, 2026-12-26)", {
+  p <- prob_new(PTEXT, ""); t0 <- as.POSIXct("2026-12-26 14:05:00")
+  expect_equal(prob_pdf_filename(p, "Vaccine wastage, Pune: v2", t0), "Problem_Definition_Vaccine_wastage_Pune_v2_2026-12-26_14-05.pdf")
+  p$name <- "Saved earlier"
+  expect_equal(prob_pdf_filename(p, "  ", t0), "Problem_Definition_Saved_earlier_2026-12-26_14-05.pdf")          # blank box: the record's own name
+  p$name <- NULL
+  expect_match(prob_pdf_filename(p, "", t0), paste0("^Problem_Definition_", gsub(" ", "_", prob_default_name(p)), "_2026-12-26_14-05[.]pdf$"))   # else the first words
+  e <- load_app_env()
+  shiny::testServer(e$server, {
+    session$setInputs(prob_text = PTEXT, prob_background = "", prob_save_name = "My district plan")
+    rv$prob <- prob_new(PTEXT, "")
+    f <- output$prob_pdf
+    expect_match(basename(f), "^Problem_Definition_My_district_plan_[0-9-]+_[0-9-]+[.]pdf$")
+  })
+})

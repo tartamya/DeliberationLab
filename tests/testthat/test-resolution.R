@@ -174,3 +174,69 @@ test_that("the app: Use for the debate keeps the context; the consensus is check
     expect_false(rv$consensus$resolution_audit$from_problem)
   })
 })
+
+# ---- phase 3b: what the problem's categories and types require ------------------------------------
+rs_types <- function(...) { sp <- list(...); lapply(sp, function(x) { t <- pst_type(CFG, x[[1]])
+  list(id = x[[1]], name = t$name, family = t$family, family_name = pst_family_name(CFG, t$family), severity = "high", confidence = "high",
+       status = x[[2]], dispute = if (length(x) > 2) x[[3]] else "", implication = "", quote = "q", why = "w", source = "drafter") }) }
+
+test_that("phase 3b: every family has a rule and known outcomes; type rules are text", {
+  expect_equal(pst_taxonomy_problems(CFG), character(0))
+  expect_true(all(vapply(CFG$problem_taxonomy$families, function(f) nzchar(f$resolution$must_state), NA)))
+  n <- sum(vapply(CFG$problem_taxonomy$types, function(t) is.character(t$resolution), NA)); expect_gte(n, 40)
+  bad <- CFG; bad$problem_taxonomy$families[[4]]$resolution$outcomes <- list("won")
+  expect_match(paste(pst_taxonomy_problems(bad), collapse = " "), "Family D: unknown outcome won")
+})
+
+test_that("phase 3b: the rules -- type rules first, a category's only if a type lacks its own, disputed and rejected left out", {
+  s <- pst_refresh(list(types = rs_types(list(5, "confirmed"), list(49, "confirmed"), list(34, "suspected"), list(20, "suspected", "disputed"),
+                                         list(19, "rejected"), list(79, "suspected"), list(80, "suspected")), task_kind = "", ok = TRUE), CFG)
+  r <- s$resolution
+  expect_equal(vapply(r$rules, `[[`, "", "from"), c("False Dichotomy", "Path Dependence, Lock-In Problem",
+                                                      "Stakeholder, distributional and fairness problems (J)", "Uncertainty, probability and risk problems (G)"))
+  expect_equal(vapply(r$rules, `[[`, "", "kind"), c("type", "type", "family", "family"))
+  expect_false(any(grepl("Objective and value", vapply(r$rules, `[[`, "", "from"))))           # 20 disputed, 19 rejected
+  expect_equal(vapply(r$outcomes, `[[`, "", "family"), c("Comparability and conceptual problems", "Stakeholder, distributional and fairness problems"))  # confirmed only
+  expect_length(r$types, 5)
+  many <- pst_refresh(list(types = rs_types(list(3, "confirmed"), list(5, "confirmed"), list(14, "confirmed"), list(24, "confirmed"), list(25, "confirmed"),
+                                            list(26, "confirmed"), list(35, "confirmed"), list(36, "confirmed"), list(37, "confirmed"), list(38, "confirmed")), ok = TRUE), CFG)
+  expect_length(many$resolution$rules, PST_MAX_RULES)
+})
+
+test_that("phase 3b: the debate is told, the consensus is asked, the audit checks", {
+  p <- rs_prob(); p$structure$types <- rs_types(list(5, "confirmed"), list(49, "confirmed"))
+  p$structure <- pst_refresh(p$structure, CFG)
+  expect_match(pst_debate_text(p), "WHAT THIS KIND OF PROBLEM REQUIRES (the final synthesis must state each):\n- The options considered beyond the two", fixed = TRUE)
+  expect_match(pst_rules_html(p$structure), "What the final synthesis must state for this kind of problem", fixed = TRUE)
+  expect_match(pst_html(p), "Who gains and who loses", fixed = TRUE)
+  ctx <- resolution_context(p, CFG)
+  expect_length(ctx$rules, 2); expect_length(ctx$types, 2)
+  expect_equal(resolution_context(p)$rules, ctx$rules)                                          # kept on the record: no config needed
+  rp <- resolution_prompt(ctx)
+  expect_match(rp$block, "1. The options considered beyond the two originally offered, and why the recommended one beats them. [False Dichotomy]", fixed = TRUE)
+  expect_match(rp$fields, "\"category_rules\"", fixed = TRUE)
+  expect_match(rp$block, "- \"reframed\":", fixed = TRUE)
+  ok <- c(RS_GOOD, list(category_rules = list(list(n = 1, addressed = TRUE, where = "decision_matrix"), list(n = 2, addressed = TRUE, where = "minority_report"))))
+  ok$required_outputs <- lapply(seq_along(ctx$outputs), function(i) list(n = i, addressed = TRUE, where = "decision_matrix"))   # the approach now has stakeholder analysis too
+  a <- resolution_audit(ok, ctx)
+  expect_length(resolution_warnings(a), 0)
+  expect_match(resolution_html(list(resolution_audit = a)), "it says it states everything this kind of problem requires", fixed = TRUE)
+  expect_match(resolution_html(list(resolution_audit = a)), "Problem types: False Dichotomy (Comparability and conceptual problems, confirmed)", fixed = TRUE)
+  miss <- ok; miss$category_rules <- miss$category_rules[1]
+  expect_match(paste(resolution_warnings(resolution_audit(miss, ctx)), collapse = " "), "Not stated, though this kind of problem requires it: Who gains and who loses")
+  emp <- ok; emp$minority_report <- ""
+  expect_match(paste(resolution_warnings(resolution_audit(emp, ctx)), collapse = " "), "protects those who lose. (minority_report)", fixed = TRUE)
+  expect_match(resolution_text(list(resolution_audit = resolution_audit(miss, ctx))), "What this kind of problem requires (as the synthesis states it):", fixed = TRUE)
+})
+
+test_that("phase 3b: the sixth outcome, and the categories' usual outcomes as notes", {
+  ctx <- list(outcomes = list(list(family = "Objective and value conflicts", outcomes = c("resolved_with_tradeoffs", "value_disagreement"))))
+  rf <- resolution_audit(list(resolution_type = "Question reframed", final_output = ""), ctx)
+  expect_equal(rf$type, "reframed"); expect_false(rf$no_single)
+  expect_match(paste(resolution_warnings(rf), collapse = " "), "does not state the better question")
+  expect_true(any(grepl("unusual for Objective and value conflicts", vapply(rf$flags, `[[`, "", "text"), fixed = TRUE)))
+  expect_equal(resolution_audit(list(resolution_type = "reframed", final_output = "Ask instead: ..."), list())$flags, list())
+  vd <- resolution_audit(list(resolution_type = "value_disagreement", minority_report = "m"), ctx)
+  expect_length(vd$flags, 0)
+  expect_match(resolution_html(list(resolution_audit = rf)), "#6A3D9A", fixed = TRUE)
+})

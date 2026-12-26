@@ -216,7 +216,7 @@ test_that("phase 2: the task kind, the chosen primary method and the settings it
   expect_equal(pst_set_primary(s, CFG, "reframing")$approach$secondary[[1]]$id, "robust_decision")
   expect_equal(pst_set_primary(s, CFG, "argument_check")$primary, ""); expect_equal(pst_set_primary(s, CFG, "nope")$primary, "")
   f <- pst_set_task_kind(s, CFG, "forecasting")
-  expect_equal(f$approach$primary$id, "robust_decision"); expect_true("delphi_forecast" %in% vapply(f$methods, `[[`, "", "id"))
+  expect_equal(f$approach$primary$id, "delphi_forecast"); expect_true(f$approach$by_task)   # the kind of task leads (the user's report, 2026-12-26)
   expect_equal(f$task_kind_why, "Chosen by you."); expect_equal(pst_set_task_kind(f, CFG, "strategic_decision")$task_kind_why, "A long-lived infrastructure choice.")
   expect_equal(pst_set_task_kind(s, CFG, "nope")$task_kind, "")
   d2 <- ST_DRAFT; d2$task_kind <- "astrology"
@@ -286,4 +286,20 @@ Primary method: Causal analysis", fixed = TRUE)
     session$setInputs(pst_status_1 = "confirmed")                                         # changed after it was sent
     expect_match(paste(as.character(output$prob_use_status$html)), "has changed since it was sent", fixed = TRUE)
   })
+})
+
+test_that("the kind of task leads the primary method; a change says what it did", {
+  stub_pst(); s <- pst_set_task_kind(pst_diagnose(st_prob(), CFG, ST_ROLES)$structure, CFG, "")
+  free <- s$approach$primary$id
+  prims <- vapply(pst_task_kinds(CFG), function(k) pst_refresh(modifyList(s, list(task_kind = k$id)), CFG)$approach$primary$id, "")
+  expect_equal(unname(prims), vapply(pst_task_kinds(CFG), function(k) as.character(unlist(k$methods))[1], ""))   # every kind: its first method
+  f <- pst_set_task_kind(s, CFG, "forecasting")
+  expect_true(f$approach$by_task); expect_equal(pst_approach_title(f$approach), "Suggested approach (primary method from the kind of task)")
+  expect_match(pst_change_note(s, f), "Primary method: Delphi forecasting (was ", fixed = TRUE)
+  expect_match(pst_change_note(s, f), "debate settings it suits: Delphi", fixed = TRUE)
+  ch <- pst_set_primary(f, CFG, "causal"); ch2 <- pst_set_task_kind(ch, CFG, "policy")
+  expect_equal(ch2$approach$primary$id, "causal")                                    # the user's choice wins
+  expect_match(pst_change_note(ch, ch2), "stays your choice", fixed = TRUE)
+  expect_equal(pst_set_task_kind(f, CFG, "")$approach$primary$id, free)              # not set: the best scored
+  expect_match(pst_change_note(f, pst_set_task_kind(f, CFG, "forecasting")), "unchanged", fixed = TRUE)
 })

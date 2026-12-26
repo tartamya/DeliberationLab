@@ -3959,7 +3959,7 @@ server <- function(input, output, session) {
   # =========================================================================
   observeEvent(input$run_consensus, {
     req(length(rv$history) > 0)
-    res_ctx <- resolution_context_for(rv$prob, input$topic, input$problem_details)
+    res_ctx <- resolution_context_for(rv$prob, input$topic, input$problem_details, cfg)
     withProgress(message = "Synthesizing consensus...", value = 0.5, {
       res <- consensus_engine(cfg, input$topic, export_txt(rv$history), input$meta_provider, meta_key(),
                               objective = input$objective %||% "",   # what the debate was for: what the verdict puts first
@@ -6030,7 +6030,7 @@ server <- function(input, output, session) {
     one <- function(m, lab) tags$li(tags$b(paste0(lab, ": ", m$name)), paste0(" -- ", m$what), br(),
                                     span(class = "small text-muted", paste0("because of: ", paste(m$because, collapse = ", "))))
     st <- ap$settings
-    div(h6(if (isTRUE(ap$chosen)) "Approach (primary method chosen by you)" else "Suggested approach"),
+    div(h6(pst_approach_title(ap)),
         tags$ul(one(ap$primary, "Primary"), lapply(ap$secondary %||% list(), one, "Secondary")),
         if (!is.null(st)) p(class = "small", style = "margin-top:-6px;", tags$b("Debate settings it suits: "),
           paste0(st$mode, " mode, ", st$moderator, " moderator, ", st$objective, " objective, ",
@@ -6038,7 +6038,8 @@ server <- function(input, output, session) {
         p(class = "small text-muted", style = "margin-top:-6px;",
           "Worked out from the kind of task and the types you have not rejected (a disputed type counts for half until you confirm it). ",
           "'Use for the debate' sends the Planner the confirmed types, the undisputed suspected ones and this approach; ",
-          "the settings change only when you press 'Apply' on the Planner tab."))
+          "the settings change only when you press 'Apply' on the Planner tab."),
+        if (length(p$structure$resolution$rules)) HTML(pst_rules_html(p$structure)))
   })
   for (k in seq_len(40)) local({
     k <- k; id <- paste0("pst_status_", k)
@@ -6050,7 +6051,13 @@ server <- function(input, output, session) {
   })
   observeEvent(input$pst_task_kind, {
     p <- rv$prob; if (!pst_present(p) || identical(input$pst_task_kind, p$structure$task_kind %||% "")) return()
+    before <- p$structure
     p$structure <- pst_set_task_kind(p$structure, cfg, input$pst_task_kind); rv$prob <- p
+    sent <- !identical(prob_use_state(p, "debate"), "unused")
+    showNotification(paste0("Kind of task: ", if (nzchar(p$structure$task_kind_name %||% "")) p$structure$task_kind_name else "not set", ". ",
+                            pst_change_note(before, p$structure),
+                            if (sent) " Send it to the Planner again (Use for the debate) for the debate to get it." else ""),
+                     type = "message", duration = 10)
   }, ignoreInit = TRUE)
   observeEvent(input$pst_primary, {
     p <- rv$prob; if (!pst_present(p) || identical(input$pst_primary, p$structure$primary %||% "")) return()
@@ -6182,7 +6189,7 @@ server <- function(input, output, session) {
     updateTextAreaInput(session, "problem_details", value = pd)
     p$used_statement <- st; p$used_at <- Sys.time()
     p <- prob_mark_used(p, "debate", st)
-    p$used$debate$resolution <- resolution_context(p)   # what the consensus is checked against (phase 3)
+    p$used$debate$resolution <- resolution_context(p, cfg)   # what the consensus is checked against (phase 3)
     rv$prob <- p
     log_event("INFO", "Problem definition sent to the Planner (topic and problem details).")
     sent <- if (pst_present(p) && pst_stale(p)) " The structure is out of date, so it was not sent: diagnose it again on the Problem tab."
@@ -6199,7 +6206,7 @@ server <- function(input, output, session) {
           " Defined on the Problem tab, which has changed since: send it again from there." else " Defined on the Problem tab.")
   })
   output$prob_pdf <- downloadHandler(
-    filename = function() out_filename("Problem definition", "pdf"),
+    filename = function() prob_pdf_filename(prob_now(rv$prob), input$prob_save_name %||% ""),   # from "Save this definition as"
     content = function(file) {
       ensure_writable(file)
       p <- prob_now(rv$prob)
