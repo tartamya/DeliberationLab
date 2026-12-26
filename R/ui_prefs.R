@@ -10,12 +10,12 @@
 # Every tab of the navbar, in order (their titles are also their ids).
 APP_TABS <- c("Home", "Problem", "Topic Finder", "Invention", "Workbench", "Planner", "Participants", "Dimensions",
               "Debate Setup", "Prompt Preview", "Live Debate", "Knowledge Graph", "Consensus", "Root Cause", "Export",
-              "Call timings", "Billing", "Settings")
+              "Call timings", "Tokens", "Billing", "Settings")
 # Tabs added after a prefs file could have been saved without them. A file
 # records the tabs that existed when it was saved (known_tabs); one written
 # before that field existed knew every tab except these. A tab the file did not
 # know is shown -- a new tab never starts hidden.
-TABS_ADDED_LATER <- c("Call timings", "Root Cause", "Problem", "Billing")
+TABS_ADDED_LATER <- c("Call timings", "Root Cause", "Problem", "Billing", "Tokens")
 # Never hidden: Home is where the app opens, Settings holds the tab switches --
 # hiding it would leave no way back.
 ALWAYS_TABS <- c("Home", "Settings")

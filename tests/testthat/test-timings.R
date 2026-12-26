@@ -21,7 +21,7 @@ test_that("every request is timed in the ledger: start, wall time, HTTP attempts
   expect_gte(d$latency_s, 0.25); expect_lt(d$latency_s, 10); expect_equal(d$attempts, 2)
   expect_match(d$started, "^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}\\.\\d{3}$")
   expect_gte(res$latency_s, 0.25)
-  expect_match(basename(list.files(usage_dir())), "_v3[.]csv$")          # a new header: a new file name
+  expect_match(basename(list.files(usage_dir())), "_v4[.]csv$")          # a new header: a new file name (v4: the Token Management Engine's columns)
 })
 
 test_that("ledger files written before timings read back with blank timings", {
@@ -102,7 +102,7 @@ test_that("the app: the Call timings tab, the debate's live chart and its scope"
 test_that("a tab added after the prefs were saved is shown, then remembered like any other", {
   f <- tempfile(fileext = ".json")
   writeLines('{"visible_tabs": ["Planner", "Live Debate"], "saved_at": "2026-12-23 09:35:15"}', f)   # saved before Call timings
-  expect_equal(read_ui_prefs(f)$visible_tabs, c("Problem", "Planner", "Live Debate", "Root Cause", "Call timings", "Billing"))   # all new since
+  expect_equal(read_ui_prefs(f)$visible_tabs, c("Problem", "Planner", "Live Debate", "Root Cause", "Call timings", "Tokens", "Billing"))   # all new since
   expect_true(write_ui_prefs(c("Planner", "Live Debate"), f))                                     # the user unticks it
   expect_equal(read_ui_prefs(f)$visible_tabs, c("Planner", "Live Debate"))                        # ... and it stays hidden
   expect_true("Call timings" %in% unlist(jsonlite::fromJSON(f)$known_tabs))

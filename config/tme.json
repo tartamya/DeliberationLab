@@ -1,5 +1,5 @@
 {
-  "_comment": "TOKEN MANAGEMENT ENGINE settings (docs/TME_Phase2_Specification.md). Step 1 uses 'enabled', 'mode' and 'effort_tables'; budgets, recovery and alerts are added in later steps. effort_tables: the reasoning effort each kind of call asks for in each mode (none < minimal < low < medium < high < xhigh < max). It is sent only to a model that reasons by default, mapped to the nearest level that model accepts, and never above the model's own default, so it can only reduce what the model would have spent. Debate turns use the sidebar's Reasoning effort instead. recovery (step 2, R/tme_recovery.R): what is done when a reply is cut off or fails. max_attempts: requests per call at most, the first included. max_continuations: requests that ask for the rest of a reply cut off mid-text. recovery_cost_cap: recovery stops once it has cost this many times the first request. min_visible_chars: a cut-off reply with less visible text than this is treated as one that spent its budget thinking. reasoning_share_min: when reasoning tokens are reported, the share of the output they must make up for that. decompose_max_parts: a JSON reply still cut off is split into at most this many requests by its fields.",
+  "_comment": "TOKEN MANAGEMENT ENGINE settings (docs/TME_Phase2_Specification.md). mode: economy | standard | comprehensive -- the default; the Tokens tab changes it for the session and remembers the choice (prefs/tme.json). effort_tables: the reasoning effort each kind of call asks for in each mode (none < minimal < low < medium < high < xhigh < max). It is sent only to a model that reasons by default, mapped to the nearest level that model accepts, and never above the model's own default, so it can only reduce what the model would have spent. Debate turns use the sidebar's Reasoning effort instead. recovery (step 2, R/tme_recovery.R): what is done when a reply is cut off or fails. max_attempts: requests per call at most, the first included. max_continuations: requests that ask for the rest of a reply cut off mid-text (a mode may set its own). recovery_cost_cap: recovery stops once it has cost this many times the first request. min_visible_chars: a cut-off reply with less visible text than this is treated as one that spent its budget thinking. reasoning_share_min: when reasoning tokens are reported, the share of the output they must make up for that. decompose_max_parts: a JSON reply still cut off is split into at most this many requests by its fields. modes (step 3, R/tme_budget.R): budget_multiplier scales a debate's estimated tokens into its budget; reserve_share is added for recovery; max_continuations overrides the recovery value. budget: how a debate's tokens are estimated before it runs -- a turn's output from the ledger's median for that model once it has 5 turns of it, otherwise this share of the turn's token limit (a larger share for a model that reasons); a turn's input is the fixed part plus up to history_window earlier turns. alerts: warnings only, never a stop -- at these shares of the budget (tokens, and money where every model is priced), an agent past agent_over_share of its allocation, and this many calls in a row left incomplete after recovery.",
   "enabled": true,
   "mode": "standard",
   "effort_tables": {
@@ -8,5 +8,15 @@
     "comprehensive": {"structured": "low",  "moderation": "medium", "adjudication": "high",   "synthesis": "high",   "compression": "low"}
   },
   "recovery": {"max_attempts": 3, "max_continuations": 2, "recovery_cost_cap": 1.5,
-               "min_visible_chars": 200, "reasoning_share_min": 0.8, "decompose_max_parts": 3}
+               "min_visible_chars": 200, "reasoning_share_min": 0.8, "decompose_max_parts": 3},
+  "modes": {
+    "economy":       {"budget_multiplier": 0.6, "reserve_share": 0.08, "max_continuations": 1},
+    "standard":      {"budget_multiplier": 1.0, "reserve_share": 0.10, "max_continuations": 2},
+    "comprehensive": {"budget_multiplier": 1.8, "reserve_share": 0.15, "max_continuations": 3}
+  },
+  "budget": {"turn_output_share": 0.6, "thinking_turn_output_share": 0.9, "ledger_min_turns": 5,
+             "turn_base_input": 1500, "history_window": 12,
+             "moderator_base_input": 1000, "moderator_output": 1500,
+             "consensus_base_input": 2500, "consensus_output": 4000},
+  "alerts": {"tokens": [0.70, 0.85, 0.95], "money": [0.80, 0.95], "agent_over_share": 1.25, "recovery_failures_in_row": 2}
 }

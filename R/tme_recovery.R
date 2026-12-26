@@ -28,13 +28,17 @@ TME_STATUSES <- c("complete", "truncated_visible", "reasoning_exhausted", "faile
 TME_RECOVERY_DEFAULTS <- list(max_attempts = 3L, max_continuations = 2L, recovery_cost_cap = 1.5,
                               min_visible_chars = 200L, reasoning_share_min = 0.8, decompose_max_parts = 3L)
 
-#' Recovery settings: config/tme.json "recovery" over the defaults above.
+#' Recovery settings: config/tme.json "recovery" over the defaults above; the
+#' current mode's max_continuations (step 3) over both.
 tme_recovery_settings <- function(cfg) {
   s <- TME_RECOVERY_DEFAULTS
   for (k in intersect(names(cfg$tme$recovery %||% list()), names(s))) {
     v <- suppressWarnings(as.numeric(unlist(cfg$tme$recovery[[k]]))[1])
     if (!is.na(v)) s[[k]] <- v
   }
+  mode <- as.character(unlist(cfg$tme$mode %||% ""))[1]
+  mc <- if (!is.na(mode) && nzchar(mode)) suppressWarnings(as.numeric(unlist(cfg$tme$modes[[mode]]$max_continuations))[1]) else NA
+  if (length(mc) == 1 && !is.na(mc)) s$max_continuations <- mc
   s
 }
 
@@ -259,7 +263,8 @@ tme_usage_sum <- function(usages) {
 
 #' Recover from a cut-off or failed first reply (section 9). `ctx` comes from
 #' llm_chat():
-#'   send(budget, messages, level = NULL, endpoint = NULL) -> a reply with $status
+#'   send(budget, messages, level = NULL, endpoint = NULL, rkind) -> a reply with $status
+#'   (rkind: the recovery kind recorded in the ledger)
 #'   messages, budget (the first request's), grown (a larger budget, or `budget`
 #'   when none fits), cap (capability record), level (effort sent, or NA),
 #'   json (TRUE, FALSE or NULL = judge by the text), cost(reply) -> a number,
@@ -286,13 +291,13 @@ tme_recover <- function(res, ctx) {
     while (k < s$max_continuations && may_spend()) {
       k <- k + 1L; attempts <- attempts + 1L
       cm <- tme_continuation_messages(ctx$messages, partial, ctx$cap)
-      r <- ctx$send(ctx$budget, cm$messages, endpoint = cm$endpoint)
+      r <- ctx$send(ctx$budget, cm$messages, endpoint = cm$endpoint, rkind = "continuation")
       # A prefix request the provider will not take (a 400): ask in words instead.
       if (!isTRUE(r$ok) && cm$kind != "message" && grepl("\\(4[0-9][0-9]\\)", r$error %||% "") && attempts < s$max_attempts) {
         usages <- c(usages, list(r$usage)); add_cost(r); last_seq <- seq_of(r) %||% last_seq
         attempts <- attempts + 1L
         cm <- tme_continuation_messages(ctx$messages, partial, ctx$cap, kind = "message")
-        r <- ctx$send(ctx$budget, cm$messages)
+        r <- ctx$send(ctx$budget, cm$messages, rkind = "continuation")
       }
       kind_used <- cm$kind
       usages <- c(usages, list(r$usage)); add_cost(r); last_seq <- seq_of(r) %||% last_seq
@@ -318,7 +323,7 @@ tme_recover <- function(res, ctx) {
     if (is.na(lower) && ctx$grown <= ctx$budget) {
       res$recovery <- list(kind = "none", reason = "no larger budget or lower effort to offer"); return(res)
     }
-    r <- ctx$send(ctx$grown, ctx$messages, level = if (is.na(lower)) NULL else lower)
+    r <- ctx$send(ctx$grown, ctx$messages, level = if (is.na(lower)) NULL else lower, rkind = "reduce")
     if (ctx$grown > ctx$budget) r$budget_raised <- c(from = ctx$budget, to = ctx$grown)
     rec <- list(kind = "reduced", effort_from = .tme_str(ctx$level), effort_to = if (is.na(lower)) "" else lower,
                 budget_from = ctx$budget, budget_to = ctx$grown, complete = identical(r$status, "complete"))
@@ -340,7 +345,7 @@ tme_recover <- function(res, ctx) {
              (cls == "timeout" && !thinking && !isTRUE(ctx$local)) ||
              cls == "malformed"
     if (!again) return(res)
-    r <- ctx$send(ctx$budget, ctx$messages, level = if (is.na(lower)) NULL else lower)
+    r <- ctx$send(ctx$budget, ctx$messages, level = if (is.na(lower)) NULL else lower, rkind = "retry")
     usage <- tme_usage_sum(list(first$usage, r$usage)); last_seq <- seq_of(r) %||% seq_of(first)
     if (!is.null(usage)) r$usage <- usage
     if (!is.null(last_seq)) { r$ledger_seq <- last_seq; if (!is.null(r$usage)) attr(r$usage, "ledger_seq") <- last_seq }

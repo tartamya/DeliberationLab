@@ -229,9 +229,9 @@ Forge, Adversarial Scrutiny.
   Six Thinking Hats run White, Black and Blue only. Use 6 rounds for all six
   hats.
 
-## Tokens and reasoning (Token Management Engine, steps 1 and 2)
+## Tokens and reasoning (Token Management Engine, steps 1 to 3)
 
-The design is in `docs/TME_Phase2_Specification.md`; steps 1 and 2 are built.
+The design is in `docs/TME_Phase2_Specification.md`; steps 1 to 3 are built.
 
 * **What each model can do** is recorded in `config/model_capabilities.json`:
   context window, output cap, which reasoning levels it accepts, its documented
@@ -292,6 +292,41 @@ from each provider's own finish signal. What happens next depends on it:
 * The Run log says what was done, in a line per turn or consensus: "continued
   in 1 more request", "sent again at a lower reasoning effort (low, was high)",
   "produced in 2 parts; missing: final_output".
+
+**Step 3: the Tokens tab -- a budget per debate, warnings, modes**
+(`R/tme_budget.R`, `R/tme_dashboard.R`).
+
+* **When a debate starts**, its tokens and cost are estimated: every turn (its
+  fixed part, the up to 12 earlier turns it is shown, its reply), the
+  moderator's call each round and the consensus. A turn's reply size is the
+  ledger's median for that model once it has 5 turns of it; until then an
+  assumed share of the token limit (60%, or 90% for a model that reasons --
+  marked * on the tab). The **budget** is that estimate plus a recovery reserve,
+  times the mode -- or your own limit, if you set one on the tab. The Run log
+  gives it at the start.
+* **Warnings only -- nothing is ever stopped or shortened.** A notification and
+  a Run log line, once each: at 70, 85 and 95% of the token budget and when over
+  it; at 80 and 95% of the money budget (only when every model in the debate
+  has a price of its own); an agent past 125% of its allocation; two calls in a
+  row left incomplete even after recovery. The tab keeps the list.
+* **The tab** shows the budget, spent and remaining; calls, incomplete calls and
+  recoveries; each stage (turns, moderation, consensus, claims) and each agent
+  against its allocation, with reasoning and visible tokens where the provider
+  reports them ("not reported" otherwise, never zero); and per provider and
+  model, for this debate or today: calls, tokens, cost, average seconds, how
+  often a first reply ran out of room, and whether the model has a capability
+  record. It is a screen: nothing from it goes into a report.
+* **Modes** (Economy, Standard, Comprehensive) set the reasoning background
+  work asks for, how many times a cut-off reply is continued (1, 2, 3), and the
+  budget (0.6, 1, 1.8 times the estimate, reserve 8, 10, 15%). They never change
+  the debate you designed. The choice and any limits are remembered in
+  `prefs/tme.json`; the defaults are in `config/tme.json`.
+* **The ledger** (`usage/`, now `_v4` files) records for every request what it
+  was for, the reasoning effort sent, how the reply ended, the provider's own
+  finish signal, the kind of recovery it was (continuation, reduce, retry,
+  split, JSON retry) and the output tokens it allowed. Older files are still read.
+* **Run Integrity** gains two checks: calls that ended incomplete, and models
+  used that have no capability record.
 
 ## Can I trust this run?
 
@@ -953,6 +988,8 @@ R/
   argument_check.R      Moderator: the taxonomy's argument-stage flaws, quote-checked; feedback to the speaker and the claim judge
   tme_registry.R        Token Management Engine: model capabilities and the reasoning settings sent per model
   tme_recovery.R        Token Management Engine: reply status; continuation, lower effort, retries, JSON split by fields
+  tme_budget.R          Token Management Engine: a debate's estimate and budget, spending against it, warnings, modes
+  tme_dashboard.R       Token Management Engine: the Tokens tab's tables
   rca_engine.R          Root Cause tab: find effects, analyst / challenger / judge, fixed status rules, report
   memory.R              Agent memory + session save/load (keys never persisted)
   ui_helpers.R          bslib theme + small UI building blocks

@@ -199,6 +199,42 @@
                      cfg$pricing[["_default"]]$output %||% "?"))
 }
 
+# Token Management Engine (step 3): how the AI calls ended. A call is its first
+# request plus any recovery requests after it (continuation, reduce, retry,
+# split); it ended incomplete when its last request was cut off, spent its
+# budget thinking, or failed. Records written before the engine have no
+# reply status: then nothing is said.
+.check_replies <- function(usage_log) {
+  if (length(usage_log) == 0) return(NULL)
+  st <- vapply(usage_log, function(r) as.character(r$reply_status %||% "")[1], "")
+  rk <- vapply(usage_log, function(r) as.character(r$recovery_kind %||% "")[1], "")
+  st[is.na(st)] <- ""; rk[is.na(rk)] <- ""
+  if (!any(nzchar(st))) return(NULL)
+  g <- cumsum(!nzchar(rk)); g[g == 0] <- 1L
+  last <- vapply(split(seq_along(st), g), function(ix) st[ix[length(ix)]], "")
+  rec <- vapply(split(seq_along(rk), g), function(ix) any(nzchar(rk[ix])), NA)
+  bad <- last %in% c("truncated_visible", "reasoning_exhausted", "failed_before_output")
+  if (!any(bad))
+    .finding("Reply completeness", "ok", sprintf("all %d calls ended complete%s", length(last),
+             if (any(rec)) sprintf(" (%d after recovery)", sum(rec)) else ""))
+  else
+    .finding("Reply completeness", "warn", sprintf("%d of %d calls ended incomplete (cut off, out of budget after thinking, or failed)%s -- see the Run log",
+             sum(bad), length(last), if (any(rec)) sprintf("; %d were recovered", sum(rec & !bad)) else ""))
+}
+
+# Models used in the run that have no record in config/model_capabilities.json:
+# their limits and reasoning settings are the provider's defaults, unchecked.
+.check_capabilities <- function(usage_log, cfg) {
+  if (length(usage_log) == 0 || is.null(cfg) || !exists("tme_capability", mode = "function")) return(NULL)
+  pm <- unique(vapply(usage_log, function(r) paste(r$provider %||% "", r$model %||% "", sep = "\r"), ""))
+  pm <- pm[!startsWith(pm, "\r") & !endsWith(pm, "\r")]
+  if (!length(pm)) return(NULL)
+  un <- Filter(function(k) { p <- strsplit(k, "\r", fixed = TRUE)[[1]]; !isTRUE(tryCatch(tme_capability(cfg, p[1], p[2])$verified, error = function(e) FALSE)) }, pm)
+  if (!length(un)) .finding("Model records", "ok", sprintf("all %d models used have a capability record", length(pm)))
+  else .finding("Model records", "info", sprintf("no capability record for %s: provider defaults were used for limits and reasoning",
+                                                 paste(sub("\r", " / ", un, fixed = TRUE), collapse = ", ")))
+}
+
 # Turns that failed outright still sit in the transcript as [ERROR ...].
 .check_errors <- function(history) {
   if (length(history) == 0) return(NULL)
@@ -350,6 +386,8 @@ run_integrity <- function(history, agents = list(), cfg = NULL, kg = NULL,
     .check_vocabulary(kg),
     .check_extraction(history),
     .check_cost(usage_log, cfg),
+    .check_replies(usage_log),
+    .check_capabilities(usage_log, cfg),
     .check_errors(history),
     .check_sources(cae),
     .check_premature_consensus(consensus, cae),

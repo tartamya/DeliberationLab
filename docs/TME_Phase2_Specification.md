@@ -846,3 +846,39 @@ sections 6 and 9, with these differences and findings:
     * A model repeated the last word ("often" + "often caused") or dropped
       the space after "6.". Short overlaps of whole words are now removed,
       and the space is put back.
+
+### Step 3: budgets, warnings, modes, the Tokens tab (built 2026-12-26)
+
+`R/tme_budget.R`, `R/tme_dashboard.R`; the Tokens tab in `app.R`; ledger v4.
+Built for the decision "no spending limit; warnings only", so it differs from
+sections 8 and 12 as follows:
+
+* **No call is granted, cut or denied by a budget.** The budget tree of
+  section 8 is kept as allocations to measure against (stages, agents and a
+  recovery reserve), not as grants. 8.3 (what to do when the budget is short)
+  does not apply. A user's limit (tokens or US dollars, set on the Tokens tab)
+  replaces the estimated budget for the warnings only.
+* **The estimate is built for a debate only**, from its plan: agents, rounds,
+  token limit, the 12-turn history window, moderation each round, and the
+  consensus. A turn's reply size is the ledger's median for that model after 5
+  turns, otherwise an assumed share of the limit (0.6, or 0.9 for a model that
+  reasons). Claim adjudication is not in the estimate; its calls are counted
+  under "Claims" with no allocation. The full estimator of section 7 is step 4.
+* **Stage transfers and borrowing (8.2, rules 2 and 4)** are not built: with no
+  grants there is nothing to transfer. The agent cap becomes a warning, raised
+  at 125% of the agent's allocation.
+* **Modes** set the effort table, the continuation limit (1, 2, 3) and the
+  budget's multiplier and reserve. The compression levels and the quality
+  audit come with step 6. The mode chosen on the tab applies to the session
+  and is remembered in `prefs/tme.json`.
+* **Ledger v4** adds `purpose`, `effort_sent`, `reply_status`, `finish_raw`,
+  `recovery_kind` and `grant_tokens`. The rest of section 14's columns
+  (`stage`, `estimate_tokens`, `prompt_chars`, `recovery_of`, `attempt_no`,
+  quality fields) come with the estimator and the completeness checks.
+  `reply_status` is named so to avoid the existing billing `status` column.
+* **Run scopes (4.1)** are not needed for warnings-only budgets: a debate's
+  calls are already labelled by the ledger context, and the Tokens tab reads
+  them from the debate's meter. Background jobs, the Workbench, the Problem tab
+  and inventions have no budget yet; their calls show in the "Today" view.
+* **Run Integrity** gains "Reply completeness" and "Model records". Budget
+  breaches are not reported there: reports carry no usage (the user's rule).

@@ -22,7 +22,12 @@ LEDGER_COLS <- c("time", "process", "job_id", "context_type", "context_id", "con
                  "prompt_tokens", "cached_prompt_tokens", "completion_tokens", "reasoning_tokens",
                  "rate_input", "rate_cached_input", "rate_output", "rate_request", "priced", "cost_usd",
                  "started", "latency_s", "attempts",              # call timings (2026-12-23)
-                 "cost_source")                                   # provider | rates | recomputed (2026-12-23)
+                 "cost_source",                                   # provider | rates | recomputed (2026-12-23)
+                 # Token Management Engine (2026-12-26): what the call was for, the
+                 # reasoning effort sent, how the reply ended, and -- for a request
+                 # made to recover a call -- what kind (continuation, reduce, retry,
+                 # split, json_retry); the output tokens the request allowed.
+                 "purpose", "effort_sent", "reply_status", "finish_raw", "recovery_kind", "grant_tokens")
 
 .USAGE <- new.env()
 .USAGE$ctx <- NULL        # a background job's / Workbench run's context; NULL in the app
@@ -33,10 +38,11 @@ LEDGER_COLS <- c("time", "process", "job_id", "context_type", "context_id", "con
 #' Folder of the ledger files; DELIB_USAGE_DIR overrides (the tests use a temp folder).
 usage_dir <- function(app_dir = if (exists("APP_DIR")) get("APP_DIR") else getwd())
   Sys.getenv("DELIB_USAGE_DIR", unset = file.path(app_dir, "usage"))
-# "_v2": the columns grew (call timings, 2026-12-23); a new file name means a new
-# header, never rows appended under an older file's header. usage_read() reads both.
+# "_v2", "_v3", "_v4": the columns grew (call timings 2026-12-23; the Token
+# Management Engine's 2026-12-26); a new file name means a new header, never rows
+# appended under an older file's header. usage_read() reads them all.
 .usage_file <- function()
-  file.path(usage_dir(), sprintf("ledger_%s_%s_%d_v3.csv", format(Sys.Date()), .USAGE$process, Sys.getpid()))
+  file.path(usage_dir(), sprintf("ledger_%s_%s_%d_v4.csv", format(Sys.Date()), .USAGE$process, Sys.getpid()))
 
 #' Price rates for a model: the model's own entry, or `_default` (priced = FALSE).
 usage_rates <- function(pricing, model) {
@@ -49,12 +55,13 @@ usage_rates <- function(pricing, model) {
 }
 
 .num1 <- function(x) { v <- suppressWarnings(as.numeric(x %||% NA)); if (length(v) != 1) NA_real_ else v }
+.tme_col <- function(x) { v <- as.character(unlist(x %||% ""))[1]; if (is.na(v)) "" else substr(v, 1, 60) }
 
 #' One ledger row for one request. `usage` is llm_api's normalised usage list
 #' (prompt_tokens, completion_tokens, cached_prompt_tokens, reasoning_tokens);
 #' `app_cached` = served from the app's own response cache (nothing billed).
 usage_row <- function(pricing, provider, model, usage, app_cached = FALSE, ok = TRUE, ctx = NULL, note = NULL,
-                      timing = NULL) {
+                      timing = NULL, tme = NULL) {
   u <- usage %||% list()
   pt <- .num1(u$prompt_tokens); ct <- .num1(u$completion_tokens)
   cpt <- .num1(u$cached_prompt_tokens); rt <- .num1(u$reasoning_tokens)
@@ -90,6 +97,8 @@ usage_row <- function(pricing, provider, model, usage, app_cached = FALSE, ok = 
     latency_s = if (is.numeric(timing$latency)) round(timing$latency, 3) else NA_real_,
     attempts = if (is.numeric(timing$attempts)) as.numeric(timing$attempts) else NA_real_,
     cost_source = cost_source,
+    purpose = .tme_col(tme$purpose), effort_sent = .tme_col(tme$effort_sent), reply_status = .tme_col(tme$reply_status),
+    finish_raw = .tme_col(tme$finish_raw), recovery_kind = .tme_col(tme$recovery_kind), grant_tokens = .num1(tme$grant_tokens),
     stringsAsFactors = FALSE)
 }
 
@@ -109,8 +118,8 @@ usage_write <- function(rows) {
 }
 
 #' Called by llm_chat() for every request it made (and every app-cache hit).
-usage_capture <- function(pricing, provider, model, usage, app_cached = FALSE, ok = TRUE, timing = NULL) {
-  row <- tryCatch(usage_row(pricing, provider, model, usage, app_cached, ok, .USAGE$ctx, .USAGE$note, timing),
+usage_capture <- function(pricing, provider, model, usage, app_cached = FALSE, ok = TRUE, timing = NULL, tme = NULL) {
+  row <- tryCatch(usage_row(pricing, provider, model, usage, app_cached, ok, .USAGE$ctx, .USAGE$note, timing, tme),
                   error = function(e) NULL)
   if (is.null(row)) return(invisible(NULL))
   # Each captured request gets a sequence number (returned, and on the row), so
@@ -177,13 +186,11 @@ usage_correct_legacy <- function(d, pricing) {
   d
 }
 .usage_types <- function(d) {
-  for (k in c("round", "prompt_tokens", "cached_prompt_tokens", "completion_tokens", "reasoning_tokens",
-              "rate_input", "rate_cached_input", "rate_output", "rate_request", "cost_usd", "latency_s", "attempts"))
-    d[[k]] <- suppressWarnings(as.numeric(d[[k]]))
+  nums <- c("round", "prompt_tokens", "cached_prompt_tokens", "completion_tokens", "reasoning_tokens",
+            "rate_input", "rate_cached_input", "rate_output", "rate_request", "cost_usd", "latency_s", "attempts", "grant_tokens")
+  for (k in nums) d[[k]] <- suppressWarnings(as.numeric(d[[k]]))
   for (k in c("usage_reported", "priced")) d[[k]] <- as.logical(d[[k]])
-  for (k in setdiff(LEDGER_COLS, c("round", "prompt_tokens", "cached_prompt_tokens", "completion_tokens", "reasoning_tokens",
-                                   "rate_input", "rate_cached_input", "rate_output", "rate_request", "cost_usd", "latency_s", "attempts",
-                                   "usage_reported", "priced")))
+  for (k in setdiff(LEDGER_COLS, c(nums, "usage_reported", "priced")))
     d[[k]] <- ifelse(is.na(d[[k]]), "", as.character(d[[k]]))
   d
 }
@@ -219,5 +226,7 @@ usage_row_to_record <- function(row) {
        status = row$status, usage_reported = isTRUE(row$usage_reported), priced = isTRUE(row$priced),
        rate_input = row$rate_input, rate_cached_input = row$rate_cached_input, rate_output = row$rate_output,
        debate_id = row$context_id, phase = row$phase, time = row$time,
-       started = row$started %||% NA_character_, latency_s = row$latency_s %||% NA_real_, attempts = row$attempts %||% NA_real_)
+       started = row$started %||% NA_character_, latency_s = row$latency_s %||% NA_real_, attempts = row$attempts %||% NA_real_,
+       purpose = row$purpose %||% "", effort_sent = row$effort_sent %||% "", reply_status = row$reply_status %||% "",
+       finish_raw = row$finish_raw %||% "", recovery_kind = row$recovery_kind %||% "", grant_tokens = row$grant_tokens %||% NA_real_)
 }

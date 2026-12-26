@@ -176,7 +176,7 @@ llm_json <- function(cfg, provider_id, messages, api_key, max_tokens = 4000,
       if (n && identical(m[[n]]$role, "user")) m[[n]]$content <- paste0(m[[n]]$content, "\n\n", ask)
       else m <- c(m, list(list(role = "user", content = ask)))
       r <- llm_chat(cfg, pid, m, key, model = mdl, max_tokens = max_tokens, temperature = temperature,
-                    reasoning_effort = NULL, use_cache = FALSE, purpose = purpose, json = TRUE)
+                    reasoning_effort = NULL, use_cache = FALSE, purpose = purpose, json = TRUE, .recovery = "split")
       usages <- c(usages, list(r$usage)); last <- r
       p <- if (isTRUE(r$ok)) parse_json_response(r$text) else NULL
       got <- if (is.list(p) && !is.null(names(p))) intersect(names(p), g) else character(0)
@@ -219,7 +219,8 @@ llm_json <- function(cfg, provider_id, messages, api_key, max_tokens = 4000,
                "COMPLETE, valid JSON object matching the schema exactly -- no markdown fences, no comments, ",
                "no text before or after. Keep string values concise so the JSON is not truncated."))))
       res2 <- llm_chat(cfg, pid, retry, key, model = mdl, max_tokens = max_tokens,
-                       temperature = min(temperature, 0.2), reasoning_effort = NULL, use_cache = FALSE, purpose = purpose)
+                       temperature = min(temperature, 0.2), reasoning_effort = NULL, use_cache = FALSE, purpose = purpose,
+                       json = TRUE, .recovery = "json_retry")
       if (isTRUE(res2$ok)) {
         parsed <- parse_json_response(res2$text)
         if (!usable(parsed)) parsed <- NULL

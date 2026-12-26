@@ -513,12 +513,15 @@ API_HANDLERS <- list(
 # dispatch to the correct api_type handler.
 llm_chat <- function(cfg, provider_id, messages, api_key,
                      model = NULL, max_tokens = 1200, temperature = 0.7,
-                     reasoning_effort = NULL, use_cache = TRUE, purpose = NULL, json = NULL) {
+                     reasoning_effort = NULL, use_cache = TRUE, purpose = NULL, json = NULL, .recovery = "") {
   # `purpose` (Token Management Engine): "turn", "structured", "moderation",
   # "synthesis", "adjudication"... decides the reasoning level sent when the
   # caller gives none (R/tme_registry.R). NULL: a turn if a level is given, else structured.
   # `json`: TRUE when the reply must be JSON (llm_json), so a cut-off reply is
   # never stitched from pieces; NULL judges by the reply's first character.
+  # `.recovery`: set by llm_json when this call itself recovers another
+  # ("split", "json_retry"), for the ledger's recovery_kind column.
+  purpose <- purpose %||% (if (length(reasoning_effort) && !is.na(reasoning_effort[1]) && nzchar(reasoning_effort[1])) "turn" else "structured")
   prov <- provider_by_id(cfg, provider_id)
   if (is.null(prov)) return(list(ok = FALSE, text = NULL, error = paste("Unknown provider:", provider_id)))
   model <- model %||% prov$default_model
@@ -538,8 +541,7 @@ llm_chat <- function(cfg, provider_id, messages, api_key,
   # context window and output cap, and the reasoning fields for this call.
   cap <- if (exists("tme_capability", mode = "function")) tryCatch(tme_capability(cfg, provider_id, model), error = function(e) NULL)
   if (isTRUE(cap$verified)) {
-    lvl <- tme_effort(cfg, cap, purpose %||% (if (length(reasoning_effort) && !is.na(reasoning_effort[1]) && nzchar(reasoning_effort[1])) "turn" else "structured"),
-                      requested = reasoning_effort)
+    lvl <- tme_effort(cfg, cap, purpose, requested = reasoning_effort)
     prov$tme_cap <- cap; prov$tme_level <- lvl; prov$tme_fields <- tme_reasoning_fields(cap, lvl)
   }
   prov_ctx <- suppressWarnings(as.numeric(if (isTRUE(cap$verified) && !is.na(cap$context_window)) cap$context_window else prov$context_window %||% NA))
@@ -556,7 +558,9 @@ llm_chat <- function(cfg, provider_id, messages, api_key,
     cached$cached <- TRUE
     if (exists("usage_capture", mode = "function"))
       cached <- .ledger_tag(cached, usage_capture(cfg$pricing, provider_id, model, NULL, app_cached = TRUE,
-                                                  timing = list(started = Sys.time(), latency = 0, attempts = 0L)))
+                                                  timing = list(started = Sys.time(), latency = 0, attempts = 0L),
+                                                  tme = list(purpose = purpose, effort_sent = cached$effort_sent, reply_status = cached$status,
+                                                             finish_raw = cached$finish_raw, recovery_kind = .recovery, grant_tokens = max_tokens)))
     return(cached)
   }
   # Call timings: the wall time of the request, retries and their back-off
@@ -565,7 +569,7 @@ llm_chat <- function(cfg, provider_id, messages, api_key,
   # (a continuation), a lower effort or another URL (DeepSeek's prefix endpoint).
   tme_on <- exists("tme_recover", mode = "function") && !identical(cfg$tme$enabled, FALSE)
   rset <- if (tme_on) tme_recovery_settings(cfg) else NULL
-  send <- function(budget, msgs = messages, level = NULL, endpoint = NULL) {
+  send <- function(budget, msgs = messages, level = NULL, endpoint = NULL, rkind = .recovery) {
     p <- prov
     if (!is.null(level) && !is.null(p$tme_cap)) { p$tme_level <- level; p$tme_fields <- tme_reasoning_fields(p$tme_cap, level) }
     if (!is.null(endpoint)) p$endpoint <- endpoint
@@ -587,7 +591,9 @@ llm_chat <- function(cfg, provider_id, messages, api_key,
     # Its usage is marked so log_usage() records nothing for it either.
     if (isTRUE(r$not_sent)) r$usage <- structure(list(), not_sent = TRUE)
     else if (exists("usage_capture", mode = "function"))
-      r <- .ledger_tag(r, usage_capture(cfg$pricing, provider_id, model, r$usage, ok = isTRUE(r$ok), timing = timing))
+      r <- .ledger_tag(r, usage_capture(cfg$pricing, provider_id, model, r$usage, ok = isTRUE(r$ok), timing = timing,
+                                        tme = list(purpose = purpose, effort_sent = r$effort_sent, reply_status = r$status %||% "",
+                                                   finish_raw = r$finish_raw, recovery_kind = rkind, grant_tokens = budget)))
     r
   }
   res <- send(max_tokens)
@@ -613,7 +619,7 @@ llm_chat <- function(cfg, provider_id, messages, api_key,
     # rule -- a reply cut off by its output budget is sent ONCE more to the SAME
     # provider with a larger budget, instead of being handed to another provider.
     first <- res
-    res <- send(grown)
+    res <- send(grown, rkind = "reduce")
     res$budget_raised <- c(from = max_tokens, to = grown)
     # The larger budget did not help (a network error, say): keep the first
     # reply if it had text, so a retry can never make a turn worse.

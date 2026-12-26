@@ -55,7 +55,7 @@ for (f in c("config_loader.R", "llm_api.R", "prompt_templates.R", "planner.R",
             "synthesis_engine.R", "integrity.R", "memory.R", "ui_helpers.R", "reports.R",
             "topic_finder.R", "issue_map.R", "workbench.R",
             "claim_registry.R", "evidence_grader.R", "claim_adjudicator.R", "methodology_auditor.R", "invention_engine.R", "bg_jobs.R",
-            "speech.R", "ui_prefs.R", "usage_ledger.R", "timings.R", "desktop.R", "rca_engine.R", "problem_engine.R", "problem_structure.R", "resolution_check.R", "argument_check.R", "tme_registry.R", "tme_recovery.R", "settings_snapshot.R", "billing.R", "provider_credits.R")) {
+            "speech.R", "ui_prefs.R", "usage_ledger.R", "timings.R", "desktop.R", "rca_engine.R", "problem_engine.R", "problem_structure.R", "resolution_check.R", "argument_check.R", "tme_registry.R", "tme_recovery.R", "tme_budget.R", "tme_dashboard.R", "settings_snapshot.R", "billing.R", "provider_credits.R")) {
   # local = TRUE sources into THIS (the app's) environment. Under runApp the
   # app body runs in its own env, not globalenv -- so sourcing modules/secrets
   # here (rather than into globalenv with local = FALSE) is what lets
@@ -1188,6 +1188,38 @@ ui <- page_navbar(
     )
   ),
 
+  # ---- Tokens (Token Management Engine, step 3; R/tme_budget.R, R/tme_dashboard.R)
+  # The debate's token budget, what it has spent and the warnings so far; the
+  # mode. Warnings only: nothing is ever stopped. A screen, never a report.
+  nav_panel(
+    "Tokens", icon = icon("coins"),
+    layout_columns(col_widths = c(4, 8),
+      card(card_header("Mode and warnings"), card_body(
+        radioButtons("tme_mode", "Mode", choices = c("Economy" = "economy", "Standard" = "standard", "Comprehensive" = "comprehensive"),
+                     selected = "standard"),
+        tags$p(class = "small", textOutput("tme_mode_now", inline = TRUE)),
+        helpText("The mode sets how much reasoning background work asks for, how many times a cut-off reply is continued, ",
+                 "and the size of the budget: Economy 0.6 times the estimate, Standard 1, Comprehensive 1.8. ",
+                 "It never changes the debate you designed. A new mode applies from the next debate's budget and the next call."),
+        numericInput("tme_warn_tokens", "Warn at this many tokens per debate (optional)", value = NA, min = 0, step = 10000),
+        numericInput("tme_warn_usd", "Warn at this many US dollars per debate (optional)", value = NA, min = 0, step = 0.1),
+        helpText("Empty: the warnings use the debate's estimated budget. A limit here replaces it. ",
+                 "Warnings only -- no call is stopped or shortened."),
+        uiOutput("tme_unverified"))),
+      card(card_header("This debate"), card_body(
+        tableOutput("tme_summary"),
+        tags$h6("Stages"), tableOutput("tme_stages"),
+        tags$h6("Agents"), tableOutput("tme_agents"),
+        helpText("* the allocation assumes a reply size: the ledger has fewer than 5 turns of that model yet. ",
+                 "Reasoning and visible tokens are shown only where the provider reports them."),
+        tags$h6("Warnings"), tableOutput("tme_alerts")))),
+    card(card_header("Providers and models"), card_body(
+      radioButtons("tme_scope", NULL, inline = TRUE, choices = c("This debate" = "debate", "Today, every process" = "today")),
+      tableOutput("tme_models"),
+      helpText("Ran out of room: first requests whose reply was cut off or spent its budget thinking (they were then recovered ",
+               "where possible). Capabilities: whether the model has a record in config/model_capabilities.json.")))
+  ),
+
   # ---- Billing (R/billing.R; the user's design, 2026-12-25) -----------------
   # Fees per stage (INR), the author and the client: every report of a stage
   # carries them under its title. Saved in prefs/billing.json.
@@ -1308,6 +1340,10 @@ ui <- page_navbar(
 # =============================================================================
 server <- function(input, output, session) {
   cfg <- CONFIG
+  # The Token Management Engine's mode chosen on the Tokens tab last time
+  # (prefs/tme.json), for this session's copy of the settings.
+  tme_saved <- tryCatch(tme_prefs_read(), error = function(e) list(mode = NA_character_))
+  if (!is.na(tme_saved$mode)) cfg$tme$mode <- tme_saved$mode
   # Installed desktop build only (R/desktop.R): stop once the last tab is closed.
   desktop_watch(session)
 
@@ -1320,6 +1356,8 @@ server <- function(input, output, session) {
     ui_keys = list(),
     keys_rev = 0,            # bumped when .secrets/keys.txt is reloaded (refresh_api_keys)
     usage_log = list(),  # the debate's meter: one record per AI request (from the strict ledger)
+    tme_plan = NULL, tme_plan_args = NULL,      # the debate's token budget (R/tme_budget.R), set when it starts
+    tme_alerts = list(), tme_fired = character(0),   # the budget warnings shown for this debate
     debate_id = NULL,    # the debate the current transcript belongs to (set by Run, or by loading one)
     next_debate_id = new_debate_id(),   # the debate being prepared: planner / role calls count toward it
     run_log = list(),    # activity log: run clicks, API calls, warnings/errors (Debate Setup tab)
@@ -3377,6 +3415,19 @@ server <- function(input, output, session) {
     snapshot_save(paste0("deliberation started, ", rv$debate_id), rv$debate_id)   # the exact settings of this run (diagnostics/)
     rv$usage_log <- Filter(function(r) identical(r$debate_id, rv$debate_id) && identical(r$phase, "preparation"), rv$usage_log)
     rv$stop_requested <- FALSE; rv$running <- TRUE
+    # The debate's token budget (R/tme_budget.R): an estimate of its turns,
+    # moderation and consensus, scaled by the mode -- warnings only.
+    rv$tme_alerts <- list(); rv$tme_fired <- character(0)
+    rv$tme_plan_args <- tryCatch({
+      led <- usage_read(); led <- led[led$call_type == "agent turn", c("call_type", "provider", "model", "completion_tokens", "status"), drop = FALSE]
+      list(agents = active_agents, rounds = input$n_rounds, max_tokens = input$max_tokens, mode = tme_mode(cfg),
+           meta = list(provider = input$meta_provider, model = meta_model()), ledger = led)
+    }, error = function(e) NULL)
+    rv$tme_plan <- tme_plan_now(rv$tme_plan_args)
+    if (!is.null(rv$tme_plan))
+      log_event("INFO", paste0("Token budget (", rv$tme_plan$mode, " mode): ", tme_fmt_tokens(rv$tme_plan$budget_tokens), " tokens",
+                               if (isTRUE(rv$tme_plan$priced)) paste0(", ", tme_fmt_usd(rv$tme_plan$budget_usd)) else "",
+                               " (", rv$tme_plan$basis_tokens, "). Warnings only -- see the Tokens tab."))
     log_event("INFO", paste0("Started: mode=", input$mode, ", moderator=", input$moderator,
                              ", ", length(active_agents), " agents, ", input$n_rounds, " rounds."))
     topic <- input$topic; mode_name <- input$mode; moderator_name <- input$moderator
@@ -3802,6 +3853,67 @@ server <- function(input, output, session) {
     input$ledger_refresh; rv$usage_log; rv$inv; jobs$list             # re-read after new calls
     tryCatch(usage_read(), error = function(e) usage_read(tempfile()))
   })
+  # ---- Tokens (Token Management Engine, step 3) ------------------------------
+  # The mode (saved for next time), the optional warning limits, the debate's
+  # budget against what it has spent, and the alerts -- each shown once.
+  updateRadioButtons(session, "tme_mode", selected = tme_mode(cfg))
+  if (!is.na(tme_saved$warn_tokens %||% NA)) updateNumericInput(session, "tme_warn_tokens", value = tme_saved$warn_tokens)
+  if (!is.na(tme_saved$warn_usd %||% NA)) updateNumericInput(session, "tme_warn_usd", value = tme_saved$warn_usd)
+  tme_plan_now <- function(args) {
+    if (is.null(args)) return(NULL)
+    c2 <- cfg; c2$tme$mode <- args$mode             # the mode the debate started under
+    tryCatch(tme_debate_plan(c2, args$agents, args$rounds, args$max_tokens, meta = args$meta, ledger = args$ledger,
+                             limits = list(tokens = isolate(input$tme_warn_tokens), usd = isolate(input$tme_warn_usd))),
+             error = function(e) NULL)
+  }
+  observeEvent(input$tme_mode, {
+    req(input$tme_mode %in% TME_MODES)
+    if (identical(input$tme_mode, tme_mode(cfg))) return()
+    cfg$tme$mode <<- input$tme_mode
+    tme_prefs_write(input$tme_mode, input$tme_warn_tokens, input$tme_warn_usd)
+    log_event("INFO", paste0("Token mode: ", input$tme_mode, " (from the next call and the next debate's budget)."))
+  }, ignoreInit = TRUE, priority = 10)                # before the line below reads the mode
+  output$tme_mode_now <- renderText({ input$tme_mode; tme_mode_line(cfg) })
+  observeEvent(list(input$tme_warn_tokens, input$tme_warn_usd), {
+    tme_prefs_write(tme_mode(cfg), input$tme_warn_tokens, input$tme_warn_usd)
+    if (!is.null(rv$tme_plan_args)) rv$tme_plan <- tme_plan_now(rv$tme_plan_args)   # the limits apply at once
+  }, ignoreInit = TRUE)
+  tme_records <- reactive({
+    id <- rv$debate_id %||% ""
+    Filter(function(r) identical(r$debate_id, id) && !identical(r$phase, "preparation"), rv$usage_log)
+  })
+  tme_status_now <- reactive({ p <- rv$tme_plan; if (is.null(p)) NULL else tryCatch(tme_budget_status(p, tme_records()), error = function(e) NULL) })
+  observe({
+    p <- rv$tme_plan; st <- tme_status_now(); if (is.null(p) || is.null(st)) return()
+    new <- tryCatch(tme_alerts(p, st, cfg, isolate(rv$tme_fired)), error = function(e) list())
+    for (a in new) {
+      showNotification(paste("Tokens:", a$text), type = "warning", duration = 12)
+      log_event("WARN", paste0("Tokens: ", a$text))
+      a$time <- format(Sys.time(), "%H:%M:%S")
+      isolate({ rv$tme_fired <- c(rv$tme_fired, a$id); rv$tme_alerts <- c(rv$tme_alerts, list(a)) })
+    }
+  })
+  output$tme_summary <- renderTable({
+    s <- tme_dash_summary(rv$tme_plan, tme_status_now())
+    data.frame(Item = names(s), Value = unname(s))
+  }, colnames = FALSE)
+  output$tme_stages <- renderTable({ p <- rv$tme_plan; st <- tme_status_now(); req(p, st); tme_dash_stages(p, st) })
+  output$tme_agents <- renderTable({ p <- rv$tme_plan; st <- tme_status_now(); req(p, st); tme_dash_agents(p, st) })
+  output$tme_alerts <- renderTable({
+    if (!length(rv$tme_alerts)) return(data.frame(Alert = "None so far."))
+    tme_dash_alerts(rv$tme_alerts)
+  })
+  output$tme_models <- renderTable({
+    recs <- if (identical(input$tme_scope, "today")) { d <- ledger_now(); d[startsWith(d$time, format(Sys.Date())), , drop = FALSE] } else tme_records()
+    m <- tme_dash_models(recs, cfg)
+    if (!nrow(m)) data.frame(Note = "No calls yet.") else m
+  })
+  output$tme_unverified <- renderUI({
+    u <- tryCatch(tme_unverified_models(cfg), error = function(e) character(0))
+    if (!length(u)) return(helpText("Every model the app offers has a capability record."))
+    helpText(paste0("Models without a capability record (provider defaults are used): ", paste(u, collapse = "; "), "."))
+  })
+
   # ---- Call timings (R/timings.R): read live from the ledger ---------------
   # Polls the ledger folder's file times (cheap) and re-reads only on a change;
   # polling stops by itself while no timing chart is on screen.
@@ -6376,6 +6488,7 @@ server <- function(input, output, session) {
       plan = rv$plan, agents = rv$agents, history = rv$history,
       kg = rv$kg, analytics = rv$analytics, consensus = rv$consensus,
       usage_log = rv$usage_log, debate_id = rv$debate_id, formatted_output = rv$formatted_output,
+      tme_plan = rv$tme_plan, tme_alerts = rv$tme_alerts,   # the debate's token budget and its warnings (Tokens tab)
       cae = rv$cae,   # claim adjudication (NULL if never adjudicated)
       inv = rv$inv,   # the invention run (NULL if none); documents are not saved
       rca = rv$rca,   # the Root Cause tab: effects and their analyses (NULL if none)
@@ -6545,6 +6658,9 @@ server <- function(input, output, session) {
     rv$analytics <- state$analytics
     rv$consensus <- state$consensus
     rv$usage_log <- state$usage_log %||% list()
+    rv$tme_plan <- state$tme_plan; rv$tme_plan_args <- NULL
+    rv$tme_alerts <- state$tme_alerts %||% list()
+    rv$tme_fired <- vapply(rv$tme_alerts, function(a) as.character(a$id %||% ""), "")
     # Calls made on this debate from now on (a new consensus, an export) go on its
     # record; a session saved before ids existed gets one from its save time.
     rv$debate_id <- state$debate_id %||% paste0("debate-loaded-", format(state$saved_at %||% Sys.time(), "%Y%m%d-%H%M%S"))

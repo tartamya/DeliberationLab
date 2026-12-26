@@ -177,7 +177,7 @@ test_that("continuation is bounded, and text already received is kept", {
                                        else oa(piece(n), finish = "length", pt = 5000, ct = 2000))
   r3 <- llm_chat(CFG, "openai", MSG, "k", max_tokens = 2000, use_cache = FALSE)
   expect_equal(rec3$n, 2L)
-  tight <- CFG; tight$tme$recovery <- list(max_continuations = 0)
+  tight <- CFG; tight$tme$modes[[tme_mode(CFG)]]$max_continuations <- 0     # the mode's limit wins over "recovery"
   rec4 <- script_net(function(body, n) oa(LONG1, finish = "length"))
   r4 <- llm_chat(tight, "openai", MSG, "k", max_tokens = 2000, use_cache = FALSE)
   expect_equal(rec4$n, 1L); expect_equal(r4$text, LONG1)
