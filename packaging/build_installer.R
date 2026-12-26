@@ -105,6 +105,10 @@ robocopy(file.path(proj, "R"), file.path(app_to, "R"), c("/MIR", "/XF", "*.rds",
 robocopy(file.path(proj, "www"), file.path(app_to, "www"), "/MIR")
 robocopy(file.path(proj, "config"), file.path(app_to, "config"), c("/XF", "secrets.R", "keys.txt", "roles.backup-*.json", "*.rds"))
 file.copy(file.path(proj, "README.md"), file.path(app_to, "README.md"))
+# The version, for the app's settings snapshot (R/settings_snapshot.R): the
+# installer's date and the commit it was built from.
+commit <- tryCatch(system2("git", c("-C", shQuote(proj), "rev-parse", "--short", "HEAD"), stdout = TRUE, stderr = FALSE)[1], error = function(e) "")
+writeLines(paste0("installer ", version, if (length(commit) && !is.na(commit) && nzchar(commit)) paste0(", commit ", commit) else ""), file.path(app_to, "VERSION.txt"))
 
 # ---- 4. launcher files and icon --------------------------------------------
 say("4/7 launcher, read-me and icon")

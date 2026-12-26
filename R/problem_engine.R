@@ -296,6 +296,45 @@ prob_log_round <- function(p, kind, answers = list(), corrections = "", edited =
   p
 }
 #' The log as HTML, for the tab's report and the PDF.
+# ---- the Clarify questions and their answers, for the report -------------------------------
+# Answers used in a refinement live in p$answered (every round); answers typed
+# on the tab but not yet refined are attached as p$pending (prob_with_pending)
+# so the report, a saved definition and a session carry them too.
+.prob_qkey <- function(x) paste(.prob_norm(.cae_str(x$quote)), .prob_norm(.cae_str(x$question)), sep = "\r")
+#' The answers typed on the tab for the current questions (typed: one string per question).
+prob_with_pending <- function(p, typed) {
+  am <- p$analysis$ambiguities %||% list(); if (!length(am)) { p$pending <- NULL; return(p) }
+  typed <- vapply(seq_along(am), function(k) trimws(.cae_str(typed[k])), "")
+  p$pending <- Filter(function(x) nzchar(x$answer), lapply(seq_along(am), function(k)
+    list(quote = .cae_str(am[[k]]$quote), question = .cae_str(am[[k]]$question), answer = typed[k])))
+  p
+}
+#' The typed answer for each current question (for the Clarify boxes after a load).
+prob_pending_for <- function(p) {
+  am <- p$analysis$ambiguities %||% list(); pend <- p$pending %||% list()
+  if (!length(pend)) return(rep("", length(am)))
+  pk <- vapply(pend, .prob_qkey, "")
+  vapply(am, function(x) { i <- match(.prob_qkey(x), pk); if (is.na(i)) "" else pend[[i]]$answer }, "")
+}
+#' Report section: every clarifying question, with the answer given -- used in the
+#' definition, typed but not yet used, or not answered yet.
+prob_qa_html <- function(p) {
+  am <- p$analysis$ambiguities %||% list()
+  done <- Filter(function(x) nzchar(.cae_str(x$answer)), p$answered %||% list())
+  if (length(done)) done <- done[!duplicated(vapply(done, .prob_qkey, ""), fromLast = TRUE)]     # the latest answer to each
+  typed <- prob_pending_for(p)
+  if (!length(done) && !length(am)) return("<h3>Clarifying questions and answers</h3><p><i>No clarifying questions were raised.</i></p>")
+  q <- function(x) paste0("&ldquo;<b>", html_esc(x$quote), "</b>&rdquo; -- ", html_esc(x$question))
+  paste0("<h3>Clarifying questions and answers</h3>",
+    if (length(done)) paste0("<p><b>Answered, and used in this definition</b></p><ul>",
+      paste0(vapply(done, function(x) paste0("<li>", q(x), "<br>Answer: <b>", html_esc(x$answer), "</b></li>"), ""), collapse = ""), "</ul>") else "",
+    if (length(am)) paste0("<p><b>", if (length(done)) "Questions from the latest round" else "Questions", "</b></p><ul>",
+      paste0(vapply(seq_along(am), function(k) { x <- am[[k]]
+        paste0("<li>", q(x),
+               if (length(x$readings)) paste0("<br><small>Could mean: ", html_esc(paste(x$readings, collapse = " / ")), "</small>") else "",
+               if (nzchar(typed[k])) paste0("<br>Answer: <b>", html_esc(typed[k]), "</b> <i>(given on the Problem tab, not yet used in a refinement)</i>")
+               else "<br><i>Not answered yet.</i>", "</li>") }, ""), collapse = ""), "</ul>") else "")
+}
 prob_log_html <- function(p) {
   its <- p$iterations %||% list(); if (!length(its)) return("")
   rounds <- vapply(its, function(r) {
@@ -425,10 +464,6 @@ prob_html <- function(p) {
   asm <- paste0(vapply(a$assumptions, function(x) paste0("<li><span style='color:", red, "'>", html_esc(x$assumption), "</span>",
     if (nzchar(x$if_false)) paste0("<br><small>If false: ", html_esc(x$if_false), "</small>") else "",
     paste0("<br><small>", if (isTRUE(x$testable)) paste0("Test: ", html_esc(x$test)) else "Not directly testable", "</small>"), "</li>"), ""), collapse = "")
-  amb <- paste0(vapply(a$ambiguities, function(x) paste0("<li><b>&ldquo;", html_esc(x$quote), "&rdquo;</b>",
-    if (length(x$readings)) paste0(" -- could mean: ", html_esc(paste(x$readings, collapse = " / "))) else "",
-    if (nzchar(x$question)) paste0("<br><small>Question: ", html_esc(x$question), "</small>") else "", "</li>"), ""), collapse = "")
-  settled <- Filter(function(x) nzchar(.cae_str(x$answer)), p$answered %||% list())
   sc <- a$scope
   paste0(
     "<h2>Problem statement</h2><p style='font-size:1.15em'><b>", html_esc(a$statement), "</b></p>",
@@ -436,6 +471,7 @@ prob_html <- function(p) {
     "<p class='doc-meta'>Original: &ldquo;", html_esc(p$original), "&rdquo;</p>",
     if (nzchar(trimws(p$background %||% ""))) paste0("<p class='doc-meta'>Background: ", html_esc(p$background), "</p>") else "",
     if (nzchar(p$name %||% "")) paste0("<p class='doc-meta'>Saved as &ldquo;", html_esc(p$name), "&rdquo;, ", length(p$iterations %||% list()), " round(s)</p>") else "",
+    prob_qa_html(p),   # the Clarify questions and answers (the user's request, 2026-12-25)
     "<h3>Symptoms and the underlying problem</h3><p><b>Underlying problem:</b> ", html_esc(a$underlying_problem), "</p>",
     "<p><b>Symptoms observed</b></p>", .prob_ul(a$symptoms),
     "<h3>Scope</h3><p><b>In scope</b></p>", .prob_ul(sc[["in"]]), "<p><b>Out of scope</b></p>", .prob_ul(sc$out),
@@ -445,7 +481,6 @@ prob_html <- function(p) {
     if (length(a$criteria)) paste0("<table class='table table-sm'><tr><th>Criterion</th><th>Metric</th><th>Baseline</th><th>Target</th>",
                                    "<th>Timeframe</th><th>How measured</th><th>Status</th></tr>", crit, "</table>") else "<p><i>None yet.</i></p>",
     "<h3>Hidden assumptions</h3>", if (length(a$assumptions)) paste0("<ul>", asm, "</ul>") else "<p><i>None found.</i></p>",
-    "<h3>Ambiguities still open</h3>", if (length(a$ambiguities)) paste0("<ul>", amb, "</ul>") else "<p><i>None.</i></p>",
     prob_log_html(p),   # every round: answers, unanswered questions, corrections, edits, the statement
     # (no cost line: the report is for readers of the definition, not its bill -- the user's request, 2026-12-25;
     #  the tab still shows what each run cost)

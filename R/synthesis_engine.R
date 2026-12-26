@@ -301,7 +301,9 @@ text_to_pdf <- function(text, file, title = NULL, subtitle = NULL) {
   for (pg in pages_list) {
     graphics::plot.new(); graphics::plot.window(c(0, 1), c(0, 1))
     for (i in seq_along(pg)) {
-      graphics::text(0.02, y[i], pg[i], adj = c(0, 1), cex = 0.7, family = "mono")
+      # The billing cost line (R/billing.R) in bold, 14 pt (the device's base size is 12 pt).
+      cost <- startsWith(pg[i], "COST OF THIS REPORT:")
+      graphics::text(0.02, y[i], pg[i], adj = c(0, 1), cex = if (cost) 14 / 12 else 0.7, font = if (cost) 2 else 1, family = "mono")
     }
   }
   file

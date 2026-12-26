@@ -1129,6 +1129,7 @@ inv_ideas_df <- function(inv) {
                        SEARCH_FAILED = "search failed -- novelty unknown", UNKNOWN = "comparison failed -- novelty unknown")
 
 #' The run as a Markdown report.
+# No AI-call count or cost: reports never carry usage (the user's request, 2026-12-25); usage_cost is ignored.
 inv_report_md <- function(inv, usage_cost = NA) {
   p <- inv$profile; b <- inv$brief %||% list()
   line <- function(...) paste0(...)
@@ -1194,8 +1195,7 @@ inv_report_md <- function(inv, usage_cost = NA) {
       if (nzchar(s$provider_r2 %||% "") && !identical(s$provider_r2, s$provider)) line("; round 2 on ", s$provider_r2) else "", ")"), ""), collapse = "; ")),
     line("- Judge (brief, merge, prior art): ", inv$run$judge$provider, if (nzchar(inv$run$judge$model)) line(" / ", inv$run$judge$model) else ""),
     if (length(inv_manual(inv))) line("- Manual combinations after the run: ", length(inv_manual(inv)),
-      " (checked for duplicates and prior art; not voted on, so unranked)"),
-    line("- AI calls: ", length(inv$usage), if (!is.na(usage_cost)) sprintf(", cost about $%.3f", usage_cost) else ""))
+      " (checked for duplicates and prior art; not voted on, so unranked)"))
   paste(out[!is.na(out)], collapse = "\n")
 }
 

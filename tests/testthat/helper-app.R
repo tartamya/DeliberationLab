@@ -28,9 +28,11 @@ Sys.setenv(DELIB_BG_SYNC = "1")
 Sys.setenv(DELIB_SPEAK = "0")
 # Interface preferences (R/ui_prefs.R) go to a temp folder, never the project's prefs/.
 Sys.setenv(DELIB_PREFS_DIR = file.path(tempdir(), "delib_prefs"))
-Sys.setenv(DELIB_PROBLEMS_DIR = file.path(tempdir(), "delib_problems"))   # saved problem definitions: never the project's problems/
+Sys.setenv(DELIB_PROBLEMS_DIR = file.path(tempdir(), "delib_problems"))
+Sys.setenv(DELIB_DIAG_DIR = file.path(tempdir(), "delib_diagnostics"))      # settings snapshots: never the project's diagnostics/   # saved problem definitions: never the project's problems/
 # The token/cost ledger (R/usage_ledger.R) likewise: a temp folder, never usage/.
 Sys.setenv(DELIB_USAGE_DIR = file.path(tempdir(), "delib_usage"))
+Sys.setenv(DELIB_CREDITS_FILE = file.path(tempdir(), "delib_credits.rds"))   # out-of-credits notes: a temp file
 Sys.setenv(DELIB_SOURCE_OFFLINE = "1",
            DELIB_SOURCE_CACHE = file.path(tempdir(), "delib_source_cache"))
 
@@ -56,7 +58,7 @@ APP <- app_dir()
               "debate_engine.R", "synthesis_engine.R", "integrity.R",
               "memory.R", "ui_helpers.R", "reports.R", "topic_finder.R", "issue_map.R", "workbench.R",
               "claim_registry.R", "evidence_grader.R", "claim_adjudicator.R", "methodology_auditor.R", "invention_engine.R", "bg_jobs.R",
-              "speech.R", "ui_prefs.R", "usage_ledger.R", "timings.R", "desktop.R", "rca_engine.R", "problem_engine.R")
+              "speech.R", "ui_prefs.R", "usage_ledger.R", "timings.R", "desktop.R", "rca_engine.R", "problem_engine.R", "settings_snapshot.R", "billing.R", "provider_credits.R")
 for (f in .MODULES) {
   p <- file.path(APP, "R", f)
   if (file.exists(p)) sys.source(p, envir = globalenv(), chdir = TRUE)
@@ -71,7 +73,11 @@ for (f in .MODULES) {
   warning("real network request blocked in the test suite: ", url, call. = FALSE)
   list(ok = FALSE, error = "network disabled in the test suite", raw = NULL)
 }
-if (!identical(Sys.getenv("DELIB_LIVE_TESTS"), "1")) assign("safe_api_post", .blocked_post, envir = globalenv())
+.blocked_get <- function(url, ...) {
+  warning("real network request blocked in the test suite: ", url, call. = FALSE)
+  list(status = NA_integer_, error = "network disabled in the test suite")
+}
+if (!identical(Sys.getenv("DELIB_LIVE_TESTS"), "1")) { assign("safe_api_post", .blocked_post, envir = globalenv()); assign("pc_http_get", .blocked_get, envir = globalenv()) }
 
 # The real configuration, read-only. If a test needs to mutate config it must
 # copy this object, never the files on disk.
@@ -85,7 +91,7 @@ load_app_env <- function() {
     old <- getwd(); on.exit(setwd(old), add = TRUE)
     setwd(APP)
     suppressMessages(sys.source(file.path(APP, "app.R"), envir = e, chdir = TRUE))
-    if (!identical(Sys.getenv("DELIB_LIVE_TESTS"), "1")) assign("safe_api_post", .blocked_post, envir = e)
+    if (!identical(Sys.getenv("DELIB_LIVE_TESTS"), "1")) { assign("safe_api_post", .blocked_post, envir = e); assign("pc_http_get", .blocked_get, envir = e) }
     .test_cache$app_env <- e
   }
   .test_cache$app_env

@@ -26,6 +26,7 @@ WB_DONE     <- c(WB_STATUSES, "skipped")
 WB_MODULES  <- c("config_loader.R", "llm_api.R", "prompt_templates.R", "planner.R", "agent_factory.R",
                  "moderator.R", "knowledge_graph.R", "debate_engine.R", "synthesis_engine.R",
                  "integrity.R", "memory.R", "reports.R", "topic_finder.R", "issue_map.R", "workbench.R", "usage_ledger.R",
+                 "provider_credits.R",   # a provider out of credits is reported to the app
                  # the consensus prompt and its report call the claim engine (cae_for_synthesis ->
                  # cae_present ...): without these, every node's consensus failed in the Workbench process
                  "claim_registry.R", "evidence_grader.R", "claim_adjudicator.R")
@@ -387,6 +388,7 @@ wb_launch <- function(dir, app_dir, keys) {
   env_keys <- unlist(keys)
   if (length(env_keys)) names(env_keys) <- paste0("DELIB_WBKEY_", toupper(names(env_keys)))
   env_keys <- env_keys[nzchar(env_keys)]
+  if (nzchar(Sys.getenv("DELIB_CREDITS_FILE"))) env_keys <- c(env_keys, DELIB_CREDITS_FILE = Sys.getenv("DELIB_CREDITS_FILE"))
   if (identical(Sys.getenv("DELIB_WB_SYNC"), "1")) {
     cfg <- load_config(file.path(app_dir, "config"))
     run_workbench(dir, cfg, keys)
@@ -454,7 +456,6 @@ workbench_report_html <- function(st, m, map_png = NULL) {
   status <- wb_status_of(st, m)
   q_of <- function(id) if (startsWith(id, "S")) m$subs$question[m$subs$id == id] else m$issues$proposition[m$issues$id == id]
   counts <- table(factor(status, levels = c(WB_STATUSES, "failed", "skipped", "pending")))
-  total_cost <- sum(vapply(st$results, function(r) as.numeric(r$cost %||% 0), numeric(1)), na.rm = TRUE)
   sm <- st$summary
   rows <- lapply(m$order, function(id) {
     r <- st$results[[id]] %||% list()
@@ -476,8 +477,7 @@ workbench_report_html <- function(st, m, map_png = NULL) {
       h$p(class = "text-muted",
           paste0("Debate: ", r$mode %||% "?", ", ", r$rounds %||% "?", " rounds, ", r$turns %||% "?", " turns",
                  if (length(r$panel)) paste0(". Panel: ", paste(unlist(r$panel), collapse = "; ")) else "",
-                 if (length(ins)) paste0(". Built on: ", paste(ins, collapse = ", ")) else "",
-                 sprintf(". Cost: $%.4f", as.numeric(r$cost %||% 0)))))
+                 if (length(ins)) paste0(". Built on: ", paste(ins, collapse = ", ")) else "")))   # no cost: reports carry no usage
   })
   img <- if (!is.null(map_png) && file.exists(map_png))
     h$div(class = "kg-landscape", h$h2("The map, by verdict"),
@@ -491,7 +491,7 @@ workbench_report_html <- function(st, m, map_png = NULL) {
                   if (counts[["failed"]] > 0) paste0(", ", counts[["failed"]], " failed") else "")),
       h$p("Each debate received the verdicts of the questions it depends on: settled findings as its working basis, ",
           "contested and unknown ones as open questions to argue conditionally."),
-      h$p(sprintf("Run status: %s. Total cost: $%.4f.", st$run_status %||% "?", total_cost))),
+      h$p(sprintf("Run status: %s.", st$run_status %||% "?"))),
     if (!is.null(sm) && nzchar(sm$overview %||% "")) card("Where the decision stands",
       h$p(sm$overview),
       if (length(sm$hinges)) htmltools::tagList(h$p(h$b("The decision hinges on")), h$ul(lapply(unlist(sm$hinges), h$li))),

@@ -349,7 +349,7 @@ test_that("outputs: table rows, Markdown report with honest limits, cost, estima
   expect_match(md, "# Invention run: Physical product or device")
   expect_match(md, "## Shortlist \\(2\\)"); expect_match(md, "close prior art found")
   expect_match(md, "not that the idea is new"); expect_match(md, "patents")
-  expect_match(md, "cost about \\$0.012")
+  expect_false(grepl("cost about|AI calls", md))                          # reports carry no usage or cost
   expect_gt(inv_cost(inv, CFG$pricing), 0)
   e <- inv_estimate(CFG, inv_seat_plan(iprof(), "deepseek"), JUDGE, 3, 2, TRUE)
   expect_gt(e$calls, 20); expect_lt(e$low, e$high)

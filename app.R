@@ -55,13 +55,16 @@ for (f in c("config_loader.R", "llm_api.R", "prompt_templates.R", "planner.R",
             "synthesis_engine.R", "integrity.R", "memory.R", "ui_helpers.R", "reports.R",
             "topic_finder.R", "issue_map.R", "workbench.R",
             "claim_registry.R", "evidence_grader.R", "claim_adjudicator.R", "methodology_auditor.R", "invention_engine.R", "bg_jobs.R",
-            "speech.R", "ui_prefs.R", "usage_ledger.R", "timings.R", "desktop.R", "rca_engine.R", "problem_engine.R")) {
+            "speech.R", "ui_prefs.R", "usage_ledger.R", "timings.R", "desktop.R", "rca_engine.R", "problem_engine.R", "settings_snapshot.R", "billing.R", "provider_credits.R")) {
   # local = TRUE sources into THIS (the app's) environment. Under runApp the
   # app body runs in its own env, not globalenv -- so sourcing modules/secrets
   # here (rather than into globalenv with local = FALSE) is what lets
   # resolve_api_key() and the server see API_KEYS and the module functions.
   source(file.path(APP_DIR, "R", f), local = TRUE)
 }
+# Where this app's processes note a provider out of credits (R/provider_credits.R):
+# one file per app process, in its own temporary folder.
+if (!nzchar(Sys.getenv("DELIB_CREDITS_FILE"))) Sys.setenv(DELIB_CREDITS_FILE = file.path(tempdir(), "delib_credits.rds"))
 
 # ---- Load configuration + secrets ------------------------------------------
 CONFIG <- load_config(CONFIG_DIR)
@@ -257,7 +260,7 @@ ui <- page_navbar(
     checkboxGroupInput("active_providers", "Active providers",
                        choices = provider_choices(CONFIG),
                        selected = DEFAULT_ACTIVE),
-    actionButton("test_keys_sidebar", "Test keys (disable failing)",
+    actionButton("test_keys_sidebar", "Test keys and credits (turn off failing)",
                  class = "btn-sm btn-outline-secondary", width = "100%"),
     uiOutput("key_test_result_sidebar"),
     selectInput("meta_provider", "Planner / Moderator / Synthesis provider",
@@ -569,6 +572,7 @@ ui <- page_navbar(
         DTOutput("inv_table"),
         div(style = "margin-top:6px;",
             actionButton("inv_toggle", "Add to / remove from shortlist", class = "btn-sm"),
+            downloadButton("inv_pdf", "Report (PDF)", class = "btn-sm"),
             downloadButton("inv_md", "Report (Markdown)", class = "btn-sm"),
             downloadButton("inv_csv", "Ideas (CSV)", class = "btn-sm"),
             actionButton("inv_reset", "New invention run", class = "btn-sm btn-outline-secondary")),
@@ -1169,6 +1173,46 @@ ui <- page_navbar(
     )
   ),
 
+  # ---- Billing (R/billing.R; the user's design, 2026-12-25) -----------------
+  # Fees per stage (INR), the author and the client: every report of a stage
+  # carries them under its title. Saved in prefs/billing.json.
+  nav_panel(
+    "Billing", icon = icon("indian-rupee-sign"),
+    layout_columns(col_widths = c(6, 6),
+      card(card_header("Fee per stage (INR)"), card_body(fillable = FALSE,
+        p(class = "small text-muted", "The cost of each stage's report for the client. It appears under the report's title, in bold, ",
+          "14 pt. Leave a stage empty for no cost line."),
+        layout_columns(col_widths = c(6, 6),
+          numericInput("bill_fee_problem", "Problem", value = NA, min = 0, step = 500, width = "100%"),
+          numericInput("bill_fee_topic", "Topic finding", value = NA, min = 0, step = 500, width = "100%"),
+          numericInput("bill_fee_planner", "Planner", value = NA, min = 0, step = 500, width = "100%"),
+          numericInput("bill_fee_deliberation", "Deliberation", value = NA, min = 0, step = 500, width = "100%"),
+          numericInput("bill_fee_consensus", "Consensus", value = NA, min = 0, step = 500, width = "100%"),
+          numericInput("bill_fee_rootcause", "Root Cause", value = NA, min = 0, step = 500, width = "100%"),
+          numericInput("bill_fee_invention", "Invention", value = NA, min = 0, step = 500, width = "100%"),
+          div()),
+        p(class = "small text-muted", "Reports: Problem -> the problem definition; Topic finding -> the Topic Finder's issues report; ",
+          "Planner -> the plan; Deliberation -> the transcript; Consensus -> the consensus; Root Cause -> the root cause analysis; ",
+          "Invention -> the invention report (PDF and Markdown)."))),
+      card(card_header("Author and client"), card_body(fillable = FALSE,
+        textInput("bill_name", "Author", width = "100%"),
+        textInput("bill_organisation", "Organisation", width = "100%"),
+        layout_columns(col_widths = c(6, 6),
+          textInput("bill_email", "Email", width = "100%"),
+          textInput("bill_phone", "Phone", width = "100%")),
+        textAreaInput("bill_requested_by", "Report requested by (the client)", rows = 2, width = "100%"),
+        div(actionButton("bill_save", "Save", icon = icon("floppy-disk"), class = "btn-sm btn-primary"), uiOutput("bill_status", inline = TRUE))))),
+    layout_columns(col_widths = c(6, 6),
+      card(card_header("Import or export"), card_body(fillable = FALSE,
+        fileInput("bill_import", NULL, buttonLabel = "Import from a text file...", accept = c(".txt", "text/plain"), width = "100%"),
+        downloadButton("bill_export", "Download as a text file", class = "btn-sm"),
+        p(class = "small text-muted", style = "margin-top:8px;",
+          "The downloaded file is the format to import: edit a copy for each client."))),
+      card(card_header("How it looks on a report"), card_body(fillable = FALSE,
+        selectInput("bill_preview_stage", "Report", choices = stats::setNames(names(BILL_STAGES), BILL_STAGES), selected = "consensus"),
+        uiOutput("bill_preview"))))
+  ),
+
   # ---- Settings -----------------------------------------------------------
   nav_panel(
     "Settings", icon = icon("gear"),
@@ -1192,6 +1236,14 @@ ui <- page_navbar(
         DTOutput("ledger_table"),
         div(style = "margin-top:6px;", actionButton("ledger_refresh", "Refresh", class = "btn-sm"),
             downloadButton("dl_ledger", "Full ledger (CSV, one row per request)", class = "btn-sm")))),
+      # R/settings_snapshot.R: every setting of every tab as text, for diagnosing a run.
+      card(card_header("Diagnostics: all settings"), card_body(fillable = FALSE,
+        p(class = "small text-muted", "Every setting of every tab, the participants, the plan, the state of the work, which ",
+          "providers have keys (never the keys), the configuration files and the versions -- as one text file, for finding out ",
+          "why a debate project went wrong. A copy is written automatically to the diagnostics folder each time a deliberation ",
+          "starts, and the report bundle includes one. API keys and email addresses are never written; the topic, background ",
+          "and rules are."),
+        downloadButton("dl_settings", "Download all settings (text file)", class = "btn-sm"))),
       card(card_header("API keys"), card_body(
         # Must match resolve_api_key(): env var > key typed here > keys file.
         p(class = "text-muted", "Each provider's key comes from the first of: an environment variable, a key typed or loaded here, then .secrets/keys.txt. ",
@@ -1207,7 +1259,7 @@ ui <- page_navbar(
           "you open the app here. Anyone who uses this computer account and browser could find them: use it only on your own computer, ",
           "ideally with keys that have a spending limit. Untick to remove them."),
         actionButton("save_keys", "Use these keys", class = "btn-sm"),
-        actionButton("test_keys", "Test keys (disable failing)", class = "btn-sm"),
+        actionButton("test_keys", "Test keys and credits (turn off failing)", class = "btn-sm"),
         uiOutput("key_test_result"),
         hr(),
         actionButton("clear_cache", "Clear response cache", class = "btn-sm"),
@@ -1993,8 +2045,8 @@ server <- function(input, output, session) {
     info <- tf_info(); m <- current_map()
     png <- if (!is.null(m)) tryCatch(map_to_png(m, tempfile(fileext = ".png")), error = function(e) NULL)
     list(info = info, n = nrow(iss),
-         html = topic_report_html(tf$doc, info, iss, cfg, map = m, map_png = png),
-         text = topic_report_text(tf$doc, info, iss, map = m))
+         html = billed_html(topic_report_html(tf$doc, info, iss, cfg, map = m, map_png = png), "topic"),
+         text = billed_text(topic_report_text(tf$doc, info, iss, map = m), "topic"))
   }
 
   output$tf_map_card <- renderUI({
@@ -2404,8 +2456,8 @@ server <- function(input, output, session) {
       title <- paste0("Deliberation Plan: ", trimws(input$topic %||% ""))
       meta <- coord_meta()
       ins <- plan_inputs()
-      pdf_or_text(file, function() .html_doc(title, plan_html(rv$plan, ins), meta = meta),
-                  function() plan_to_text(rv$plan, input$topic %||% "", ins), title = title, subtitle = meta, plain = is.null(rv$plan))
+      pdf_or_text(file, function() billed_html(.html_doc(title, plan_html(rv$plan, ins), meta = meta), "planner"),
+                  function() billed_text(plan_to_text(rv$plan, input$topic %||% "", ins), "planner"), title = title, subtitle = meta, plain = is.null(rv$plan))
     })
 
   output$planner_view <- renderUI({
@@ -3307,6 +3359,7 @@ server <- function(input, output, session) {
     rv$mth_attachments <- list()
     rv$debate_token <- rv$debate_token + 1
     rv$debate_id <- rv$next_debate_id; rv$next_debate_id <- new_debate_id()
+    snapshot_save(paste0("deliberation started, ", rv$debate_id), rv$debate_id)   # the exact settings of this run (diagnostics/)
     rv$usage_log <- Filter(function(r) identical(r$debate_id, rv$debate_id) && identical(r$phase, "preparation"), rv$usage_log)
     rv$stop_requested <- FALSE; rv$running <- TRUE
     log_event("INFO", paste0("Started: mode=", input$mode, ", moderator=", input$moderator,
@@ -4773,7 +4826,13 @@ server <- function(input, output, session) {
   output$inv_md <- downloadHandler(
     filename = function() paste0("invention_", format(Sys.time(), "%Y%m%d_%H%M"), ".md"),
     content = function(file) { inv <- rv$inv; req(inv_present(inv))
-      writeLines(enc2utf8(inv_report_md(inv, inv_cost(inv, cfg$pricing))), file, useBytes = TRUE) })
+      writeLines(enc2utf8(billed_md(inv_report_md(inv), "invention")), file, useBytes = TRUE) })
+  output$inv_pdf <- downloadHandler(
+    filename = function() paste0("invention_", format(Sys.time(), "%Y%m%d_%H%M"), ".pdf"),
+    content = function(file) { inv <- rv$inv; req(inv_present(inv)); ensure_writable(file)
+      md <- inv_report_md(inv)
+      pdf_or_text(file, function() billed_html(inv_report_page(md), "invention"), function() billed_text(md, "invention"),
+                  title = paste("Invention run:", inv$profile$name %||% ""), plain = isTRUE(rv$running)) })
   output$inv_csv <- downloadHandler(
     filename = function() paste0("invention_ideas_", format(Sys.time(), "%Y%m%d_%H%M"), ".csv"),
     content = function(file) { inv <- rv$inv; req(inv_present(inv)); utils::write.csv(inv_ideas_df(inv), file, row.names = FALSE) })
@@ -4948,11 +5007,11 @@ server <- function(input, output, session) {
       }
       quality <- dq()
       pdf_or_text(file,
-        function() consensus_html(input$topic, rv$consensus, meta = meta, plan = plan, kg_png = kg_png, quality = quality,
+        function() billed_html(consensus_html(input$topic, rv$consensus, meta = meta, plan = plan, kg_png = kg_png, quality = quality,
                                   synthesiser = identical(rv$plan$panel %||% "", "five_role"),
-                                  plan_inputs = if (is.null(plan)) NULL else plan_inputs(), cae = rv$cae),
-        function() consensus_to_text(rv$consensus, input$topic, plan = plan, quality = quality,
-                                     plan_inputs = if (is.null(plan)) NULL else plan_inputs(), cae = rv$cae),
+                                  plan_inputs = if (is.null(plan)) NULL else plan_inputs(), cae = rv$cae), "consensus"),
+        function() billed_text(consensus_to_text(rv$consensus, input$topic, plan = plan, quality = quality,
+                                     plan_inputs = if (is.null(plan)) NULL else plan_inputs(), cae = rv$cae), "consensus"),
         title = paste("Consensus:", input$topic), subtitle = meta, plain = isTRUE(rv$running))
       if (!is.null(kg_png)) unlink(kg_png)
     })
@@ -5012,7 +5071,11 @@ server <- function(input, output, session) {
       out_filename(paste0("Deliberation_", gsub("[^A-Za-z0-9]", "_", input$export_format)),
                    fmt$extension %||% "txt")
     },
-    content = function(file) { ensure_writable(file); writeLines(rv$formatted_output, file) })
+    content = function(file) { ensure_writable(file)
+      ext <- cfg_find(cfg$output_formats, input$export_format)$extension %||% "txt"
+      out <- rv$formatted_output
+      out <- switch(ext, md = billed_md(out, "deliberation"), txt = billed_text(out, "deliberation"), out)
+      writeLines(out, file, useBytes = TRUE) })
   # Moderator-comments block for text/markdown transcripts, when requested.
   mod_comments <- function() if (isTRUE(input$include_moderator_in_transcript)) moderator_comments_text(rv$history) else ""
   incl_mod     <- function() isTRUE(input$include_moderator_in_transcript)
@@ -5028,21 +5091,21 @@ server <- function(input, output, session) {
     content = function(file) {
       meta <- coord_meta()
       ok <- if (isTRUE(rv$running)) FALSE else
-        tryCatch({ html_to_pdf(debate_html(input$topic, rv$history, meta = meta, moderator = incl_mod()), file); TRUE },
+        tryCatch({ html_to_pdf(billed_html(debate_html(input$topic, rv$history, meta = meta, moderator = incl_mod()), "deliberation"), file); TRUE },
                  error = function(e) FALSE)
       if (!ok) {
         body_txt <- export_txt(rv$history)
         # "\f" starts the moderator comments on a fresh page in the text PDF.
         if (incl_mod()) body_txt <- paste0(body_txt, "\n\f\n", moderator_comments_text(rv$history))
-        text_to_pdf(body_txt, file, title = paste("Deliberation:", input$topic), subtitle = meta)
+        text_to_pdf(billed_text(body_txt, "deliberation"), file, title = paste("Deliberation:", input$topic), subtitle = meta)
       }
     })
   output$dl_txt <- downloadHandler(function() out_filename("Deliberation", "txt"), function(file) {
     ensure_writable(file)
-    writeLines(paste0(export_txt(rv$history), mod_comments()), file) })
+    writeLines(billed_text(paste0(export_txt(rv$history), mod_comments()), "deliberation"), file) })
   output$dl_md  <- downloadHandler(function() out_filename("Deliberation", "md"), function(file) {
     ensure_writable(file)
-    writeLines(paste0(export_markdown(input$topic, rv$history), mod_comments()), file) })
+    writeLines(billed_md(paste0(export_markdown(input$topic, rv$history), mod_comments()), "deliberation"), file, useBytes = TRUE) })
   output$dl_json <- downloadHandler(function() out_filename("Deliberation", "json"), function(file) {
     ensure_writable(file)
     writeLines(as.character(export_json(input$topic, rv$history, rv$kg, rv$analytics, rv$plan, rv$consensus)), file) })
@@ -5148,6 +5211,7 @@ server <- function(input, output, session) {
   }, ignoreInit = TRUE)
 
   key_test <- reactiveVal(NULL)
+  credit_handled <- character(0)   # out-of-credits notes already acted on in this session
 
   # Ping every active provider; then DESELECT any whose key failed so a broken
   # provider can't silently poison a run. Shared by the sidebar button and the
@@ -5163,18 +5227,26 @@ server <- function(input, output, session) {
     res <- withProgress(message = "Testing keys...", value = 0, {
       lapply(seq_along(provs), function(i) {
         p <- provs[i]; incProgress(1 / length(provs), detail = provider_by_id(cfg, p)$label)
-        r <- llm_chat(cfg, p, ping, resolve_api_key(cfg, p, rv$ui_keys),
-                      max_tokens = 768, temperature = 0, reasoning_effort = NULL, use_cache = FALSE)
+        key <- resolve_api_key(cfg, p, rv$ui_keys)
+        bal <- tryCatch(provider_balance(provider_by_id(cfg, p), key), error = function(e) NULL)   # free, where offered
+        r <- llm_chat(cfg, p, ping, key, max_tokens = 768, temperature = 0, reasoning_effort = NULL, use_cache = FALSE)
         log_event("API", paste0("key test | ", p, "/", r$model %||% "?", " | ",
                                 if (isTRUE(r$ok)) "OK" else paste0("FAILED: ", r$error %||% "unknown error")))
         log_usage("key test", p, r$model, r$usage, r$cached)
-        list(id = p, label = provider_by_id(cfg, p)$label, ok = isTRUE(r$ok),
-             msg = if (isTRUE(r$ok)) "working" else (r$error %||% "unknown error"))
+        kind <- if (isTRUE(r$ok)) "" else provider_failure_kind(r$error)
+        if (isTRUE(r$ok) && isTRUE(bal$ok) && isFALSE(bal$available)) kind <- "credits"      # answered, but the balance is spent
+        if (identical(kind, "")) credit_clear(p)                                              # working again: forget an old flag
+        list(id = p, label = provider_by_id(cfg, p)$label, ok = identical(kind, ""), kind = kind,
+             balance = if (isTRUE(bal$ok)) bal$text else "",
+             msg = if (identical(kind, "")) "working" else (r$error %||% "the balance is used up"))
       })
     })
     key_test(res)
-    # Prune providers whose key did not work.
-    failing <- vapply(res, function(x) if (isTRUE(x$ok)) NA_character_ else (x$id %||% NA_character_), character(1))
+    # What the test found is reported here; the watcher below need not repeat it.
+    fl <- credit_flags(); credit_handled <<- unique(c(credit_handled, vapply(names(fl), function(p) credit_tag(p, fl[[p]]), "")))
+    # Prune providers whose key did not work -- but not one that was only rate
+    # limited: that passes, and the calls retry it.
+    failing <- vapply(res, function(x) if (isTRUE(x$ok) || identical(x$kind, "rate_limit")) NA_character_ else (x$id %||% NA_character_), character(1))
     failing <- failing[!is.na(failing)]
     if (length(failing) > 0) {
       updateCheckboxGroupInput(session, "active_providers", selected = setdiff(provs, failing))
@@ -5184,9 +5256,9 @@ server <- function(input, output, session) {
       if (input$meta_provider %in% failing && length(working) > 0) {
         updateSelectInput(session, "meta_provider", selected = working[1])
       }
-      lbls <- vapply(failing, function(id) provider_by_id(cfg, id)$label, character(1))
-      showNotification(paste0("Disabled non-working provider(s): ", paste(lbls, collapse = ", "), "."),
-                       type = "warning", duration = 8)
+      lbls <- vapply(failing, function(id) { x <- Filter(function(r) identical(r$id, id), res)[[1]]
+        paste0(provider_by_id(cfg, id)$label, " (", PC_KINDS[[x$kind %||% "other"]] %||% "failed", ")") }, character(1))
+      showNotification(paste0("Turned off: ", paste(lbls, collapse = ", "), "."), type = "warning", duration = 10)
     } else {
       showNotification("All active providers are working.", type = "message")
     }
@@ -5199,10 +5271,38 @@ server <- function(input, output, session) {
   render_key_test <- function() {
     res <- key_test(); if (is.null(res)) return(NULL)
     tags$div(style = "margin-top:6px;", lapply(res, function(r) {
-      if (isTRUE(r$ok)) tags$div(style = "color:#1a7f37;font-size:88%;", paste0("✓ ", r$label, ": ", r$msg))
-      else tags$div(style = "color:#b00020;font-size:88%;", title = r$msg, paste0("✗ ", r$label, ": ", substr(r$msg, 1, 140)))
+      bal <- if (nzchar(r$balance %||% "")) paste0(" (balance ", r$balance, ")") else ""
+      if (isTRUE(r$ok)) tags$div(style = "color:#1a7f37;font-size:88%;", paste0("✓ ", r$label, ": ", r$msg, bal))
+      else if (identical(r$kind, "rate_limit")) tags$div(style = "color:#9a6700;font-size:88%;", title = r$msg,
+        paste0("\u26a0 ", r$label, ": rate limited just now (temporary) -- left on"))
+      else tags$div(style = "color:#b00020;font-size:88%;", title = r$msg,
+        paste0("✗ ", r$label, ": ", if (!is.null(r$kind) && nzchar(r$kind)) paste0(PC_KINDS[[r$kind]], " -- turned off", bal, ". ") else "",
+               substr(r$msg, 1, 140)))
     }))
   }
+  # A provider that ran out of credits during any work (a debate, a job, the
+  # Workbench) is turned off, with a note saying so (R/provider_credits.R).
+  # Only for the key that ran out: a session using another key for it is not affected.
+  credit_turn_off <- function() {
+    fl <- credit_flags(); if (!length(fl)) return(invisible())
+    for (p in names(fl)) {
+      f <- fl[[p]]; tag <- credit_tag(p, f)
+      if (tag %in% credit_handled) next
+      credit_handled <<- c(credit_handled, tag)
+      if (nzchar(f$key_fp %||% "") && !identical(f$key_fp, pc_key_fp(resolve_api_key(cfg, p, rv$ui_keys)))) next
+      provs <- isolate(input$active_providers) %||% character(0)
+      lbl <- provider_by_id(cfg, p)$label %||% p
+      log_event("WARN", paste0(lbl, " is out of credits: ", f$error))
+      if (!p %in% provs) next
+      working <- setdiff(provs, p)
+      updateCheckboxGroupInput(session, "active_providers", selected = working)
+      if (identical(isolate(input$meta_provider), p) && length(working)) updateSelectInput(session, "meta_provider", selected = working[1])
+      showNotification(paste0(lbl, " has run out of credits, so it has been turned off. Its reply: \u201c", substr(f$error, 1, 160),
+                              "\u201d. Add credits, then tick it again (or use Test keys and credits)."), type = "error", duration = NULL)
+    }
+    invisible()
+  }
+  observe({ invalidateLater(3000); credit_turn_off() })
   output$key_test_result <- renderUI(render_key_test())
   output$key_test_result_sidebar <- renderUI(render_key_test())
   observeEvent(input$clear_cache, { llm_cache_clear(); showNotification("Cache cleared.", type = "message") })
@@ -5550,7 +5650,7 @@ server <- function(input, output, session) {
     content = function(file) {
       ensure_writable(file)
       r <- rv$rca
-      pdf_or_text(file, function() rca_report_html(r), function() rca_report_text(r), title = "Root cause analysis",
+      pdf_or_text(file, function() billed_html(rca_report_html(r), "rootcause"), function() billed_text(rca_report_text(r), "rootcause"), title = "Root cause analysis",
                   subtitle = input$topic %||% "", plain = isTRUE(rv$running) || !rca_present(r) || !length(r$analyses))
     })
 
@@ -5596,7 +5696,7 @@ server <- function(input, output, session) {
     span(class = "small text-muted", sprintf(" Saved as \u201c%s\u201d; saved again after each round.", p$name))
   })
   observeEvent(input$prob_save, {
-    p <- rv$prob
+    p <- prob_now(rv$prob)
     txt <- trimws(input$prob_text %||% "")
     if (!prob_present(p)) { if (!nzchar(txt)) { showNotification("Write the problem first.", type = "warning"); return() }
                             p <- prob_new(txt, input$prob_background %||% "") }
@@ -5659,6 +5759,7 @@ server <- function(input, output, session) {
     }
     cost <- rca_cost(jrows, r$usage, cfg)
     r$cost <- if (identical(what, "refine")) rca_cost_add(isolate(rv$prob)$cost, cost) else cost
+    r$pending <- NULL                                   # the answers typed in Clarify are now in r$answered
     r$usage <- list()
     saved <- if (nzchar(r$name %||% "")) tryCatch({ f <- prob_save(r, r$name, prob_dir(APP_DIR)); r$saved_at <- Sys.time(); TRUE },
                                                   error = function(e) { log_event("WARN", paste("Problem definition not saved:", conditionMessage(e))); FALSE }) else FALSE
@@ -5686,20 +5787,29 @@ server <- function(input, output, session) {
   output$prob_clarify <- renderUI({
     rv$prob_rev; p <- isolate(rv$prob)
     if (!prob_analysed(p)) return(p(class = "text-muted", "No analysis yet: write the problem and press 'Analyse the problem'."))
-    am <- p$analysis$ambiguities
+    am <- p$analysis$ambiguities; typed <- prob_pending_for(p)
     tagList(
       if (!length(am)) p(class = "small", "No ambiguous wording found.") else
         tagList(p(class = "small", "Answer what you can; leave the rest blank. Your answers are treated as authoritative."),
           lapply(seq_along(am), function(k) { x <- am[[k]]
             div(style = "margin-bottom:6px;",
                 textInput(paste0("prob_ans_", k), HTML(paste0("&ldquo;<b>", htmltools::htmlEscape(x$quote), "</b>&rdquo; -- ",
-                                                             htmltools::htmlEscape(x$question))), width = "100%",
+                                                             htmltools::htmlEscape(x$question))), value = typed[k], width = "100%",
                           placeholder = if (length(x$readings)) paste("e.g.", paste(x$readings, collapse = " / ")) else "")) })),
       textAreaInput("prob_corrections", "Anything else to correct? (for example: out of scope -- urban clinics)", rows = 2, width = "100%"),
       div(actionButton("prob_refine", "Refine with my answers", class = "btn-sm btn-primary"),
           span(class = "small text-muted", sprintf(" 1 AI call, roughly $%.3f. Your table edits are included.",
                prob_estimate(cfg, list(drafter = list(provider = input$prob_drafter %||% "")), refine = TRUE)$high))))
   })
+  # The record with the answers typed in Clarify but not yet refined: the report,
+  # a saved definition and a session carry them.
+  prob_now <- function(p = isolate(rv$prob)) {
+    if (!prob_analysed(p)) return(p)
+    am <- p$analysis$ambiguities %||% list()
+    if (length(am) && any(vapply(seq_along(am), function(k) !is.null(isolate(input[[paste0("prob_ans_", k)]])), TRUE)))
+      p <- prob_with_pending(p, vapply(seq_along(am), function(k) isolate(input[[paste0("prob_ans_", k)]]) %||% "", ""))
+    p
+  }
   observeEvent(input$prob_refine, {
     p <- rv$prob; if (!prob_analysed(p)) return()
     am <- p$analysis$ambiguities
@@ -5871,12 +5981,152 @@ server <- function(input, output, session) {
     filename = function() out_filename("Problem definition", "pdf"),
     content = function(file) {
       ensure_writable(file)
-      p <- rv$prob
+      p <- prob_now(rv$prob)
       if (!prob_analysed(p)) { text_to_pdf("No problem definition yet.", file, title = "Problem definition"); return() }
       p$analysis$statement <- trimws(input$prob_statement_edit %||% p$analysis$statement)
       p$analysis <- prob_check(p$analysis)
-      pdf_or_text(file, function() prob_report_html(p), function() prob_report_text(p), title = "Problem definition", subtitle = p$original)
+      pdf_or_text(file, function() billed_html(prob_report_html(p), "problem"), function() billed_text(prob_report_text(p), "problem"),
+                  title = "Problem definition", subtitle = p$original)
     })
+
+  # ---- Billing tab (R/billing.R) -------------------------------------------------------
+  # The saved details fill the tab when it opens; every change is saved again
+  # (prefs/billing.json). Each stage's report gets them under its title.
+  bill_file <- billing_file(APP_DIR)
+  bill_saved <- reactiveVal(billing_read(bill_file))
+  bill_saved_at <- reactiveVal(NULL)
+  bill_fill <- function(b) {
+    for (k in names(BILL_STAGES)) updateNumericInput(session, paste0("bill_fee_", k), value = if (is.na(b$fees[[k]])) NA else b$fees[[k]])
+    for (k in names(BILL_AUTHOR)) updateTextInput(session, paste0("bill_", k), value = b$author[[k]])
+    updateTextAreaInput(session, "bill_requested_by", value = b$requested_by)
+  }
+  bill_fill(isolate(bill_saved()))
+  bill_now <- reactive(billing_clean(list(
+    fees = stats::setNames(lapply(names(BILL_STAGES), function(k) input[[paste0("bill_fee_", k)]]), names(BILL_STAGES)),
+    author = stats::setNames(lapply(names(BILL_AUTHOR), function(k) input[[paste0("bill_", k)]]), names(BILL_AUTHOR)),
+    requested_by = input$bill_requested_by)))
+  # Saved as soon as the typing pauses, by the Save button, and when the page
+  # closes. Nothing is written until the tab has shown the saved details (or the
+  # user has changed something): the tab's first, empty values never overwrite the file.
+  bill_ready <- reactiveVal(FALSE)
+  bill_store <- function(b, quiet = TRUE) {
+    if (identical(b, isolate(bill_saved()))) { if (!quiet) showNotification("Billing details saved.", type = "message"); return(invisible(TRUE)) }
+    ok <- isTRUE(billing_write(b, bill_file))
+    if (ok) { bill_saved(b); bill_saved_at(Sys.time()); if (!quiet) showNotification("Billing details saved.", type = "message") }
+    else showNotification("The billing details could not be saved.", type = "error")
+    invisible(ok)
+  }
+  bill_settled <- debounce(bill_now, 300)
+  observeEvent(bill_settled(), {
+    b <- bill_settled()
+    if (!bill_ready()) { if (identical(b, bill_saved())) bill_ready(TRUE); return() }
+    bill_store(b)
+  })   # the first run counts too: with no saved details the empty tab already matches them
+  observeEvent(input$bill_save, { bill_ready(TRUE); bill_store(bill_now(), quiet = FALSE) })
+  session$onSessionEnded(function() {
+    b <- tryCatch(isolate(bill_now()), error = function(e) NULL)
+    if (!is.null(b) && isTRUE(isolate(bill_ready())) && !identical(b, isolate(bill_saved()))) billing_write(b, bill_file)
+  })
+  output$bill_status <- renderUI({
+    at <- bill_saved_at()
+    p(class = "small text-muted", if (is.null(at)) "Changes are saved automatically, on this computer only."
+                                  else paste0("Saved automatically at ", format(at, "%H:%M:%S"), ", on this computer only."))
+  })
+  observeEvent(input$bill_import, {
+    path <- input$bill_import$datapath[1] %||% ""; on.exit(if (nzchar(path)) unlink(path), add = TRUE)
+    if (!nzchar(path) || !file.exists(path)) return()
+    if (isTRUE(file.size(path) > 64 * 1024)) { showNotification("That file is too large to be a billing file.", type = "error"); return() }
+    r <- billing_parse_text(readLines(path, warn = FALSE, encoding = "UTF-8"), bill_now())
+    if (!r$read) { showNotification(paste0("Nothing usable in that file. ", paste(utils::head(r$problems, 3), collapse = "; ")), type = "error", duration = 10); return() }
+    bill_ready(TRUE); bill_fill(r$billing)
+    showNotification(paste0(r$read, " setting", if (r$read == 1) "" else "s", " imported.",
+                            if (length(r$problems)) paste0(" Skipped: ", paste(utils::head(r$problems, 3), collapse = "; "),
+                                                           if (length(r$problems) > 3) " ..." else "") else ""),
+                     type = if (length(r$problems)) "warning" else "message", duration = 10)
+  })
+  output$bill_export <- downloadHandler(
+    filename = function() out_filename("Billing", "txt"),
+    content = function(file) writeLines(enc2utf8(billing_to_text(bill_now())), file, useBytes = TRUE))
+  output$bill_preview <- renderUI({
+    h <- billing_block_html(bill_now(), input$bill_preview_stage %||% "consensus")
+    if (!nzchar(h)) p(class = "text-muted small", "Nothing to show yet: enter a fee, the author or the client.") else HTML(h)
+  })
+  # On every report: the block for its stage, under the title -- but not on a
+  # placeholder ("No consensus generated", an empty transcript): nothing to bill.
+  bill_stage_done <- function(stage) isolate(switch(stage,
+    problem = prob_analysed(rv$prob), topic = !is.null(tf$issues) && nrow(tf$issues) > 0, planner = !is.null(rv$plan),
+    deliberation = length(rv$history) > 0, consensus = !is.null(rv$consensus),
+    rootcause = rca_present(rv$rca) && length(rv$rca$analyses) > 0, invention = inv_present(rv$inv), FALSE))
+  bill_for <- function(stage, fmt) if (bill_stage_done(stage)) fmt(isolate(bill_now()), stage) else character(0)
+  billed_html <- function(html, stage) with_billing(html, paste(bill_for(stage, billing_block_html), collapse = ""))
+  billed_text <- function(text, stage) with_billing_text(text, bill_for(stage, billing_block_text))
+  billed_md   <- function(md, stage) with_billing_md(md, bill_for(stage, billing_block_md))
+
+  # ---- settings snapshot (R/settings_snapshot.R) -------------------------------------
+  # Every setting of every tab, plus what the tabs do not show, as text -- for
+  # finding out why a debate project went wrong. Never a key or an email.
+  SNAP_TAB_MAP <- tryCatch(snapshot_tab_map(readLines(file.path(APP_DIR, "app.R"), warn = FALSE), APP_TABS), error = function(e) character(0))
+  snapshot_now <- function(reason = "downloaded from Settings") {
+    vals <- isolate(reactiveValuesToList(input))
+    ui <- isolate(rv$ui_keys) %||% list()
+    key_lines <- vapply(cfg$providers, function(p) {
+      kn <- p$key_name %||% p$id
+      src <- if (!isTRUE(p$needs_key)) "needs no key"
+             else if (nzchar(Sys.getenv(p$key_env %||% ""))) "key set (environment variable)"
+             else if (nzchar(ui[[kn]] %||% "")) "key set (typed, loaded or remembered this session)"
+             else if (nzchar((if (exists("API_KEYS")) API_KEYS else list())[[kn]] %||% "")) "key set (keys file)"
+             else "no key"
+      sprintf("%-12s %s; default model %s; chosen %s", p$id, src, p$default_model %||% "?", model_for(p$id) %||% "(default)")
+    }, "")
+    ag <- isolate(rv$agents) %||% list()
+    agent_lines <- if (length(ag)) vapply(seq_along(ag), function(k) { a <- ag[[k]]
+      sprintf("%d. %s -- role %s; provider %s (model %s); reasoning %s; evidence %s; rules %s%s",
+              k, a$name %||% "?", a$role %||% "?", a$provider %||% "?", model_for(a$provider %||% "") %||% "default",
+              a$reasoning %||% "?", a$evidence %||% "?", if (isTRUE(a$apply_rules)) (if (nzchar(a$rules %||% "")) "own" else "the Planner's") else "none",
+              if (isTRUE(a$seeded)) " (placeholder roster)" else "") }, "") else "(no participants yet)"
+    pl <- isolate(rv$plan)
+    plan_lines <- if (is.null(pl)) "(no plan yet)" else
+      c(sprintf("panel design %s; source %s; recommended mode %s, moderator %s; %d experts; %d dimensions; %d questions",
+                pl$panel %||% "?", pl$source %||% "?", pl$recommended_mode %||% "?", pl$recommended_moderator %||% "?",
+                length(pl$experts), length(pl$dimensions), length(pl$debate_questions)))
+    hist <- isolate(rv$history) %||% list()
+    cae <- isolate(rv$cae); rca <- isolate(rv$rca); prb <- isolate(rv$prob); inv <- isolate(rv$inv)
+    running <- names(Filter(Negate(is.null), isolate(jobs$list) %||% list()))
+    work_lines <- c(
+      sprintf("debate id %s; %d turns over %d round(s); running now: %s", isolate(rv$debate_id) %||% "(none)", length(hist),
+              length(unique(vapply(hist, function(h) as.integer(h$round %||% NA), 0L))), if (isTRUE(isolate(rv$running))) "yes" else "no"),
+      sprintf("consensus: %s; claim adjudication: %s", if (is.null(isolate(rv$consensus))) "no" else "yes",
+              if (cae_present(cae)) sprintf("%d claims", length(cae$claims)) else "no"),
+      sprintf("Root Cause: %s", if (rca_present(rca)) sprintf("%d effects, %d analysed", length(rca$effects), length(rca$analyses)) else "no"),
+      sprintf("Problem definition: %s", if (prob_analysed(prb)) sprintf("\u201c%s\u201d, %d round(s)%s", substr(prb$analysis$statement, 1, 90),
+              length(prb$iterations %||% list()), if (nzchar(prb$name %||% "")) paste0(", saved as ", prb$name) else "") else "no"),
+      sprintf("Invention run: %s", if (inv_present(inv)) sprintf("%s, %d ideas", inv$type %||% "?", length(inv$ideas %||% list())) else "no"),
+      sprintf("background jobs running: %s", if (length(running)) paste(running, collapse = ", ") else "none"))
+    prefs <- tryCatch(read_ui_prefs()$visible_tabs, error = function(e) character(0))
+    header <- c(sprintf("Written: %s (%s)", format(Sys.time(), "%Y-%m-%d %H:%M:%S %Z"), reason),
+                sprintf("App: %s", snapshot_app_version(APP_DIR)),
+                sprintf("R %s.%s on %s; shiny %s, bslib %s, htmltools %s, httr2 %s", R.version$major, R.version$minor,
+                        utils::sessionInfo()$running %||% R.version$platform, utils::packageVersion("shiny"), utils::packageVersion("bslib"),
+                        utils::packageVersion("htmltools"), utils::packageVersion("httr2")),
+                sprintf("arXiv lookups: %s", if (source_arxiv_on()) "on" else "off"))
+    snapshot_text(vals, SNAP_TAB_MAP, tabs = APP_TABS, header = header,
+                  sections = list(`Providers and keys (never the keys themselves)` = key_lines, `Participants (the roster)` = agent_lines,
+                                  `Plan` = plan_lines, `The work so far` = work_lines,
+                                  `Tabs shown` = if (length(prefs)) paste(prefs, collapse = ", ") else "(all)",
+                                  `Configuration files` = snapshot_config_files(CONFIG_DIR)))
+  }
+  output$dl_settings <- downloadHandler(
+    filename = function() out_filename("Settings", "txt"),
+    content = function(file) { ensure_writable(file); writeLines(snapshot_now("downloaded from Settings"), file, useBytes = TRUE) })
+  # Written by the app itself when a deliberation starts: the exact settings of that run.
+  snapshot_save <- function(reason, tag) {
+    d <- snapshot_dir(APP_DIR)
+    f <- file.path(d, paste0("settings_", gsub("[^A-Za-z0-9_-]", "_", tag), ".txt"))
+    ok <- tryCatch({ dir.create(d, recursive = TRUE, showWarnings = FALSE); writeLines(snapshot_now(reason), f, useBytes = TRUE); TRUE },
+                   error = function(e) { log_event("WARN", paste("Settings snapshot not written:", conditionMessage(e))); FALSE })
+    if (ok) log_event("INFO", paste0("Settings snapshot written: ", f))
+    invisible(if (ok) f else NULL)
+  }
 
   # Shared save routine (used by the Home button and the Debate Setup copy).
   # The full, reloadable debate state -- shared by "Save debate" (-> sessions/)
@@ -5895,7 +6145,8 @@ server <- function(input, output, session) {
       cae = rv$cae,   # claim adjudication (NULL if never adjudicated)
       inv = rv$inv,   # the invention run (NULL if none); documents are not saved
       rca = rv$rca,   # the Root Cause tab: effects and their analyses (NULL if none)
-      prob = rv$prob, # the Problem tab: the problem definition (NULL if none)
+      prob = prob_now(rv$prob), # the Problem tab: the problem definition (NULL if none), with answers typed in Clarify
+      billing_requested_by = input$bill_requested_by %||% "",   # the client this debate's reports are for
       # ---- full configuration ----
       config = list(
         active_providers = input$active_providers, meta_provider = input$meta_provider,
@@ -5937,19 +6188,19 @@ server <- function(input, output, session) {
     fp <- function(name) file.path(folder, name)
 
     # -- transcript (md / txt / pdf) --
-    put("transcript.md",  writeLines(paste0(export_markdown(topic, rv$history), mod_comments()), fp("transcript.md")))
-    put("transcript.txt", writeLines(paste0(export_txt(rv$history), mod_comments()), fp("transcript.txt")))
+    put("transcript.md",  writeLines(billed_md(paste0(export_markdown(topic, rv$history), mod_comments()), "deliberation"), fp("transcript.md"), useBytes = TRUE))
+    put("transcript.txt", writeLines(billed_text(paste0(export_txt(rv$history), mod_comments()), "deliberation"), fp("transcript.txt"), useBytes = TRUE))
     put("transcript.pdf", {
       # Skip headless-Chrome (chromote) while a run is in progress -- it can
       # collide with the live render; fall back to the base-R text PDF. Mirrors
       # the download handlers.
       ok <- if (isTRUE(rv$running)) FALSE else
-        tryCatch({ html_to_pdf(debate_html(topic, rv$history, meta = meta, moderator = incl_mod()), fp("transcript.pdf")); TRUE },
+        tryCatch({ html_to_pdf(billed_html(debate_html(topic, rv$history, meta = meta, moderator = incl_mod()), "deliberation"), fp("transcript.pdf")); TRUE },
                  error = function(e) FALSE)
       if (!ok) {
         body_txt <- export_txt(rv$history)
         if (incl_mod()) body_txt <- paste0(body_txt, "\n\f\n", moderator_comments_text(rv$history))
-        text_to_pdf(body_txt, fp("transcript.pdf"), title = paste("Deliberation:", topic), subtitle = meta)
+        text_to_pdf(billed_text(body_txt, "deliberation"), fp("transcript.pdf"), title = paste("Deliberation:", topic), subtitle = meta)
       }
     })
     # -- data --
@@ -5957,36 +6208,40 @@ server <- function(input, output, session) {
     put("analytics.csv",    utils::write.csv(export_csv_history(rv$history), fp("analytics.csv"), row.names = FALSE))
     # -- plan (if present) --
     if (!is.null(rv$plan))
-      put("plan.txt", writeLines(plan_to_text(rv$plan, topic), fp("plan.txt")))
+      put("plan.txt", writeLines(billed_text(plan_to_text(rv$plan, topic), "planner"), fp("plan.txt"), useBytes = TRUE))
     # -- consensus (if present) --
     if (!is.null(rv$consensus)) {
       cp <- tryCatch(consensus_plan(), error = function(e) NULL)
-      put("consensus.txt", writeLines(consensus_to_text(rv$consensus, topic, plan = cp, cae = rv$cae), fp("consensus.txt")))
+      put("consensus.txt", writeLines(billed_text(consensus_to_text(rv$consensus, topic, plan = cp, cae = rv$cae), "consensus"), fp("consensus.txt"), useBytes = TRUE))
       put("consensus.pdf", {
-        pdf_or_text(fp("consensus.pdf"), function() consensus_html(topic, rv$consensus, meta = meta, plan = cp, cae = rv$cae),
-                    function() consensus_to_text(rv$consensus, topic, plan = cp, cae = rv$cae),
+        pdf_or_text(fp("consensus.pdf"), function() billed_html(consensus_html(topic, rv$consensus, meta = meta, plan = cp, cae = rv$cae), "consensus"),
+                    function() billed_text(consensus_to_text(rv$consensus, topic, plan = cp, cae = rv$cae), "consensus"),
                     title = paste("Consensus:", topic), subtitle = meta, plain = isTRUE(rv$running))
       })
     }
     # -- the Root Cause tab's analyses, if any --
     if (rca_present(rv$rca) && length(rv$rca$analyses)) {
       put("root_cause.pdf", {
-        pdf_or_text(fp("root_cause.pdf"), function() rca_report_html(rv$rca), function() rca_report_text(rv$rca),
+        pdf_or_text(fp("root_cause.pdf"), function() billed_html(rca_report_html(rv$rca), "rootcause"), function() billed_text(rca_report_text(rv$rca), "rootcause"),
                     title = "Root cause analysis", subtitle = topic, plain = isTRUE(rv$running))
       })
     }
     # -- the Problem tab's definition, if any --
     if (prob_analysed(rv$prob)) {
       put("problem_definition.pdf", {
-        pdf_or_text(fp("problem_definition.pdf"), function() prob_report_html(rv$prob), function() prob_report_text(rv$prob),
+        pdf_or_text(fp("problem_definition.pdf"), function() billed_html(prob_report_html(prob_now()), "problem"), function() billed_text(prob_report_text(prob_now()), "problem"),
                     title = "Problem definition", subtitle = rv$prob$original, plain = isTRUE(rv$running))
       })
     }
+    # -- every setting, as text (never a key) --
+    put("settings.txt", writeLines(snapshot_now("report bundle"), fp("settings.txt"), useBytes = TRUE))
     # -- full reloadable session --
     put("debate.rds", saveRDS(session_state(), fp("debate.rds")))
-    # -- every AI request of this debate (preparation included), as recorded --
+    # No usage.csv, and no cost or usage in manifest.json: the bundle goes to the
+    # client and carries no AI-call usage or cost (the user's request, 2026-12-25).
+    # The cost stays in reports/index.csv (your own log, outside the bundles) and
+    # in the usage ledger in Settings.
     udf <- tryCatch(usage_to_df(rv$usage_log, cfg$pricing), error = function(e) NULL)
-    if (!is.null(udf)) put("usage.csv", utils::write.csv(udf, fp("usage.csv"), row.names = FALSE))
 
     rounds <- if (length(rv$history)) max(vapply(rv$history, function(h) as.integer(h$round), integer(1))) else 0L
     cost   <- if (is.null(udf)) NA_real_ else sum(udf$cost, na.rm = TRUE)
@@ -5995,15 +6250,7 @@ server <- function(input, output, session) {
     write_report_manifest(folder, list(
       topic = topic, saved_at = now, coordinator = input$coordinator %||% "",
       mode = input$mode, moderator = input$moderator, agents = length(rv$agents),
-      rounds = rounds, estimated_cost_usd = if (is.na(cost)) NULL else round(cost, 6),
-      debate_id = rv$debate_id %||% "",
-      usage = if (is.null(udf)) NULL else list(
-        requests = nrow(udf), cost_usd = round(cost, 6),
-        preparation_cost_usd = round(sum(udf$cost[udf$phase %in% "preparation"], na.rm = TRUE), 6),
-        input_tokens = sum(udf$prompt_tokens, na.rm = TRUE), cached_input_tokens = sum(udf$cached_prompt_tokens, na.rm = TRUE),
-        output_tokens = sum(udf$completion_tokens, na.rm = TRUE), reasoning_tokens = sum(udf$reasoning_tokens, na.rm = TRUE),
-        usage_not_reported = sum(udf$status %in% "no_usage_reported"),
-        unpriced_requests = sum(!udf$priced & !udf$status %in% c("app_cache", "failed"), na.rm = TRUE)),
+      rounds = rounds, debate_id = rv$debate_id %||% "",
       files = as.list(files)))
     tryCatch(append_report_index(REPORTS_DIR, data.frame(
       saved_at = now, topic = topic, mode = input$mode %||% "", moderator = input$moderator %||% "",
@@ -6077,6 +6324,7 @@ server <- function(input, output, session) {
     if (job_running("rca")) job_cancel("rca")
     rv$rca <- if (rca_present(state$rca)) state$rca else NULL
     rv$rca_edit <- NULL; rv$rca_sel_ids <- character(0); rv$rca_focus <- NULL
+    if (nzchar(state$billing_requested_by %||% "")) updateTextAreaInput(session, "bill_requested_by", value = state$billing_requested_by)
     # The Problem tab's definition (none in sessions saved before it).
     if (job_running("prob")) job_cancel("prob")
     rv$prob <- if (prob_present(state$prob)) state$prob else NULL

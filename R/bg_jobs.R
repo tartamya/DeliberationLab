@@ -20,7 +20,7 @@
 BG_MODULES <- c("config_loader.R", "llm_api.R", "prompt_templates.R", "planner.R", "agent_factory.R",
                 "moderator.R", "knowledge_graph.R", "debate_engine.R", "synthesis_engine.R",
                 "integrity.R", "memory.R", "reports.R", "topic_finder.R", "issue_map.R", "workbench.R",
-                "claim_registry.R", "evidence_grader.R", "claim_adjudicator.R", "methodology_auditor.R", "invention_engine.R", "rca_engine.R", "problem_engine.R", "bg_jobs.R", "usage_ledger.R")
+                "claim_registry.R", "evidence_grader.R", "claim_adjudicator.R", "methodology_auditor.R", "invention_engine.R", "rca_engine.R", "problem_engine.R", "bg_jobs.R", "usage_ledger.R", "provider_credits.R")
 
 #' A placeholder for a secret, resolved inside the job from its environment.
 bg_secret <- function(name) structure(list(name = name), class = "bg_secret")
@@ -101,6 +101,8 @@ bg_start <- function(task, args, secrets = character(0), app_dir = .app_dir(), l
   # Settings the job's lookups follow (Settings > Source checks): passed on
   # explicitly rather than relying on the child inheriting them.
   if (nzchar(Sys.getenv("DELIB_ARXIV"))) env <- c(env, DELIB_ARXIV = Sys.getenv("DELIB_ARXIV"))
+  # Where a job notes a provider out of credits, for the app to see (R/provider_credits.R).
+  if (nzchar(Sys.getenv("DELIB_CREDITS_FILE"))) env <- c(env, DELIB_CREDITS_FILE = Sys.getenv("DELIB_CREDITS_FILE"))
   if (identical(Sys.getenv("DELIB_BG_SYNC"), "1")) {
     # In-process: set the secrets just for the call, then restore.
     old <- if (length(env)) Sys.getenv(names(env), unset = NA, names = TRUE) else character(0)

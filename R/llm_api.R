@@ -48,6 +48,13 @@ safe_api_post <- function(url, headers, body, timeout_sec = 90, max_retries = 3)
       # code "insufficient_quota" is billing, not pacing, so it is NOT retried.
       err_code <- tryCatch(parsed$error$code, error = function(e) NULL)
       quota_exhausted <- identical(err_code, "insufficient_quota")
+      # Any provider's "out of credits" reply (R/provider_credits.R) -- e.g. OpenAI's
+      # "You have no credits remaining", a 429 with another code: retrying cannot help.
+      if (!quota_exhausted && status == 429L && exists("provider_failure_kind", mode = "function")) {
+        m429 <- tryCatch(as.character(if (is.list(parsed$error)) parsed$error$message %||% "" else parsed$error %||% parsed$message %||% "")[1],
+                         error = function(e) "")
+        quota_exhausted <- identical(provider_failure_kind(paste0("API error (429): ", m429)), "credits")
+      }
       if (status %in% RETRYABLE_STATUS_CODES && attempt <= max_retries && !quota_exhausted) {
         # Rate-limit / overloaded (429, 529): exponential backoff (2, 4, 8, ...s,
         # capped at 30) + up to 1s jitter so retries don't all fire in lockstep.
@@ -61,7 +68,7 @@ safe_api_post <- function(url, headers, body, timeout_sec = 90, max_retries = 3)
         } else if (!is.null(parsed) && !is.null(parsed$message)) {
           parsed$message
         } else paste("HTTP", status)
-        retry_note <- if (status %in% RETRYABLE_STATUS_CODES) paste0(" (gave up after ", attempt, " attempts)") else ""
+        retry_note <- if (status %in% RETRYABLE_STATUS_CODES && attempt > 1) paste0(" (gave up after ", attempt, " attempts)") else ""
         # A local server (Ollama, GPT4All) answers 404 for a model that is not
         # installed; say what to do instead of leaving the bare error.
         if (status == 404 && grepl("not found", msg, ignore.case = TRUE) &&
@@ -521,6 +528,9 @@ llm_chat <- function(cfg, provider_id, messages, api_key,
     timing <- list(started = t0, latency = as.numeric(difftime(Sys.time(), t0, units = "secs")), attempts = .LLM_NET$attempts)
     r$latency_s <- timing$latency
     r$cached <- FALSE
+    # Out of credits? Noted for the app, which turns the provider off (R/provider_credits.R).
+    if (!isTRUE(r$ok) && !isTRUE(r$not_sent) && exists("credit_watch", mode = "function")) credit_watch(provider_id, r$error, api_key)
+    else if (isTRUE(r$ok) && exists("credit_ok", mode = "function")) credit_ok(provider_id)
     # The strict ledger (R/usage_ledger.R): one row for every request that reached
     # the provider -- including a JSON retry, a failover attempt, a budget retry
     # and a failed reply that still consumed (and was billed for) tokens.

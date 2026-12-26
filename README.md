@@ -450,6 +450,11 @@ Each analysis and refinement is logged as a round -- your answers, the
 questions left unanswered, your corrections, hand edits to the tables, and how
 the statement changed -- and the report PDF's *Clarifications and revisions*
 section lists every round (the report carries no costs; the tab shows them).
+Near the top, *Clarifying questions and answers* lists every question from
+step 2 with its answer: those used in a refinement, those typed on the tab but
+not yet refined (marked so), and those not answered yet. Typed answers are
+also kept when the definition or the debate is saved, and fill the boxes again
+when it is opened.
 *Save this definition as* keeps it in `problems/` (git-ignored, left out of
 the installer), apart from saved debates; *Open* brings it back and *Delete*
 removes it (after a confirmation). Once named, a definition is saved again
@@ -620,14 +625,38 @@ input rate.
   - any flags;
   - a breakdown by call type;
   - a download of the debate's calls.
-- **Report bundle:** every bundle gets a `usage.csv`, with the totals in
-  `manifest.json` and `index.csv`.
+- **Reports carry no usage or cost.** No report, and nothing in the report
+  bundle, shows AI calls, tokens or their dollar cost (the bundle goes to the
+  client; the fee is on the Billing tab). Each bundle's cost is kept in
+  `reports/index.csv`, outside the bundles.
 - **Settings → Token and cost ledger:** one line per debate, Invention run,
   Topic Finder day and Workbench run, the all-time and this-month totals, and
   the full ledger as CSV.
 
 The Topic Finder, the Invention tab and the Workbench have their own records,
 so a debate's cost includes only that debate.
+
+## Providers out of credits
+
+Providers say when an account has run out of credits, each in its own words
+(OpenAI "You have no credits remaining", Anthropic "Your credit balance is too
+low", DeepSeek "Insufficient Balance", Z.ai code 1113, and so on). The app
+recognises these replies (`R/provider_credits.R`):
+
+* **During any work** -- a debate, a background job, the Workbench -- a
+  provider that answers "out of credits" is **turned off** (unticked) at once,
+  with a note quoting its reply; the planner/moderator provider moves to a
+  working one. Such a reply is not retried. Only the key that ran out is
+  affected; a working call to that provider clears the note (notes also expire
+  after 6 hours), so after adding credits just tick it again.
+* **Test keys and credits (turn off failing)** (sidebar and Settings) sends
+  each ticked provider a one-line request and says why any failed: out of
+  credits, key rejected, model not available, no connection, the provider's own
+  error. Failing providers are turned off -- except one that was only rate
+  limited, which is temporary. DeepSeek is also asked its balance (a free
+  query, `balance_url` in `config/providers.json`); a spent balance turns it off.
+  The other providers have no balance query that works with an ordinary API
+  key, so their reply to the request is what tells.
 
 ## Call timings
 
@@ -671,6 +700,53 @@ Generate) appear when they finish.
 Ledger files written before 23 Dec 2026 have no timings, so their requests are
 not plotted. Since then, files are named `…_v2.csv` and, from the cost-source column (also 23 Dec), `…_v3.csv`.
 
+## Settings snapshot (diagnostics)
+
+To find out why a debate project went wrong, the app writes **every setting**
+to one text file: the inputs of every tab, grouped by tab (sub-tabs under their
+tab), then what the tabs do not show -- which providers have keys and where each
+key comes from, the participants and their models, the plan, the state of the
+work (rounds run, adjudication, Root Cause, problem definition, invention run,
+running jobs), the tabs shown, the configuration files' fingerprints and the
+app, R and package versions. **API keys and email addresses are never
+written**; the topic, background and rules are.
+
+* A copy is written automatically to `diagnostics/settings_<debate id>.txt`
+  each time a deliberation starts (git-ignored, left out of the installer).
+* Settings -> *Diagnostics: all settings* -> *Download all settings*.
+* The report bundle includes `settings.txt`.
+
+## Billing
+
+The **Billing** tab keeps the fee for each project stage, in rupees -- Problem,
+Topic finding, Planner, Deliberation, Consensus, Root Cause, Invention -- with
+the author's name, organisation, email and phone, and who requested the report.
+Every report of a stage then carries, under its title:
+
+* **Cost of this report: ₹1,25,000** -- bold, 14 pt (Indian digit grouping;
+  "INR" in the plain PDF made when Chrome is not available);
+* *Author:* name · organisation · email · phone;
+* *Report requested by:* the client.
+
+A stage with no fee shows no cost line; with nothing entered, reports are as
+before. Reports per stage: the problem definition, the Topic Finder's issues
+report, the plan, the transcript (PDF, text, Markdown and the generated formats
+such as the Executive Summary), the consensus, the root cause analysis, and the
+invention report (Markdown and a new PDF) -- downloads and the report bundle
+alike. Data exports (JSON, CSV) carry nothing, and neither does a placeholder
+("no consensus yet") from a stage that has not run.
+
+No report carries the AI calls' own usage or cost in US dollars (see *Token
+usage and cost*); the Root Cause tab and the ledger in Settings still show it.
+On import, an empty value changes nothing; clear a field on the tab itself.
+
+Changes are saved automatically in `prefs/billing.json` (git-ignored, left out
+of the installer). The client is also saved with each debate session and
+restored when it is loaded. **Import from a text file** reads lines such as
+`Problem = 5,000`, `Root cause = Rs 8000`, `Author = ...`, `Requested by = ...`
+(names in any case; commas, Rs, INR or ₹ allowed; `#` starts a comment);
+**Download as a text file** writes the same format.
+
 ## Layout
 
 ```
@@ -696,6 +772,9 @@ R/
   methodology_auditor.R Methodology Auditor: material (attached / open-access / abstract), audit, adversarial pass, checks
   invention_engine.R    Invention Engine phase 1: profiles, brief, seats, generation, merge, prior art, votes, shortlist
   bg_jobs.R             Background jobs: long AI work in a separate R process (keys via environment only)
+  settings_snapshot.R   every setting of every tab as text, for diagnosis (never a key)
+  billing.R             fees per stage (INR), author and client on every report; import/export
+  provider_credits.R    which providers are out of credits; turns them off; DeepSeek balance
   problem_engine.R      Problem tab: drafter / challenger / reviser, quote and measurability rules, tables, report
   rca_engine.R          Root Cause tab: find effects, analyst / challenger / judge, fixed status rules, report
   memory.R              Agent memory + session save/load (keys never persisted)

@@ -7,6 +7,9 @@ sessions/
 # Saved problem definitions (the Problem tab) -- the user's own
 problems/
 
+# Settings snapshots written when a deliberation starts -- the user's own
+diagnostics/
+
 # Saved report bundles + index (generated output artifacts)
 reports/
 

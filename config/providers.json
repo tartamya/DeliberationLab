@@ -186,6 +186,7 @@
     {
       "id": "deepseek",
       "web_search": "none",
+      "balance_url": "https://api.deepseek.com/user/balance",
       "label": "DeepSeek",
       "api_type": "openai_chat",
       "endpoint": "https://api.deepseek.com/v1/chat/completions",

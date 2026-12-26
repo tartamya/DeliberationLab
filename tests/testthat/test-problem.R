@@ -342,3 +342,45 @@ test_that("the report carries no cost (the user's request, 2026-12-25)", {
                                      usage = list(prompt_tokens = 1000, completion_tokens = 500))), CFG)
   expect_false(grepl("Cost:", prob_html(p), fixed = TRUE)); expect_false(grepl("$", prob_report_text(p), fixed = TRUE))
 })
+
+test_that("the report lists every clarifying question with its answer -- used, typed but not yet used, or open", {
+  stub_prob(); p <- prob_analyse(prob_new(PTEXT), CFG, P_ROLES)
+  am <- p$analysis$ambiguities; expect_gte(length(am), 1)
+  expect_match(prob_qa_html(p), "Not answered yet", fixed = TRUE)
+  # typed on the tab, not yet refined
+  p2 <- prob_with_pending(p, c("Outages twice a week", rep("", length(am) - 1)))
+  expect_equal(prob_pending_for(p2)[1], "Outages twice a week")
+  h <- prob_html(p2)
+  expect_match(h, "<h3>Clarifying questions and answers</h3>", fixed = TRUE)
+  expect_match(h, "Answer: <b>Outages twice a week</b> <i>(given on the Problem tab, not yet used in a refinement)</i>", fixed = TRUE)
+  expect_match(prob_report_text(p2), "Outages twice a week", fixed = TRUE)                            # the plain PDF too
+  # used in a refinement: listed as used (the latest answer to a question wins)
+  p3 <- p; p3$answered <- list(list(quote = am[[1]]$quote, question = am[[1]]$question, answer = "Old answer"),
+                               list(quote = am[[1]]$quote, question = am[[1]]$question, answer = "Six hours, twice a week"))
+  h3 <- prob_qa_html(p3)
+  expect_match(h3, "Answered, and used in this definition", fixed = TRUE); expect_match(h3, "Six hours, twice a week", fixed = TRUE)
+  expect_false(grepl("Old answer", h3, fixed = TRUE)); expect_match(h3, "Questions from the latest round", fixed = TRUE)
+  p4 <- p; p4$analysis$ambiguities <- list()
+  expect_match(prob_qa_html(p4), "No clarifying questions were raised", fixed = TRUE)
+  expect_false(grepl("Ambiguities still open", h, fixed = TRUE))                                    # folded into the section
+})
+
+test_that("the tab: answers typed in Clarify reach the report, a saved definition and the session, and come back", {
+  withr::local_envvar(DELIB_PROBLEMS_DIR = tempfile("probs_"))
+  e <- load_app_env()
+  stub_prob(where = e)
+  shiny::testServer(e$server, {
+    session$setInputs(prob_text = PTEXT, prob_background = "", prob_drafter = "mistral", prob_challenger = "deepseek", language = "")
+    session$setInputs(prob_run = 1); expect_true(prob_analysed(rv$prob))
+    session$setInputs(prob_ans_1 = "Outages twice a week", prob_statement_edit = "")
+    p <- prob_now()
+    expect_equal(p$pending[[1]]$answer, "Outages twice a week")
+    expect_match(prob_html(p), "Outages twice a week", fixed = TRUE)                                  # what the PDF is made from
+    expect_equal(session_state()$prob$pending[[1]]$answer, "Outages twice a week")                    # the session
+    session$setInputs(prob_save_name = "clinics", prob_save = 1)                                       # a saved definition
+    pd <- Sys.getenv("DELIB_PROBLEMS_DIR"); back <- prob_load(file.path(pd, list.files(pd, pattern = "clinics")[1]))
+    expect_equal(back$pending[[1]]$answer, "Outages twice a week")
+    rv$prob <- back; prob_bump(); session$flushReact()                                                 # opened again: the box is filled
+    expect_match(paste(as.character(output$prob_clarify$html)), 'value="Outages twice a week"', fixed = TRUE)
+  })
+})

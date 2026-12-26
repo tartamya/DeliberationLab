@@ -905,7 +905,7 @@ RCA_ASSUMPTION_RED <- "#C62828"   # assumptions, and causes that rest on one
 .rca_ul <- function(x) html_ul(x, "None given.")
 
 #' One effect's analysis as HTML (the tab's view and the report share it).
-rca_analysis_html <- function(eff, a) {
+rca_analysis_html <- function(eff, a, show_cost = TRUE) {
   if (is.null(a)) return("<p><i>Not analysed yet.</i></p>")
   head <- paste0("<h2>", html_esc(a$effect_id), ": ", html_esc(eff$statement %||% a$statement), "</h2>",
                  "<p class='doc-meta'>", html_esc(RCA_KINDS[[a$kind %||% eff$kind %||% "observed"]] %||% ""),
@@ -947,7 +947,7 @@ rca_analysis_html <- function(eff, a) {
     "<p><b>Root cause:</b> ", if (isTRUE(a$established) && nzchar(a$root_cause_id %||% "")) paste0("<b>", html_esc(a$root_cause_id), "</b> ") else "",
     html_esc(a$root_cause), " <small>(confidence: ", html_esc(a$confidence), ")</small></p>",
     if (length(a$contributing)) paste0("<p><b>Contributing:</b> ", paste(a$contributing, collapse = ", "), "</p>") else "",
-    if (!is.null(a$cost)) paste0("<p class='doc-meta'>Cost: ", html_esc(rca_cost_line(a$cost)), "</p>") else "",
+    if (show_cost && !is.null(a$cost)) paste0("<p class='doc-meta'>Cost: ", html_esc(rca_cost_line(a$cost)), "</p>") else "",
     "<h3>Causes</h3><table class='table table-sm' style='table-layout:fixed;width:100%'>",
     "<colgroup><col style='width:5%'><col style='width:11%'><col style='width:31%'><col style='width:13%'>",
     "<col style='width:9%'><col style='width:11%'><col style='width:8%'><col style='width:12%'></colgroup>",
@@ -993,10 +993,11 @@ rca_analysis_html <- function(eff, a) {
 }
 
 #' The whole report: every analysed effect.
-rca_report_html <- function(rca, ids = names(rca$analyses)) {
+# Reports never carry the AI calls' cost or usage (the user's request, 2026-12-25); the Root Cause tab shows it.
+rca_report_html <- function(rca, ids = names(rca$analyses), show_cost = FALSE) {
   ids <- intersect(ids, names(rca$analyses))
   body <- paste0("<p>Root cause analysis of effects found in the deliberation on: <b>", html_esc(rca$topic), "</b></p>",
-                 paste(vapply(ids, function(id) rca_analysis_html(rca$effects[[id]] %||% list(), rca$analyses[[id]]), ""), collapse = "<hr>"))
+                 paste(vapply(ids, function(id) rca_analysis_html(rca$effects[[id]] %||% list(), rca$analyses[[id]], show_cost = show_cost), ""), collapse = "<hr>"))
   .html_doc("Root cause analysis", body, meta = format(Sys.time(), "%Y-%m-%d %H:%M"))
 }
 
@@ -1027,7 +1028,7 @@ rca_default_roles <- function(choices, panel = character(0), priority = characte
 }
 
 #' The report as plain text (the PDF fallback when headless Chrome is unavailable).
-rca_report_text <- function(rca) {
-  h <- if (rca_present(rca) && length(rca$analyses)) rca_report_html(rca) else "<p>No analysis yet.</p>"
+rca_report_text <- function(rca, show_cost = FALSE) {
+  h <- if (rca_present(rca) && length(rca$analyses)) rca_report_html(rca, show_cost = show_cost) else "<p>No analysis yet.</p>"
   html_to_plain(h)
 }

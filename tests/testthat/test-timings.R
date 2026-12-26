@@ -102,7 +102,7 @@ test_that("the app: the Call timings tab, the debate's live chart and its scope"
 test_that("a tab added after the prefs were saved is shown, then remembered like any other", {
   f <- tempfile(fileext = ".json")
   writeLines('{"visible_tabs": ["Planner", "Live Debate"], "saved_at": "2026-12-23 09:35:15"}', f)   # saved before Call timings
-  expect_equal(read_ui_prefs(f)$visible_tabs, c("Problem", "Planner", "Live Debate", "Root Cause", "Call timings"))   # all new since
+  expect_equal(read_ui_prefs(f)$visible_tabs, c("Problem", "Planner", "Live Debate", "Root Cause", "Call timings", "Billing"))   # all new since
   expect_true(write_ui_prefs(c("Planner", "Live Debate"), f))                                     # the user unticks it
   expect_equal(read_ui_prefs(f)$visible_tabs, c("Planner", "Live Debate"))                        # ... and it stays hidden
   expect_true("Call timings" %in% unlist(jsonlite::fromJSON(f)$known_tabs))
