@@ -93,6 +93,9 @@ run_turn <- function(cfg, agent, phase_instruction, topic, history, kg,
        # c(from, to) when the reply hit its output budget and was sent once more
        # to the same provider with a larger one (llm_chat).
        budget_raised = res$budget_raised %||% NULL,
+       # What the Token Management Engine did about a cut-off or failed reply
+       # (continued, reduced, retried; R/tme_recovery.R), for the Run log.
+       recovery = res$recovery %||% NULL,
        cached = isTRUE(res$cached))
 }
 

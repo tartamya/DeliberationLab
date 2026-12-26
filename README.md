@@ -229,9 +229,9 @@ Forge, Adversarial Scrutiny.
   Six Thinking Hats run White, Black and Blue only. Use 6 rounds for all six
   hats.
 
-## Tokens and reasoning (Token Management Engine, step 1)
+## Tokens and reasoning (Token Management Engine, steps 1 and 2)
 
-The design is in `docs/TME_Phase2_Specification.md`; step 1 is built.
+The design is in `docs/TME_Phase2_Specification.md`; steps 1 and 2 are built.
 
 * **What each model can do** is recorded in `config/model_capabilities.json`:
   context window, output cap, which reasoning levels it accepts, its documented
@@ -258,6 +258,40 @@ The design is in `docs/TME_Phase2_Specification.md`; step 1 is built.
   as `deepseek-flash`. Sarvam's output cap is 4,096 (its Starter tier).
 * Usage a provider does not report stays "not reported" when two calls are
   combined, instead of becoming zero. Claude's thinking tokens are read.
+
+**Step 2: when a reply is cut off or fails** (`R/tme_recovery.R`). Every reply
+now has a status -- complete, cut off mid-text, out of budget after thinking,
+failed before any output, refused, filtered, too long for the context -- read
+from each provider's own finish signal. What happens next depends on it:
+
+* **Cut off mid-text** (at least 200 characters of visible text): the app asks
+  the same model for **the rest**, given the text so far, and joins the pieces
+  with any repeated part removed. Before, it sent the whole prompt again with a
+  larger budget and threw the first reply away. Up to two continuations.
+  DeepSeek and Mistral are given the text as a prefix to extend (DeepSeek
+  through its `/beta` address); the others are asked in words to go on.
+  If the model starts again instead, the longer version is kept.
+* **Out of budget after thinking** (little or no visible text): sent once more
+  with a larger budget **and the reasoning effort one step lower** -- never at
+  "none", which would switch thinking off. **JSON is never joined from pieces**
+  (a cut inside a string cannot be mended safely); it takes this route too.
+* **Still cut off, for the consensus**: the request is **split by its fields**
+  into two or three requests (consensus and minority report in one, the
+  recommendations and the rest in another...), each seeing the whole debate and
+  told which fields the others cover; the answers are merged. A field whose
+  part failed is named as missing. Other structured calls keep the old JSON
+  retry until they name their fields.
+* **Timeout**: a thinking model is retried once at a lower effort, never as it
+  was; another cloud model once; a local server (Ollama, GPT4All) not at all.
+  An unreadable reply is retried once. Rate limits, server errors and
+  out-of-credit replies are handled as before.
+* **Limits**: at most three requests per call, and recovery stops once it has
+  cost 1.5 times the first request. Text already received is never discarded.
+  Every request is in the usage ledger. The settings are in `config/tme.json`
+  ("recovery"); `"enabled": false` there restores the old rule.
+* The Run log says what was done, in a line per turn or consensus: "continued
+  in 1 more request", "sent again at a lower reasoning effort (low, was high)",
+  "produced in 2 parts; missing: final_output".
 
 ## Can I trust this run?
 
@@ -918,6 +952,7 @@ R/
   resolution_check.R    Consensus: how far the question was resolved; checks against the Problem tab's criteria and approach
   argument_check.R      Moderator: the taxonomy's argument-stage flaws, quote-checked; feedback to the speaker and the claim judge
   tme_registry.R        Token Management Engine: model capabilities and the reasoning settings sent per model
+  tme_recovery.R        Token Management Engine: reply status; continuation, lower effort, retries, JSON split by fields
   rca_engine.R          Root Cause tab: find effects, analyst / challenger / judge, fixed status rules, report
   memory.R              Agent memory + session save/load (keys never persisted)
   ui_helpers.R          bslib theme + small UI building blocks

@@ -150,7 +150,7 @@ json_snippet <- function(txt, n = 180) {
 # four attempts, before every one of them fell over to Mistral.)
 llm_json <- function(cfg, provider_id, messages, api_key, max_tokens = 4000,
                      temperature = 0.2, use_cache = FALSE, fallbacks = list(),
-                     model = NULL, required = NULL, breaker = NULL, purpose = "structured") {
+                     model = NULL, required = NULL, breaker = NULL, purpose = "structured", parts = NULL) {
   # `purpose`: what the call is for (structured, moderation, synthesis,
   # adjudication), which sets the reasoning level a thinking model is sent
   # (R/tme_registry.R; config/tme.json).
@@ -158,7 +158,38 @@ llm_json <- function(cfg, provider_id, messages, api_key, max_tokens = 4000,
   # reply that parses but has none of them (a fragment, or a structure of its
   # own) counts as unparseable -- the retry and the fallbacks get their turn --
   # instead of reaching the caller as an object of pure defaults.
+  # `parts`: the reply's top-level fields, in order (tme_schema_fields() reads
+  # them from the prompt's template). When a reply is still cut off after
+  # llm_chat's recovery, the request is DECOMPOSED: two or three requests, each
+  # for some of the fields, merged into one object (R/tme_recovery.R).
   usable <- function(p) !is.null(p) && (is.null(required) || (!is.null(names(p)) && any(required %in% names(p))))
+  is_cut <- function(r) isTRUE(r$cut_off) || (r$status %||% "") %in% c("truncated_visible", "reasoning_exhausted")
+  # The request split by fields; each part sees the whole request plus which
+  # fields it must return and which the others cover.
+  decompose <- function(pid, key, mdl, first) {
+    groups <- tme_part_groups(parts, tme_recovery_settings(cfg)$decompose_max_parts)
+    merged <- list(); usages <- list(first$usage); missing <- character(0); last <- first
+    for (i in seq_along(groups)) {
+      g <- groups[[i]]
+      ask <- tme_part_instruction(g, setdiff(parts, g), i, length(groups))
+      m <- messages; n <- length(m)
+      if (n && identical(m[[n]]$role, "user")) m[[n]]$content <- paste0(m[[n]]$content, "\n\n", ask)
+      else m <- c(m, list(list(role = "user", content = ask)))
+      r <- llm_chat(cfg, pid, m, key, model = mdl, max_tokens = max_tokens, temperature = temperature,
+                    reasoning_effort = NULL, use_cache = FALSE, purpose = purpose, json = TRUE)
+      usages <- c(usages, list(r$usage)); last <- r
+      p <- if (isTRUE(r$ok)) parse_json_response(r$text) else NULL
+      got <- if (is.list(p) && !is.null(names(p))) intersect(names(p), g) else character(0)
+      for (k in got) merged[k] <- list(p[[k]])
+      missing <- c(missing, setdiff(g, got))
+    }
+    parsed <- if (length(merged)) merged else NULL
+    if (!usable(parsed)) parsed <- NULL
+    list(parsed = parsed, ok = !is.null(parsed), error = if (is.null(parsed)) (last$error %||% "no part of the split request parsed") else NULL,
+         usage = tme_usage_sum(usages), model = last$model %||% first$model, cached = FALSE,
+         text = first$text, provider = pid,
+         recovery = list(kind = "decomposed", parts = length(groups), missing = missing, complete = !length(missing)))
+  }
   # `model` applies to the PRIMARY provider only. With no model given -- and
   # for every fallback provider, since a model id chosen for one provider means
   # nothing to another -- the provider's first model that does NOT think is
@@ -167,13 +198,18 @@ llm_json <- function(cfg, provider_id, messages, api_key, max_tokens = 4000,
   # One provider's attempt: a call plus a single self-correcting JSON retry.
   attempt <- function(pid, key, mdl = NULL) {
     res <- llm_chat(cfg, pid, messages, key, model = mdl, max_tokens = max_tokens,
-                    temperature = temperature, reasoning_effort = NULL, use_cache = use_cache, purpose = purpose)
+                    temperature = temperature, reasoning_effort = NULL, use_cache = use_cache, purpose = purpose, json = TRUE)
+    split_ok <- length(parts) >= 2 && exists("tme_part_groups", mode = "function") && !identical(cfg$tme$enabled, FALSE)
+    if (!isTRUE(res$ok) && is_cut(res) && split_ok) return(decompose(pid, key, mdl, res))
     if (!isTRUE(res$ok)) {
       return(list(parsed = NULL, ok = FALSE, error = res$error, usage = res$usage,
                   model = res$model, cached = isTRUE(res$cached), text = NULL, provider = pid))
     }
     parsed <- parse_json_response(res$text)
     if (!usable(parsed)) parsed <- NULL
+    # Still cut off after llm_chat's recovery: split it, rather than ask again
+    # for the same too-long reply.
+    if (is.null(parsed) && is_cut(res) && split_ok) return(decompose(pid, key, mdl, res))
     usage <- res$usage; model <- res$model
     if (is.null(parsed)) {
       retry <- c(messages,
@@ -187,15 +223,14 @@ llm_json <- function(cfg, provider_id, messages, api_key, max_tokens = 4000,
       if (isTRUE(res2$ok)) {
         parsed <- parse_json_response(res2$text)
         if (!usable(parsed)) parsed <- NULL
-        g <- function(u, k) suppressWarnings(as.numeric((u %||% list())[[k]] %||% NA))
-        # Both calls' tokens; NA when neither reported any (not reported is not zero).
-        s2 <- function(k) { v <- c(g(res$usage, k), g(res2$usage, k)); if (all(is.na(v))) NA_real_ else sum(v, na.rm = TRUE) }
-        usage <- list(prompt_tokens = s2("prompt_tokens"), completion_tokens = s2("completion_tokens"))
+        # Both calls' tokens; NA when neither reported any (not reported is not
+        # zero), tagged with the last ledger row so both rows are claimed.
+        usage <- tme_usage_sum(list(res$usage, res2$usage))
         model <- res2$model
       }
     }
     list(parsed = parsed, ok = TRUE, error = NULL, usage = usage, model = model,
-         cached = isTRUE(res$cached), text = res$text, provider = pid)
+         cached = isTRUE(res$cached), text = res$text, provider = pid, recovery = res$recovery)
   }
   # Primary first, then each fallback; stop at the first PARSED result. Why each
   # earlier provider failed is carried on the result as `failovers`: without it

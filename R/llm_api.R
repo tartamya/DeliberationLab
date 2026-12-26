@@ -352,7 +352,8 @@ llm_count_tokens <- function(text) {
       txt <- paste(parts, collapse = "")
     } else if (!is.null(msg$refusal) && nchar(trimws(msg$refusal)) > 0) {
       # a refusal is a completed, billed request: keep its usage for the ledger
-      return(list(ok = FALSE, text = NULL, error = paste("Model refused:", msg$refusal), usage = .usage_from(res$raw, "openai_chat")))
+      return(list(ok = FALSE, text = NULL, error = paste("Model refused:", msg$refusal), usage = .usage_from(res$raw, "openai_chat"),
+                  finish_raw = "refusal"))
     }
   }
   # Thinking/reasoning models can spend the whole budget on hidden reasoning
@@ -370,7 +371,8 @@ llm_count_tokens <- function(text) {
     } else paste0(" (finish_reason=", finish_reason %||% "unknown", ")")
     # The reasoning it spent IS billed: keep the usage for the ledger.
     return(list(ok = FALSE, text = NULL, error = paste0(prov$label, " returned empty content", hint),
-                usage = .usage_from(res$raw, "openai_chat"), cut_off = identical(finish_reason, "length")))
+                usage = .usage_from(res$raw, "openai_chat"), cut_off = identical(finish_reason, "length"),
+                finish_raw = finish_reason %||% NA_character_))
   }
   # Web-connected providers (Perplexity always; Grok when live_search fires)
   # return citations; append them to the turn as a "Sources:" list so they
@@ -380,7 +382,8 @@ llm_count_tokens <- function(text) {
   if (nzchar(cites)) txt <- paste0(txt, cites)
   usage <- .usage_from(res$raw, "openai_chat")
   list(ok = TRUE, text = txt, error = NULL, raw = res$raw, usage = usage,
-       dropped = if (length(dropped)) dropped else NULL, cut_off = identical(finish_reason, "length"))
+       dropped = if (length(dropped)) dropped else NULL, cut_off = identical(finish_reason, "length"),
+       finish_raw = finish_reason %||% NA_character_)
 }
 
 # Format a web-search provider's citations into a plain "Sources:" block, or ""
@@ -449,13 +452,15 @@ llm_count_tokens <- function(text) {
   txt <- if (is.list(blocks)) {
     paste(vapply(blocks, function(b) if (!is.null(b$text)) b$text else "", character(1)), collapse = "")
   } else NULL
-  cut <- identical(tryCatch(res$raw$stop_reason, error = function(e) NULL), "max_tokens")
+  stop_reason <- tryCatch(as.character(res$raw$stop_reason %||% NA)[1], error = function(e) NA_character_)
+  cut <- identical(stop_reason, "max_tokens")
   if (is.null(txt) || nchar(trimws(txt)) == 0) {
-    return(list(ok = FALSE, text = NULL, error = "Claude returned empty content.", usage = .usage_from(res$raw, "anthropic"), cut_off = cut))
+    return(list(ok = FALSE, text = NULL, error = paste0("Claude returned empty content (stop_reason=", stop_reason, ")."),
+                usage = .usage_from(res$raw, "anthropic"), cut_off = cut, finish_raw = stop_reason))
   }
   usage <- .usage_from(res$raw, "anthropic")
   list(ok = TRUE, text = txt, error = NULL, raw = res$raw, usage = usage, cut_off = cut,
-       dropped = if (length(dropped)) dropped else NULL)
+       dropped = if (length(dropped)) dropped else NULL, finish_raw = stop_reason)
 }
 
 # ---- Handler: Google Gemini -------------------------------------------------
@@ -486,12 +491,14 @@ llm_count_tokens <- function(text) {
     parts <- res$raw$candidates[[1]]$content$parts
     paste(vapply(parts, function(p) p$text %||% "", character(1)), collapse = "")
   }, error = function(e) NULL)
-  cut <- identical(tryCatch(res$raw$candidates[[1]]$finishReason, error = function(e) NULL), "MAX_TOKENS")
+  finish <- tryCatch(as.character(res$raw$candidates[[1]]$finishReason %||% NA)[1], error = function(e) NA_character_)
+  cut <- identical(finish, "MAX_TOKENS")
   if (is.null(txt) || nchar(trimws(txt)) == 0) {
-    return(list(ok = FALSE, text = NULL, error = "Gemini returned empty content.", usage = .usage_from(res$raw, "gemini"), cut_off = cut))
+    return(list(ok = FALSE, text = NULL, error = paste0("Gemini returned empty content (finishReason=", finish, ")."),
+                usage = .usage_from(res$raw, "gemini"), cut_off = cut, finish_raw = finish))
   }
   usage <- .usage_from(res$raw, "gemini")
-  list(ok = TRUE, text = txt, error = NULL, raw = res$raw, usage = usage, cut_off = cut)
+  list(ok = TRUE, text = txt, error = NULL, raw = res$raw, usage = usage, cut_off = cut, finish_raw = finish)
 }
 
 # api_type -> handler. Register a new API shape here.
@@ -506,10 +513,12 @@ API_HANDLERS <- list(
 # dispatch to the correct api_type handler.
 llm_chat <- function(cfg, provider_id, messages, api_key,
                      model = NULL, max_tokens = 1200, temperature = 0.7,
-                     reasoning_effort = NULL, use_cache = TRUE, purpose = NULL) {
+                     reasoning_effort = NULL, use_cache = TRUE, purpose = NULL, json = NULL) {
   # `purpose` (Token Management Engine): "turn", "structured", "moderation",
   # "synthesis", "adjudication"... decides the reasoning level sent when the
   # caller gives none (R/tme_registry.R). NULL: a turn if a level is given, else structured.
+  # `json`: TRUE when the reply must be JSON (llm_json), so a cut-off reply is
+  # never stitched from pieces; NULL judges by the reply's first character.
   prov <- provider_by_id(cfg, provider_id)
   if (is.null(prov)) return(list(ok = FALSE, text = NULL, error = paste("Unknown provider:", provider_id)))
   model <- model %||% prov$default_model
@@ -535,7 +544,7 @@ llm_chat <- function(cfg, provider_id, messages, api_key,
   }
   prov_ctx <- suppressWarnings(as.numeric(if (isTRUE(cap$verified) && !is.na(cap$context_window)) cap$context_window else prov$context_window %||% NA))
   if (!is.na(prov_ctx) && input_tok > prov_ctx - 128) {
-    return(list(ok = FALSE, text = NULL, provider = provider_id, model = model, cached = FALSE,
+    return(list(ok = FALSE, text = NULL, provider = provider_id, model = model, cached = FALSE, status = "context_exceeded",
                 error = paste0("Prompt (~", input_tok, " tokens) exceeds ", prov$label, "'s ",
                                prov_ctx, "-token context window. Use a larger-context provider, or ",
                                "shorten the topic / reduce rounds.")))
@@ -552,10 +561,19 @@ llm_chat <- function(cfg, provider_id, messages, api_key,
   }
   # Call timings: the wall time of the request, retries and their back-off
   # waits included (that is the time the user waits), and the HTTP attempts.
-  send <- function(budget) {
+  # Recovery (R/tme_recovery.R) may send the request again with other messages
+  # (a continuation), a lower effort or another URL (DeepSeek's prefix endpoint).
+  tme_on <- exists("tme_recover", mode = "function") && !identical(cfg$tme$enabled, FALSE)
+  rset <- if (tme_on) tme_recovery_settings(cfg) else NULL
+  send <- function(budget, msgs = messages, level = NULL, endpoint = NULL) {
+    p <- prov
+    if (!is.null(level) && !is.null(p$tme_cap)) { p$tme_level <- level; p$tme_fields <- tme_reasoning_fields(p$tme_cap, level) }
+    if (!is.null(endpoint)) p$endpoint <- endpoint
     .LLM_NET$attempts <- 0L
     t0 <- Sys.time()
-    r <- handler(prov, messages, api_key, model, budget, temperature, reasoning_effort)
+    r <- handler(p, msgs, api_key, model, budget, temperature, reasoning_effort)
+    r$effort_sent <- p$tme_level %||% NA_character_   # what the registry sent (NA: nothing)
+    if (tme_on) r$status <- tme_status(r, rset)
     timing <- list(started = t0, latency = as.numeric(difftime(Sys.time(), t0, units = "secs")), attempts = .LLM_NET$attempts)
     r$latency_s <- timing$latency
     r$cached <- FALSE
@@ -573,13 +591,27 @@ llm_chat <- function(cfg, provider_id, messages, api_key,
     r
   }
   res <- send(max_tokens)
-  # A reply cut off by its output budget -- empty after hidden reasoning, or
-  # stopped mid-sentence / mid-JSON -- is sent ONCE more to the SAME provider
-  # with a larger budget, instead of being handed to another provider (a debate
-  # seat's failover, or llm_json's fallbacks). Both requests are in the ledger;
-  # the reply's ledger_seq is the second's, so log_usage() claims both.
   grown <- grown_output_tokens(cfg, provider_id, max_tokens, input_tok, model = model)
-  if (isTRUE(res$cut_off) && grown > max_tokens) {
+  if (tme_on) {
+    # Token Management Engine, step 2: act on the reply's status -- continue a
+    # reply cut off mid-text, lower the effort for one that spent its budget
+    # thinking, retry a timeout or a malformed body once (R/tme_recovery.R).
+    # Every request is in the ledger; the reply's ledger_seq is the last one's,
+    # so log_usage() claims them all. Any error in recovery returns the first
+    # reply as it was: the engine must never break a call that would have worked.
+    num <- function(v) suppressWarnings(as.numeric(v %||% NA)[1])
+    ctx <- list(send = send, messages = messages, budget = max_tokens, grown = grown, cap = cap,
+                level = prov$tme_level %||% NA_character_, json = json, settings = rset,
+                local = grepl("^https?://(localhost|127[.]0[.]0[.]1)", prov$endpoint %||% ""),
+                cost = function(r) { u <- r$usage; if (!is.list(u) || !length(u)) return(NA_real_)
+                  tryCatch(llm_cost(cfg$pricing, model, num(u$prompt_tokens), num(u$completion_tokens), num(u$cached_prompt_tokens)),
+                           error = function(e) NA_real_) })
+    first <- res
+    res <- tryCatch(tme_recover(res, ctx), error = function(e) { first$tme_error <- conditionMessage(e); first })
+  } else if (isTRUE(res$cut_off) && grown > max_tokens) {
+    # The engine switched off (config/tme.json "enabled": false): the earlier
+    # rule -- a reply cut off by its output budget is sent ONCE more to the SAME
+    # provider with a larger budget, instead of being handed to another provider.
     first <- res
     res <- send(grown)
     res$budget_raised <- c(from = max_tokens, to = grown)
@@ -596,7 +628,7 @@ llm_chat <- function(cfg, provider_id, messages, api_key,
   # cost without having to re-derive which model actually ran.
   res$provider <- provider_id
   res$model <- model
-  res$effort_sent <- prov$tme_level %||% NA_character_   # what the registry sent (NA: nothing)
+  if (is.null(res$effort_sent)) res$effort_sent <- prov$tme_level %||% NA_character_
   if (use_cache && isTRUE(res$ok)) .cache_put(key, res)
   res
 }

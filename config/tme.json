@@ -1,10 +1,12 @@
 {
-  "_comment": "TOKEN MANAGEMENT ENGINE settings (docs/TME_Phase2_Specification.md). Step 1 uses 'enabled', 'mode' and 'effort_tables'; budgets, recovery and alerts are added in later steps. effort_tables: the reasoning effort each kind of call asks for in each mode (none < minimal < low < medium < high < xhigh < max). It is sent only to a model that reasons by default, mapped to the nearest level that model accepts, and never above the model's own default, so it can only reduce what the model would have spent. Debate turns use the sidebar's Reasoning effort instead.",
+  "_comment": "TOKEN MANAGEMENT ENGINE settings (docs/TME_Phase2_Specification.md). Step 1 uses 'enabled', 'mode' and 'effort_tables'; budgets, recovery and alerts are added in later steps. effort_tables: the reasoning effort each kind of call asks for in each mode (none < minimal < low < medium < high < xhigh < max). It is sent only to a model that reasons by default, mapped to the nearest level that model accepts, and never above the model's own default, so it can only reduce what the model would have spent. Debate turns use the sidebar's Reasoning effort instead. recovery (step 2, R/tme_recovery.R): what is done when a reply is cut off or fails. max_attempts: requests per call at most, the first included. max_continuations: requests that ask for the rest of a reply cut off mid-text. recovery_cost_cap: recovery stops once it has cost this many times the first request. min_visible_chars: a cut-off reply with less visible text than this is treated as one that spent its budget thinking. reasoning_share_min: when reasoning tokens are reported, the share of the output they must make up for that. decompose_max_parts: a JSON reply still cut off is split into at most this many requests by its fields.",
   "enabled": true,
   "mode": "standard",
   "effort_tables": {
     "economy":       {"structured": "low",  "moderation": "low",    "adjudication": "medium", "synthesis": "medium", "compression": "low"},
     "standard":      {"structured": "low",  "moderation": "low",    "adjudication": "high",   "synthesis": "medium", "compression": "low"},
     "comprehensive": {"structured": "low",  "moderation": "medium", "adjudication": "high",   "synthesis": "high",   "compression": "low"}
-  }
+  },
+  "recovery": {"max_attempts": 3, "max_continuations": 2, "recovery_cost_cap": 1.5,
+               "min_visible_chars": 200, "reasoning_share_min": 0.8, "decompose_max_parts": 3}
 }

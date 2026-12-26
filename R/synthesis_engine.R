@@ -60,6 +60,11 @@ consensus_engine <- function(cfg, topic, full_history_txt, provider_id, api_key,
   # How far the question was resolved (phase 3): always asked; criteria and
   # required outputs only when the Problem tab sent them.
   res <- if (exists("resolution_prompt", mode = "function")) resolution_prompt(resolution) else list(block = "", fields = "")
+  schema <- paste0(
+    '{"consensus": string, "minority_report": string, "open_questions": [string], ',
+    '"confidence_interval": string, "recommendations": [string], "future_experiments": [string], ',
+    '"decision_matrix": [{"option": string, "pros": string, "cons": string, "verdict": string}], ',
+    '"final_output": string', if (nzchar(cae_block)) ', "established_claims": [string]' else '', res$fields, '}')
   prompt <- paste0(
     "You are synthesizing the FINAL outcome of a multi-agent deliberation on: \"", topic, "\".\n",
     synth_block,
@@ -71,11 +76,7 @@ consensus_engine <- function(cfg, topic, full_history_txt, provider_id, api_key,
     context_block,
     details_block,
     "Full transcript follows:\n\n", full_history_txt, "\n\n",
-    "Respond with ONLY a JSON object (no prose, no fences):\n",
-    '{"consensus": string, "minority_report": string, "open_questions": [string], ',
-    '"confidence_interval": string, "recommendations": [string], "future_experiments": [string], ',
-    '"decision_matrix": [{"option": string, "pros": string, "cons": string, "verdict": string}], ',
-    '"final_output": string', if (nzchar(cae_block)) ', "established_claims": [string]' else '', res$fields, '}'
+    "Respond with ONLY a JSON object (no prose, no fences):\n", schema
   )
   # A requested deliverable (drafted text, protocol, ...) can be long; on top of
   # the seven analytical fields it may overflow the old 3500 cap, truncating the
@@ -83,9 +84,12 @@ consensus_engine <- function(cfg, topic, full_history_txt, provider_id, api_key,
   max_out <- if (nzchar(trimws(problem_details %||% ""))) 6000L else 4000L
   r <- llm_json(cfg, provider_id, list(list(role = "user", content = prompt)), api_key,
                 max_tokens = max_out, temperature = 0.3, use_cache = use_cache, fallbacks = fallbacks,
-                model = model, purpose = "synthesis")
+                model = model, purpose = "synthesis",
+                # a reply still cut off is split by these fields (R/tme_recovery.R)
+                parts = if (exists("tme_schema_fields", mode = "function")) tme_schema_fields(schema) else NULL)
   meta <- list(usage = r$usage, model = r$model, cached = r$cached, provider = r$provider,
-               failovers = r$failovers)   # why any earlier provider was passed over
+               failovers = r$failovers,   # why any earlier provider was passed over
+               recovery = r$recovery)     # a cut-off reply continued, reduced or split
   if (!isTRUE(r$ok)) return(c(list(ok = FALSE, error = r$error, data = NULL), meta))
   if (is.null(r$parsed))
     return(c(list(ok = FALSE, error = paste0("Consensus returned non-JSON after a retry. Output began: ",

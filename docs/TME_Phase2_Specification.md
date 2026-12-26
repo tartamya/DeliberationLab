@@ -811,3 +811,38 @@ The questions as first put:
    4,096; Pro 16,384; Business 128,000).
 7. **Build order**: T1 to T6 as in the Phase 1 assessment, each committed
    after its tests and a small live check.
+
+## 21. Build notes
+
+### Step 2: recovery (built 2026-12-26)
+
+`R/tme_recovery.R`; hooked into `llm_chat()` and `llm_json()`. Built as in
+sections 6 and 9, with these differences and findings:
+
+* **Status** is computed from each handler's `finish_raw`. Perplexity, Grok and
+  the other OpenAI-compatible providers use the OpenAI values.
+* **Not yet built**: compression on `context_exceeded` (step 6), resending a
+  Claude `pause_turn` (the app uses no Claude server tools, so it does not
+  arise), the switch to a non-thinking model in 9.3 (failover already covers
+  it), and the targeted completion of 9.5 (it needs the manifests of step 6).
+* **Decomposition** needs the caller to name the reply's fields (`parts`). Only
+  the consensus does so far (`tme_schema_fields()` reads them from its JSON
+  template). The other structured calls keep the earlier JSON retry.
+* **Lowering effort never goes to "none"**: on DeepSeek that switches thinking
+  off, a different model in effect.
+* **The cost cap in practice**: a continuation sends the prompt again plus the
+  text so far, so with a long prompt (a debate transcript) the 1.5 cap usually
+  allows one continuation, not two. Raise `recovery_cost_cap` in
+  `config/tme.json` to allow more.
+* **Live check** (2026-12-26, under one cent in all):
+  * Mistral's prefix continuation returns the prefix too; it is removed.
+  * DeepSeek at a 160-token budget spent it thinking, so it took the reduce
+    route (a larger budget; its effort was already at the lowest).
+  * GLM and Sarvam continued by message. Two stitching faults were found and
+    fixed:
+    * Sarvam restated three earlier items before going on. The end of the
+      text so far is now looked for anywhere near the start of the
+      continuation, and the text resumes after it.
+    * A model repeated the last word ("often" + "often caused") or dropped
+      the space after "6.". Short overlaps of whole words are now removed,
+      and the space is put back.

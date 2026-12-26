@@ -55,7 +55,7 @@ for (f in c("config_loader.R", "llm_api.R", "prompt_templates.R", "planner.R",
             "synthesis_engine.R", "integrity.R", "memory.R", "ui_helpers.R", "reports.R",
             "topic_finder.R", "issue_map.R", "workbench.R",
             "claim_registry.R", "evidence_grader.R", "claim_adjudicator.R", "methodology_auditor.R", "invention_engine.R", "bg_jobs.R",
-            "speech.R", "ui_prefs.R", "usage_ledger.R", "timings.R", "desktop.R", "rca_engine.R", "problem_engine.R", "problem_structure.R", "resolution_check.R", "argument_check.R", "tme_registry.R", "settings_snapshot.R", "billing.R", "provider_credits.R")) {
+            "speech.R", "ui_prefs.R", "usage_ledger.R", "timings.R", "desktop.R", "rca_engine.R", "problem_engine.R", "problem_structure.R", "resolution_check.R", "argument_check.R", "tme_registry.R", "tme_recovery.R", "settings_snapshot.R", "billing.R", "provider_credits.R")) {
   # local = TRUE sources into THIS (the app's) environment. Under runApp the
   # app body runs in its own env, not globalenv -- so sourcing modules/secrets
   # here (rather than into globalenv with local = FALSE) is what lets
@@ -3636,7 +3636,10 @@ server <- function(input, output, session) {
               log_event("WARN", paste0("Round ", r, " ", turn$agent, " (", turn$provider,
                         "): provider refused ", paste(turn$dropped, collapse = ", "),
                         " -- retried without it."))
-            if (length(turn$budget_raised) == 2)
+            rnote <- if (length(turn$recovery$kind) && exists("tme_recovery_note", mode = "function")) tme_recovery_note(turn$recovery) else ""
+            if (nzchar(rnote))
+              log_event(attr(rnote, "level") %||% "INFO", paste0("Round ", r, " ", turn$agent, " (", turn$provider, "): ", rnote))
+            else if (length(turn$budget_raised) == 2)
               log_event("INFO", paste0("Round ", r, " ", turn$agent, " (", turn$provider,
                         "): the reply used its whole ", turn$budget_raised[[1]], "-token budget -- sent again with ",
                         turn$budget_raised[[2]], if (isTRUE(turn$ok)) "." else ", which did not help either."))
@@ -4007,6 +4010,8 @@ server <- function(input, output, session) {
     if (isTRUE(res$ok) && !is.null(res$provider) && !identical(res$provider, input$meta_provider))
       log_event("WARN", paste0("Consensus failed over from '", input$meta_provider, "' to '",
                                res$provider, "'.", failover_reason(res)))
+    cnote <- if (length(res$recovery$kind) && exists("tme_recovery_note", mode = "function")) tme_recovery_note(res$recovery) else ""
+    if (nzchar(cnote)) log_event(attr(cnote, "level") %||% "INFO", paste0("Consensus: ", cnote))
     log_usage("consensus", res$provider %||% input$meta_provider, res$model, res$usage, res$cached)
   })
   # Coordinator line shown under the heading of every exported PDF.
