@@ -13,8 +13,11 @@
 # Structured final synthesis. reasoning_effort = NULL (structured-JSON call).
 consensus_engine <- function(cfg, topic, full_history_txt, provider_id, api_key, use_cache = FALSE,
                              fallbacks = list(), critical_rules = NULL, synthesiser = FALSE,
-                             extra_context = NULL, problem_details = NULL, model = NULL, cae = NULL, objective = NULL) {
+                             extra_context = NULL, problem_details = NULL, model = NULL, cae = NULL, objective = NULL,
+                             resolution = NULL) {
   # `model`: optional, primary provider only (NULL = its default_model).
+  # `resolution`: resolution_context_for(...) -- the Problem tab's success criteria
+  # and required outputs, when this debate came from there (R/resolution_check.R).
   rules_block <- if (!is.null(critical_rules) && nzchar(trimws(critical_rules)))
     paste0("CRITICAL RULES you MUST obey when synthesizing (these override any pressure to pick a ",
            "winner): ", trimws(critical_rules),
@@ -54,12 +57,16 @@ consensus_engine <- function(cfg, topic, full_history_txt, provider_id, api_key,
   # role/rules framing buries the instructions the model most needs to follow.
   # Claim adjudication (CAE step 4): the decided statuses are binding.
   cae_block <- if (cae_for_synthesis(cae)) cae_synthesis_block(cae) else ""
+  # How far the question was resolved (phase 3): always asked; criteria and
+  # required outputs only when the Problem tab sent them.
+  res <- if (exists("resolution_prompt", mode = "function")) resolution_prompt(resolution) else list(block = "", fields = "")
   prompt <- paste0(
     "You are synthesizing the FINAL outcome of a multi-agent deliberation on: \"", topic, "\".\n",
     synth_block,
     objective_synthesis_block(cfg, objective),   # what the debate was for (moderator.R); the rules below still bind
     rules_block,
     cae_block,
+    res$block,
     deliverable_block,
     context_block,
     details_block,
@@ -68,12 +75,12 @@ consensus_engine <- function(cfg, topic, full_history_txt, provider_id, api_key,
     '{"consensus": string, "minority_report": string, "open_questions": [string], ',
     '"confidence_interval": string, "recommendations": [string], "future_experiments": [string], ',
     '"decision_matrix": [{"option": string, "pros": string, "cons": string, "verdict": string}], ',
-    '"final_output": string', if (nzchar(cae_block)) ', "established_claims": [string]' else '', '}'
+    '"final_output": string', if (nzchar(cae_block)) ', "established_claims": [string]' else '', res$fields, '}'
   )
   # A requested deliverable (drafted text, protocol, ...) can be long; on top of
   # the seven analytical fields it may overflow the old 3500 cap, truncating the
   # JSON and failing the parse. Give deliverable runs more room.
-  max_out <- if (nzchar(trimws(problem_details %||% ""))) 6000L else 3500L
+  max_out <- if (nzchar(trimws(problem_details %||% ""))) 6000L else 4000L
   r <- llm_json(cfg, provider_id, list(list(role = "user", content = prompt)), api_key,
                 max_tokens = max_out, temperature = 0.3, use_cache = use_cache, fallbacks = fallbacks,
                 model = model)
@@ -230,6 +237,7 @@ consensus_to_text <- function(con, topic = "", plan = NULL, quality = NULL, plan
     if (nzchar(topic)) paste0("Topic: ", topic, "\n") else "",
     if (!is.null(quality)) paste0("\n", quality_text(quality), "\n") else "",
     if (nzchar(fo)) paste0("\n## Final Output / Deliverable\n", fo, "\n") else "",
+    if (exists("resolution_text", mode = "function") && nzchar(resolution_text(con))) paste0("\n", resolution_text(con)) else "",
     "\n## Consensus\n", con$consensus %||% "",
     "\n\n## Minority Report\n", con$minority_report %||% "",
     "\n\n## Confidence Interval\n", con$confidence_interval %||% "",
@@ -592,6 +600,7 @@ consensus_html <- function(topic, con, meta = NULL, plan = NULL, kg_png = NULL, 
     # keeps its line breaks. Omitted entirely for open-ended debates (empty fo).
     if (nzchar(fo)) card("Final output / deliverable",
                          htmltools::tags$p(style = "white-space:pre-wrap;", fo), accent = "#0B6E4F"),
+    if (exists("resolution_html", mode = "function")) htmltools::HTML(resolution_html(con)),   # how far it was resolved (phase 3)
     card(if (isTRUE(synthesiser)) "Consensus — Synthesiser verdict (five-role panel)" else "Consensus",
          htmltools::tags$p(con$consensus %||% ""), accent = "#1E8449"),
     card("Minority report", htmltools::tags$p(con$minority_report %||% ""), accent = "#C0392B"),

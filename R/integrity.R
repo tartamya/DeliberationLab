@@ -313,6 +313,15 @@
                    length(a$relied), if (is.na(a$unresolved_disclosure)) "n/a" else paste0(a$unresolved_disclosure, "%")))
 }
 
+# How far the question was resolved (R/resolution_check.R): the checks' warnings.
+.check_resolution <- function(consensus) {
+  a <- consensus$resolution_audit
+  if (is.null(consensus) || is.null(a) || !exists("resolution_warnings", mode = "function")) return(NULL)
+  w <- resolution_warnings(a)
+  if (length(w)) return(.finding("Resolution", "warn", paste0(a$label, ". ", paste(w, collapse = " "))))
+  .finding("Resolution", "ok", paste0(a$label, if (isTRUE(a$from_problem)) "; checked against the Problem tab" else "", "."))
+}
+
 run_integrity <- function(history, agents = list(), cfg = NULL, kg = NULL,
                           consensus = NULL, usage_log = NULL, plan = NULL,
                           settings = list(), cae = NULL) {
@@ -330,7 +339,8 @@ run_integrity <- function(history, agents = list(), cfg = NULL, kg = NULL,
     .check_cost(usage_log, cfg),
     .check_errors(history),
     .check_sources(cae),
-    .check_premature_consensus(consensus, cae))
+    .check_premature_consensus(consensus, cae),
+    .check_resolution(consensus))
   f <- Filter(Negate(is.null), f)
   st <- vapply(f, function(x) x$status, character(1))
   list(findings = f, n_ok = sum(st == "ok"), n_warn = sum(st == "warn"),

@@ -29,7 +29,8 @@ WB_MODULES  <- c("config_loader.R", "llm_api.R", "prompt_templates.R", "planner.
                  "provider_credits.R",   # a provider out of credits is reported to the app
                  # the consensus prompt and its report call the claim engine (cae_for_synthesis ->
                  # cae_present ...): without these, every node's consensus failed in the Workbench process
-                 "claim_registry.R", "evidence_grader.R", "claim_adjudicator.R")
+                 "claim_registry.R", "evidence_grader.R", "claim_adjudicator.R",
+                 "resolution_check.R")   # the consensus prompt asks how far the question was resolved
 
 # ---- nodes and context --------------------------------------------------------
 

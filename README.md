@@ -232,7 +232,7 @@ Forge, Adversarial Scrutiny.
 ## Can I trust this run?
 
 **Run Integrity** (Consensus tab; not yet included in exports) compares what the run was
-configured to do with what it actually did. Eleven checks, each added after
+configured to do with what it actually did. The checks below, each added after
 the app once degraded *silently* in exactly that way:
 
 | Check | Catches |
@@ -248,6 +248,7 @@ the app once degraded *silently* in exactly that way:
 | Moderator extraction | rounds where the moderator's extraction failed (heuristic fallback) or came back empty |
 | Cost reliability | models with no pricing entry, billed at a placeholder rate |
 | Turn completion | turns that failed and stand as `[ERROR]` |
+| Resolution | a verdict that does not fit the expected answer, or leaves success criteria or required outputs unchecked |
 
 Checks whose data a session doesn't contain report *not recorded* rather than
 a false pass.
@@ -480,6 +481,27 @@ drafter revises it (3 calls, about $0.01-0.03). You get:
    *Apply these settings* sets the mode, moderator, objective and panel it
    suits -- nothing changes until you press it. A later change to the structure
    marks the Planner's copy out of date, as a change to the definition does.
+
+   **The consensus is checked against it (phase 3).** Every consensus now says
+   how far the question was resolved: *resolved*, *resolved with trade-offs*,
+   *legitimate value disagreement*, *underdetermined by the evidence* or
+   *insufficient evidence*. The last three mean there is **no single defensible
+   solution** -- a valid, honest finding, reported even when the objective or
+   the moderator pushed for agreement. When the debate came from the Problem
+   tab (same topic, the definition still in the problem details), the verdict
+   also judges each success criterion (expected to meet, partly, not expected
+   to meet, cannot tell) and says where it covers each output the approach
+   requires. Code then checks the answer -- it cannot check that the
+   judgements are right, only that they are complete and coherent: a verdict
+   that claims one answer where a disagreement or a trade-off was expected, a
+   value disagreement with an empty minority report, thin evidence with nothing
+   said about what would settle it, a criterion not assessed, a required output
+   missing or said to be in an empty section, or a "resolved" verdict resting
+   on critical claims the adjudication did not support. The **Resolution** card
+   (Consensus tab and report, after the deliverable) shows the outcome, the
+   reason, any warnings, and the criteria and outputs tables; Run Integrity
+   repeats the warnings. The checks use what was sent with *Use for the
+   debate*, so a later edit on the Problem tab does not change them.
 4. **Precise problem statement** -- beside your original; flagged if it is long
    or proposes a solution. *Use for the debate* writes it into the Planner's
    topic, and the scope, assumptions and success criteria into its problem
@@ -822,6 +844,7 @@ R/
   provider_credits.R    which providers are out of credits; turns them off; DeepSeek balance
   problem_engine.R      Problem tab: drafter / challenger / reviser, quote and measurability rules, tables, report
   problem_structure.R   Problem tab, Structure step: taxonomy types, quote checks, methods, framings
+  resolution_check.R    Consensus: how far the question was resolved; checks against the Problem tab's criteria and approach
   rca_engine.R          Root Cause tab: find effects, analyst / challenger / judge, fixed status rules, report
   memory.R              Agent memory + session save/load (keys never persisted)
   ui_helpers.R          bslib theme + small UI building blocks

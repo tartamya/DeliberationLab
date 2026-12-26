@@ -55,7 +55,7 @@ for (f in c("config_loader.R", "llm_api.R", "prompt_templates.R", "planner.R",
             "synthesis_engine.R", "integrity.R", "memory.R", "ui_helpers.R", "reports.R",
             "topic_finder.R", "issue_map.R", "workbench.R",
             "claim_registry.R", "evidence_grader.R", "claim_adjudicator.R", "methodology_auditor.R", "invention_engine.R", "bg_jobs.R",
-            "speech.R", "ui_prefs.R", "usage_ledger.R", "timings.R", "desktop.R", "rca_engine.R", "problem_engine.R", "problem_structure.R", "settings_snapshot.R", "billing.R", "provider_credits.R")) {
+            "speech.R", "ui_prefs.R", "usage_ledger.R", "timings.R", "desktop.R", "rca_engine.R", "problem_engine.R", "problem_structure.R", "resolution_check.R", "settings_snapshot.R", "billing.R", "provider_credits.R")) {
   # local = TRUE sources into THIS (the app's) environment. Under runApp the
   # app body runs in its own env, not globalenv -- so sourcing modules/secrets
   # here (rather than into globalenv with local = FALSE) is what lets
@@ -3944,6 +3944,7 @@ server <- function(input, output, session) {
   # =========================================================================
   observeEvent(input$run_consensus, {
     req(length(rv$history) > 0)
+    res_ctx <- resolution_context_for(rv$prob, input$topic, input$problem_details)
     withProgress(message = "Synthesizing consensus...", value = 0.5, {
       res <- consensus_engine(cfg, input$topic, export_txt(rv$history), input$meta_provider, meta_key(),
                               objective = input$objective %||% "",   # what the debate was for: what the verdict puts first
@@ -3962,7 +3963,9 @@ server <- function(input, output, session) {
                                 narrative_fragment() %||% "",
                                 kg_structure_text(rv$kg))), collapse = "\n\n"),
                               # Claim adjudication (CAE step 4): finished statuses are binding.
-                              cae = if (cae_for_synthesis(rv$cae)) rv$cae else NULL)
+                              cae = if (cae_for_synthesis(rv$cae)) rv$cae else NULL,
+                              # The Problem tab's criteria and required outputs (phase 3), if this debate came from there.
+                              resolution = res_ctx)
     })
     if (!isTRUE(res$ok)) {
       log_event("ERROR", paste("Consensus failed:", res$error))
@@ -3979,6 +3982,11 @@ server <- function(input, output, session) {
           log_event("WARN", msg); showNotification(msg, type = "warning", duration = 10)
         }
       }
+      # How far the question was resolved, checked against the Problem tab (R/resolution_check.R).
+      con$resolution_audit <- resolution_audit(con, res_ctx, con$claim_audit)
+      rw <- resolution_warnings(con$resolution_audit)
+      log_event(if (length(rw)) "WARN" else "INFO", paste0("Resolution: ", con$resolution_audit$label, ".", if (length(rw)) paste0(" ", paste(rw, collapse = " ")) else ""))
+      if (length(rw)) showNotification(paste0("Resolution check: ", length(rw), " point(s) to review on the Consensus tab."), type = "warning", duration = 10)
       rv$consensus <- con
     }
     if (isTRUE(res$ok) && !is.null(res$provider) && !identical(res$provider, input$meta_provider))
@@ -5045,6 +5053,7 @@ server <- function(input, output, session) {
       # deliverable itself, pre-wrapped to keep any line breaks in drafted text.
       if (nzchar(fo)) info_card("Final output / deliverable",
                                 tags$div(style = "white-space:pre-wrap;", fo), accent = "#0B6E4F"),
+      HTML(resolution_html(con)),   # how far it was resolved (R/resolution_check.R)
       info_card("Consensus", tags$p(con$consensus %||% ""), accent = "#1E8449"),
       info_card("Minority report", tags$p(con$minority_report %||% ""), accent = "#C0392B"),
       info_card("Confidence interval", tags$p(con$confidence_interval %||% "")),
@@ -6157,7 +6166,9 @@ server <- function(input, output, session) {
     updateTextAreaInput(session, "topic", value = st)
     updateTextAreaInput(session, "problem_details", value = pd)
     p$used_statement <- st; p$used_at <- Sys.time()
-    rv$prob <- prob_mark_used(p, "debate", st)
+    p <- prob_mark_used(p, "debate", st)
+    p$used$debate$resolution <- resolution_context(p)   # what the consensus is checked against (phase 3)
+    rv$prob <- p
     log_event("INFO", "Problem definition sent to the Planner (topic and problem details).")
     sent <- if (pst_present(p) && pst_stale(p)) " The structure is out of date, so it was not sent: diagnose it again on the Problem tab."
             else if (nzchar(pst_debate_text(p))) paste0(" They also carry the problem's structure and the approach (primary method: ",

@@ -403,13 +403,15 @@ prob_delete <- function(file, dir = prob_dir()) {
 }
 
 # ---- what the debate gets ------------------------------------------------------------------
+#' " by 2035", or the timeframe as written when it already says when ("by 2035", "within 5 years").
+prob_when <- function(tf) if (grepl("^\\s*(by|within|in|before|until|over|from|after|during)\\b", tf, ignore.case = TRUE)) paste0(" ", trimws(tf)) else paste0(" by ", trimws(tf))
 #' The definition as text for the Planner's problem details (every participant sees it).
 prob_definition_text <- function(p) {
   a <- p$analysis; if (is.null(a)) return("")
   li <- function(lab, x) if (length(x)) paste0(lab, ": ", paste(x, collapse = "; "), "\n") else ""
   crit <- vapply(a$criteria, function(cr) paste0("- ", cr$criterion, if (nzchar(cr$metric)) paste0(" -- ", cr$metric) else "",
                                                  if (nzchar(cr$baseline) || nzchar(cr$target)) paste0(": ", if (nzchar(cr$baseline)) cr$baseline else "?", " -> ", cr$target) else "",
-                                                 if (nzchar(cr$timeframe)) paste0(" by ", cr$timeframe) else "",
+                                                 if (nzchar(cr$timeframe)) prob_when(cr$timeframe) else "",
                                                  if (nzchar(cr$how_measured)) paste0(" (", cr$how_measured, ")") else ""), "")
   settled <- Filter(function(x) nzchar(.cae_str(x$answer)), p$answered %||% list())
   paste0("PROBLEM DEFINITION (agreed on the Problem tab; argue within it)\n",

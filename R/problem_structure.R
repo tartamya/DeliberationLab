@@ -465,3 +465,42 @@ pst_html <- function(p) {
     if (length(s$roles)) paste0("<p class='doc-meta'>Structure -- ", html_esc(paste(vapply(names(s$roles), function(r)
       paste0(r, ": ", s$roles[[r]]$answered_by %||% s$roles[[r]]$provider), ""), collapse = "; ")), "</p>") else "")
 }
+
+# ---- what the consensus is checked against (phase 3; R/resolution_check.R checks it) -----------
+RES_MARKER <- "PROBLEM DEFINITION (agreed on the Problem tab"
+#' One success criterion as a line: criterion -- metric: baseline -> target by timeframe.
+res_criterion_line <- function(cr) paste0(cr$criterion %||% "",
+  if (nzchar(cr$metric %||% "")) paste0(" -- ", cr$metric) else "",
+  if (nzchar(cr$target %||% "")) paste0(": ", if (nzchar(cr$baseline %||% "")) cr$baseline else "?", " -> ", cr$target) else "",
+  if (nzchar(cr$timeframe %||% "")) prob_when(cr$timeframe) else "")
+
+#' The success criteria, the expected answer and the outputs the approach
+#' requires, from a problem record (NULL when there is none of these). The
+#' structure counts only when it is present and up to date, as when it is sent.
+resolution_context <- function(p) {
+  if (!isTRUE(prob_analysed(p))) return(NULL)
+  crit <- vapply(p$analysis$criteria %||% list(), res_criterion_line, "")
+  crit <- crit[nzchar(trimws(crit))]
+  fresh <- exists("pst_present", mode = "function") && pst_present(p) && !pst_stale(p)
+  s <- if (fresh) p$structure else list()
+  ap <- s$approach
+  outs <- Filter(function(o) nzchar(o$output), lapply(c(if (!is.null(ap$primary)) list(ap$primary), ap$secondary %||% list()),
+                                                      function(m) list(method = m$name %||% "", output = sub("[.]\\s*$", "", .cae_str(m$output)))))
+  shape <- s$answer_shape %||% ""
+  if (!length(crit) && !length(outs) && !nzchar(shape)) return(NULL)
+  list(criteria = unname(crit), outputs = outs, answer_shape = shape, task_kind = s$task_kind_name %||% "", at = Sys.time())
+}
+
+#' The context for this consensus: only if the Problem tab's definition was sent
+#' to this debate (same topic, the definition still in the problem details).
+#' The context kept when it was sent wins; a use from before phase 3 falls
+#' back to the record, if it has not changed since.
+resolution_context_for <- function(p, topic, problem_details) {
+  u <- p$used$debate
+  if (is.null(u) || !nzchar(trimws(p$used_statement %||% ""))) return(NULL)
+  if (!identical(trimws(topic %||% ""), trimws(p$used_statement))) return(NULL)
+  if (!grepl(RES_MARKER, problem_details %||% "", fixed = TRUE)) return(NULL)
+  if (!is.null(u$resolution)) return(u$resolution)
+  if (identical(prob_use_state(p, "debate"), "current")) resolution_context(p) else NULL
+}
+

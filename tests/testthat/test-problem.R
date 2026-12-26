@@ -124,7 +124,7 @@ test_that("'Use for the debate' gives the Planner the statement and the definiti
   stub_prob(); p <- prob_analyse(prob_new(PTEXT, "Twelve centres, kerosene fridges."), CFG, P_ROLES)
   txt <- prob_definition_text(p)
   for (s in c("PROBLEM DEFINITION (agreed on the Problem tab", "Out of scope: Urban hospitals", "Assumptions to test",
-              "doses discarded per month: unknown -> below 2% of doses by within 12 months"))
+              "doses discarded per month: unknown -> below 2% of doses within 12 months"))
     expect_match(txt, s, fixed = TRUE)
   pd <- prob_problem_details(p, "old background\n\nPROBLEM DEFINITION (agreed on the Problem tab; argue within it)\nUnderlying problem: old")
   expect_match(pd, "^Twelve centres, kerosene fridges\\.")
