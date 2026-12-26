@@ -55,7 +55,7 @@ for (f in c("config_loader.R", "llm_api.R", "prompt_templates.R", "planner.R",
             "synthesis_engine.R", "integrity.R", "memory.R", "ui_helpers.R", "reports.R",
             "topic_finder.R", "issue_map.R", "workbench.R",
             "claim_registry.R", "evidence_grader.R", "claim_adjudicator.R", "methodology_auditor.R", "invention_engine.R", "bg_jobs.R",
-            "speech.R", "ui_prefs.R", "usage_ledger.R", "timings.R", "desktop.R", "rca_engine.R", "problem_engine.R", "problem_structure.R", "resolution_check.R", "argument_check.R", "tme_registry.R", "tme_recovery.R", "tme_budget.R", "tme_dashboard.R", "settings_snapshot.R", "billing.R", "provider_credits.R")) {
+            "speech.R", "ui_prefs.R", "usage_ledger.R", "timings.R", "desktop.R", "rca_engine.R", "problem_engine.R", "problem_structure.R", "resolution_check.R", "argument_check.R", "tme_registry.R", "tme_recovery.R", "tme_estimate.R", "tme_budget.R", "tme_dashboard.R", "settings_snapshot.R", "billing.R", "provider_credits.R")) {
   # local = TRUE sources into THIS (the app's) environment. Under runApp the
   # app body runs in its own env, not globalenv -- so sourcing modules/secrets
   # here (rather than into globalenv with local = FALSE) is what lets
@@ -1217,7 +1217,12 @@ ui <- page_navbar(
       radioButtons("tme_scope", NULL, inline = TRUE, choices = c("This debate" = "debate", "Today, every process" = "today")),
       tableOutput("tme_models"),
       helpText("Ran out of room: first requests whose reply was cut off or spent its budget thinking (they were then recovered ",
-               "where possible). Capabilities: whether the model has a record in config/model_capabilities.json.")))
+               "where possible). Capabilities: whether the model has a record in config/model_capabilities.json."))),
+    card(card_header("How good the estimates are (last 30 days)"), card_body(
+      tableOutput("tme_accuracy"),
+      helpText("Every request's output is estimated before it is sent -- from the ledger's own record of that purpose and model, ",
+               "else a default -- and kept beside what it took. Typical error: the median absolute difference. The estimates ",
+               "size the budget and its warnings; they never change what is sent.")))
   ),
 
   # ---- Billing (R/billing.R; the user's design, 2026-12-25) -----------------
@@ -3419,9 +3424,17 @@ server <- function(input, output, session) {
     # moderation and consensus, scaled by the mode -- warnings only.
     rv$tme_alerts <- list(); rv$tme_fired <- character(0)
     rv$tme_plan_args <- tryCatch({
-      led <- usage_read(); led <- led[led$call_type == "agent turn", c("call_type", "provider", "model", "completion_tokens", "status"), drop = FALSE]
+      # How complex the task is, from its structure (R/tme_estimate.R): replies of a
+      # more complex task are expected nearer the ledger's 90th percentile.
+      rc <- tryCatch(resolution_context_for(rv$prob, input$topic, input$problem_details, cfg), error = function(e) NULL)
+      cx <- tme_classify(list(topic = input$topic, details = input$problem_details,
+                              dimensions = length(rv$plan$dimensions %||% list()), agents = length(active_agents), rounds = input$n_rounds,
+                              evidence = as.numeric(!identical(input$cae_live_level %||% "off", "off")) +
+                                         as.numeric(any(vapply(active_agents, function(a) grepl("Source Auditor", a$role %||% "", fixed = TRUE), NA))),
+                              outputs = length(rc$outputs), criteria = length(rc$criteria) + length(rc$rules),
+                              deliverable = nzchar(trimws(input$problem_details %||% "")), purpose = "turn"), cfg)
       list(agents = active_agents, rounds = input$n_rounds, max_tokens = input$max_tokens, mode = tme_mode(cfg),
-           meta = list(provider = input$meta_provider, model = meta_model()), ledger = led)
+           meta = list(provider = input$meta_provider, model = meta_model()), stats = tme_stats_cached(cfg), complexity = cx)
     }, error = function(e) NULL)
     rv$tme_plan <- tme_plan_now(rv$tme_plan_args)
     if (!is.null(rv$tme_plan))
@@ -3863,7 +3876,8 @@ server <- function(input, output, session) {
     if (is.null(args)) return(NULL)
     c2 <- cfg; c2$tme$mode <- args$mode             # the mode the debate started under
     tryCatch(tme_debate_plan(c2, args$agents, args$rounds, args$max_tokens, meta = args$meta, ledger = args$ledger,
-                             limits = list(tokens = isolate(input$tme_warn_tokens), usd = isolate(input$tme_warn_usd))),
+                             limits = list(tokens = isolate(input$tme_warn_tokens), usd = isolate(input$tme_warn_usd)),
+                             stats = args$stats, complexity = args$complexity),
              error = function(e) NULL)
   }
   observeEvent(input$tme_mode, {
@@ -3907,6 +3921,10 @@ server <- function(input, output, session) {
     recs <- if (identical(input$tme_scope, "today")) { d <- ledger_now(); d[startsWith(d$time, format(Sys.Date())), , drop = FALSE] } else tme_records()
     m <- tme_dash_models(recs, cfg)
     if (!nrow(m)) data.frame(Note = "No calls yet.") else m
+  })
+  output$tme_accuracy <- renderTable({
+    d <- ledger_now(); d <- d[d$time >= format(Sys.Date() - 30), , drop = FALSE]
+    tme_dash_accuracy(d)
   })
   output$tme_unverified <- renderUI({
     u <- tryCatch(tme_unverified_models(cfg), error = function(e) character(0))

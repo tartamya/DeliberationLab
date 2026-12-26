@@ -229,9 +229,9 @@ Forge, Adversarial Scrutiny.
   Six Thinking Hats run White, Black and Blue only. Use 6 rounds for all six
   hats.
 
-## Tokens and reasoning (Token Management Engine, steps 1 to 3)
+## Tokens and reasoning (Token Management Engine, steps 1 to 4)
 
-The design is in `docs/TME_Phase2_Specification.md`; steps 1 to 3 are built.
+The design is in `docs/TME_Phase2_Specification.md`; steps 1 to 4 are built.
 
 * **What each model can do** is recorded in `config/model_capabilities.json`:
   context window, output cap, which reasoning levels it accepts, its documented
@@ -327,6 +327,34 @@ from each provider's own finish signal. What happens next depends on it:
   split, JSON retry) and the output tokens it allowed. Older files are still read.
 * **Run Integrity** gains two checks: calls that ended incomplete, and models
   used that have no capability record.
+
+**Step 4: estimates learnt from the ledger, and the task's complexity**
+(`R/tme_estimate.R`).
+
+* **Before every request** the app estimates its input and output tokens and
+  writes the estimate into the ledger beside what the request actually took
+  (`_v5` files: the prompt's characters and script, estimated input and output).
+  **The estimate never changes what is sent**; it sizes the budget and its
+  warnings.
+* **Input** = characters x tokens per character, fitted per model and script
+  (Latin, Devanagari, other) from the ledger once it has 30 such calls; until
+  then a prior (0.25 per character for Latin; 0.6 for Devanagari, an assumption
+  until your own Marathi and Hindi calls replace it) plus each message's fixed
+  tokens.
+* **Output**: the ledger's median (and 90th percentile) reply for that purpose
+  and model once it has 10 of them, then for the provider, otherwise a default
+  for the purpose. Reasoning is taken from the provider's own counts where it
+  reports them; where it does not, it is assumed from the effort and marked so.
+* **Complexity** (low, medium, high, very high) is scored from the task's
+  structure -- sub-questions, dimensions, agents, rounds, evidence, options
+  compared, outputs and criteria required -- never from its length. A more
+  complex debate's turns are budgeted nearer the ledger's 90th percentile than
+  its median. The Tokens tab shows the level and what drove it.
+* The debate budget (step 3) now uses these figures for its turns, moderator
+  and consensus once the ledger has enough of them.
+* **"How good the estimates are"** on the Tokens tab: per purpose and model over
+  the last 30 days, the typical error and whether estimates ran high or low.
+  Settings: `config/tme.json` ("estimate", "complexity").
 
 ## Can I trust this run?
 
@@ -990,6 +1018,7 @@ R/
   tme_recovery.R        Token Management Engine: reply status; continuation, lower effort, retries, JSON split by fields
   tme_budget.R          Token Management Engine: a debate's estimate and budget, spending against it, warnings, modes
   tme_dashboard.R       Token Management Engine: the Tokens tab's tables
+  tme_estimate.R        Token Management Engine: token estimates learnt from the ledger; the complexity classifier
   rca_engine.R          Root Cause tab: find effects, analyst / challenger / judge, fixed status rules, report
   memory.R              Agent memory + session save/load (keys never persisted)
   ui_helpers.R          bslib theme + small UI building blocks

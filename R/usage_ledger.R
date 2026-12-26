@@ -27,7 +27,10 @@ LEDGER_COLS <- c("time", "process", "job_id", "context_type", "context_id", "con
                  # reasoning effort sent, how the reply ended, and -- for a request
                  # made to recover a call -- what kind (continuation, reduce, retry,
                  # split, json_retry); the output tokens the request allowed.
-                 "purpose", "effort_sent", "reply_status", "finish_raw", "recovery_kind", "grant_tokens")
+                 "purpose", "effort_sent", "reply_status", "finish_raw", "recovery_kind", "grant_tokens",
+                 # ... and its estimate before it was sent (step 4, R/tme_estimate.R): the
+                 # prompt's characters and script, the input and output tokens expected.
+                 "prompt_chars", "script", "est_input_tokens", "est_output_tokens")
 
 .USAGE <- new.env()
 .USAGE$ctx <- NULL        # a background job's / Workbench run's context; NULL in the app
@@ -38,11 +41,11 @@ LEDGER_COLS <- c("time", "process", "job_id", "context_type", "context_id", "con
 #' Folder of the ledger files; DELIB_USAGE_DIR overrides (the tests use a temp folder).
 usage_dir <- function(app_dir = if (exists("APP_DIR")) get("APP_DIR") else getwd())
   Sys.getenv("DELIB_USAGE_DIR", unset = file.path(app_dir, "usage"))
-# "_v2", "_v3", "_v4": the columns grew (call timings 2026-12-23; the Token
-# Management Engine's 2026-12-26); a new file name means a new header, never rows
-# appended under an older file's header. usage_read() reads them all.
+# "_v2" to "_v5": the columns grew (call timings 2026-12-23; the Token
+# Management Engine's 2026-12-26, twice); a new file name means a new header,
+# never rows appended under an older file's header. usage_read() reads them all.
 .usage_file <- function()
-  file.path(usage_dir(), sprintf("ledger_%s_%s_%d_v4.csv", format(Sys.Date()), .USAGE$process, Sys.getpid()))
+  file.path(usage_dir(), sprintf("ledger_%s_%s_%d_v5.csv", format(Sys.Date()), .USAGE$process, Sys.getpid()))
 
 #' Price rates for a model: the model's own entry, or `_default` (priced = FALSE).
 usage_rates <- function(pricing, model) {
@@ -99,6 +102,8 @@ usage_row <- function(pricing, provider, model, usage, app_cached = FALSE, ok = 
     cost_source = cost_source,
     purpose = .tme_col(tme$purpose), effort_sent = .tme_col(tme$effort_sent), reply_status = .tme_col(tme$reply_status),
     finish_raw = .tme_col(tme$finish_raw), recovery_kind = .tme_col(tme$recovery_kind), grant_tokens = .num1(tme$grant_tokens),
+    prompt_chars = .num1(tme$prompt_chars), script = .tme_col(tme$script),
+    est_input_tokens = .num1(tme$est_input_tokens), est_output_tokens = .num1(tme$est_output_tokens),
     stringsAsFactors = FALSE)
 }
 
@@ -187,7 +192,8 @@ usage_correct_legacy <- function(d, pricing) {
 }
 .usage_types <- function(d) {
   nums <- c("round", "prompt_tokens", "cached_prompt_tokens", "completion_tokens", "reasoning_tokens",
-            "rate_input", "rate_cached_input", "rate_output", "rate_request", "cost_usd", "latency_s", "attempts", "grant_tokens")
+            "rate_input", "rate_cached_input", "rate_output", "rate_request", "cost_usd", "latency_s", "attempts", "grant_tokens",
+            "prompt_chars", "est_input_tokens", "est_output_tokens")
   for (k in nums) d[[k]] <- suppressWarnings(as.numeric(d[[k]]))
   for (k in c("usage_reported", "priced")) d[[k]] <- as.logical(d[[k]])
   for (k in setdiff(LEDGER_COLS, c(nums, "usage_reported", "priced")))
@@ -228,5 +234,6 @@ usage_row_to_record <- function(row) {
        debate_id = row$context_id, phase = row$phase, time = row$time,
        started = row$started %||% NA_character_, latency_s = row$latency_s %||% NA_real_, attempts = row$attempts %||% NA_real_,
        purpose = row$purpose %||% "", effort_sent = row$effort_sent %||% "", reply_status = row$reply_status %||% "",
-       finish_raw = row$finish_raw %||% "", recovery_kind = row$recovery_kind %||% "", grant_tokens = row$grant_tokens %||% NA_real_)
+       finish_raw = row$finish_raw %||% "", recovery_kind = row$recovery_kind %||% "", grant_tokens = row$grant_tokens %||% NA_real_,
+       est_output_tokens = row$est_output_tokens %||% NA_real_)
 }

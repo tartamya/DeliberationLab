@@ -882,3 +882,41 @@ sections 8 and 12 as follows:
   and inventions have no budget yet; their calls show in the "Today" view.
 * **Run Integrity** gains "Reply completeness" and "Model records". Budget
   breaches are not reported there: reports carry no usage (the user's rule).
+
+### Step 4: the estimator and the complexity classifier (built 2026-12-26)
+
+`R/tme_estimate.R`; hooked into `llm_chat()` (recording only) and the debate
+budget. Built as section 7, with these differences and findings:
+
+* **Estimates are recorded, not acted on.** Section 4.2 lets the grant exceed or
+  undercut the caller's `max_tokens`. With warnings-only budgets that is not
+  done: the estimate goes into the ledger and sizes the budget. Raising a
+  structured call's limit when the ledger's 90th percentile exceeds it is a
+  possible later change; recovery (step 2) already handles the cut-offs.
+* **Ledger v5** adds `prompt_chars`, `script`, `est_input_tokens` and
+  `est_output_tokens` (v4 had appeared the same day; a new file name keeps
+  headers apart). A recovery request records only its own prompt size.
+* **Older rows count.** Rows written before the purpose column get a purpose
+  from their call type (agent turn, moderator, consensus, judge, else
+  structured), so the existing ledger informs reply sizes at once. The input
+  ratio needs `prompt_chars`, so it is fitted only from new rows; until then
+  the prior applies.
+* **Per-message overhead.** The live check (three short prompts) showed the
+  prior missing each message's fixed tokens: 16 estimated against 25 to 43
+  billed. A prior now adds 8 tokens per message. A fitted ratio already
+  includes them.
+* **Defaults are for real work.** On a three-sentence question the purpose
+  defaults (a turn 900 visible, a structured call 1,200, plus assumed
+  reasoning) overstate the reply. The ledger's percentiles replace them after
+  10 calls of a purpose and model; the Tokens tab's accuracy table shows how
+  close they get.
+* **Complexity** scores structure as specified. In use it sets one thing: how
+  far the debate budget's reply sizes move from the ledger's median towards
+  its 90th percentile (0, 0.25, 0.5, 0.75 by level). The app takes the task's
+  features from the topic, the problem details, the plan's dimensions, the
+  seats, the rounds, live claim adjudication or a seated Source Auditor, and
+  the Problem tab's required outputs, criteria and category rules.
+* **The nine module estimators are unchanged.** Rewriting each as a call to
+  the estimator remains, one at a time with its tests.
+* Reading the ledger for the estimator takes about 0.2 s for 535 rows; it is
+  re-read at most every 10 minutes per process.

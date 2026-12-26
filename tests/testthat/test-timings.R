@@ -21,7 +21,7 @@ test_that("every request is timed in the ledger: start, wall time, HTTP attempts
   expect_gte(d$latency_s, 0.25); expect_lt(d$latency_s, 10); expect_equal(d$attempts, 2)
   expect_match(d$started, "^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}\\.\\d{3}$")
   expect_gte(res$latency_s, 0.25)
-  expect_match(basename(list.files(usage_dir())), "_v4[.]csv$")          # a new header: a new file name (v4: the Token Management Engine's columns)
+  expect_match(basename(list.files(usage_dir())), "_v5[.]csv$")          # a new header: a new file name (v4, v5: the Token Management Engine's columns)
 })
 
 test_that("ledger files written before timings read back with blank timings", {

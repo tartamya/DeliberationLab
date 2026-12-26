@@ -29,7 +29,21 @@ tme_dash_summary <- function(plan, status) {
     Remaining = if (rem_t >= 0) sprintf("%s tokens", tme_fmt_tokens(rem_t)) else sprintf("none -- %s tokens over (a warning only)", tme_fmt_tokens(-rem_t)),
     Calls = sprintf("%d calls (%d requests); %d ended incomplete", status$calls, status$requests, status$incomplete),
     Recovery = if (status$recovered) sprintf("%d call(s) recovered, %d of them complete%s", status$recovered, status$recovered_ok, kind_txt)
-               else "no call needed recovery")
+               else "no call needed recovery",
+    Complexity = if (!is.null(plan$complexity) && exists("tme_complexity_line", mode = "function")) tme_complexity_line(plan$complexity)
+                 else "not assessed")
+}
+
+#' How far the estimates were off, per purpose and model (R/tme_estimate.R).
+tme_dash_accuracy <- function(ledger) {
+  a <- tryCatch(tme_estimate_accuracy(ledger), error = function(e) NULL)
+  if (is.null(a) || !nrow(a)) return(data.frame(Note = "No estimates recorded yet: they are kept from step 4 on, for every request."))
+  data.frame(Purpose = a$purpose, Model = paste0(a$provider, " / ", a$model), Requests = as.integer(a$n),
+             `Typical error` = sprintf("%.0f%%", a$median_abs_pct_error),
+             Direction = ifelse(abs(a$median_pct_error) <= 10, "about right",
+                                ifelse(a$median_pct_error > 0, sprintf("high by %.0f%%", a$median_pct_error),
+                                       sprintf("low by %.0f%%", -a$median_pct_error))),
+             check.names = FALSE, stringsAsFactors = FALSE)
 }
 
 #' Stages: allocated against spent.

@@ -50,22 +50,38 @@ tme_alert_settings <- function(cfg) .tme_numbers_over(TME_ALERT_DEFAULTS, cfg$tm
 
 # ---- Estimate and budget ------------------------------------------------------------
 
-#' Expected reply tokens of one debate turn for a model: the ledger's median
-#' (billed agent turns of that provider and model) once it has
-#' `ledger_min_turns`, else an assumed share of the turn's limit.
+#' Expected reply tokens (visible and reasoning) of one debate turn for a
+#' model: from the ledger (R/tme_estimate.R) once it has `ledger_min_turns` turns
+#' of that model -- the median, moved towards the 90th percentile by `shift`
+#' (the task's complexity) -- else an assumed share of the turn's limit.
+#' `ledger`: ledger rows (summarised here) or `stats`: tme_ledger_stats().
 #' @return list(tokens, source = "ledger" | "assumed")
-tme_turn_output <- function(cfg, provider, model, max_tokens, ledger = NULL) {
+tme_turn_output <- function(cfg, provider, model, max_tokens, ledger = NULL, stats = NULL, shift = 0) {
   b <- tme_budget_settings(cfg)
   limit <- tryCatch(effective_output_tokens(cfg, provider, max_tokens, 0, model = model), error = function(e) max_tokens)
-  if (is.data.frame(ledger) && nrow(ledger) && all(c("call_type", "provider", "model", "completion_tokens") %in% names(ledger))) {
-    st <- if ("status" %in% names(ledger)) ledger$status else rep("billed", nrow(ledger))
-    x <- ledger$completion_tokens[ledger$call_type == "agent turn" & ledger$provider == provider &
-                                    ledger$model == (model %||% "") & st == "billed" & !is.na(ledger$completion_tokens)]
-    if (length(x) >= b$ledger_min_turns) return(list(tokens = round(min(limit, stats::median(x))), source = "ledger"))
+  if (is.null(stats) && is.data.frame(ledger) && exists("tme_ledger_stats", mode = "function")) stats <- tme_ledger_stats(ledger)
+  os <- if (!is.null(stats) && exists("tme_output_stats", mode = "function"))
+    tme_output_stats(stats, "turn", provider, model %||% "", min_rows = b$ledger_min_turns) else NULL
+  if (!is.null(os) && identical(os$source, "ledger (model)")) {
+    s <- max(0, min(1, shift %||% 0))
+    v <- os$visible_p50 + s * (os$visible_p90 - os$visible_p50)
+    r <- if ((os$reasoning_n %||% 0) >= b$ledger_min_turns && !is.na(os$reasoning_p50)) os$reasoning_p50 + s * (os$reasoning_p90 - os$reasoning_p50) else 0
+    return(list(tokens = round(min(limit, v + r)), source = "ledger"))
   }
   cap <- tryCatch(tme_capability(cfg, provider, model), error = function(e) NULL)
   share <- if (isTRUE(cap$thinks_by_default)) b$thinking_turn_output_share else b$turn_output_share
   list(tokens = round(limit * share), source = "assumed")
+}
+
+# A meta call's expected output (moderator, consensus): the ledger's, for its
+# purpose and model, once it has enough; else the configured figure.
+.tme_meta_output <- function(cfg, purpose, meta_provider, model, default, stats, shift) {
+  if (is.null(stats) || !exists("tme_output_stats", mode = "function")) return(default)
+  os <- tme_output_stats(stats, purpose, meta_provider %||% "", model %||% "", min_rows = tme_budget_settings(cfg)$ledger_min_turns)
+  if (is.null(os)) return(default)
+  s <- max(0, min(1, shift %||% 0))
+  r <- if (!is.na(os$reasoning_p50 %||% NA)) os$reasoning_p50 + s * (os$reasoning_p90 - os$reasoning_p50) else 0
+  os$visible_p50 + s * (os$visible_p90 - os$visible_p50) + r
 }
 
 .tme_price <- function(cfg, model, tin, tout) {
@@ -80,12 +96,14 @@ tme_turn_output <- function(cfg, provider, model, max_tokens, ledger = NULL) {
 #' @param limits list(tokens, usd): the user's own limits (NA: none) -- they
 #'   replace the estimated budget, for the warnings only
 tme_debate_plan <- function(cfg, agents, rounds, max_tokens, meta = NULL, ledger = NULL,
-                            moderator = TRUE, consensus = TRUE, limits = list()) {
+                            moderator = TRUE, consensus = TRUE, limits = list(), stats = NULL, complexity = NULL) {
   mode <- tme_mode(cfg); ms <- tme_mode_settings(cfg, mode); b <- tme_budget_settings(cfg)
   n <- length(agents); R <- max(1L, as.integer(rounds %||% 1L))
+  if (is.null(stats) && is.data.frame(ledger) && exists("tme_ledger_stats", mode = "function")) stats <- tme_ledger_stats(ledger)
+  shift <- complexity$shift %||% 0                         # a more complex task: replies nearer the 90th percentile
   ag <- lapply(agents, function(a) {
     m <- a$model %||% provider_by_id(cfg, a$provider)$default_model
-    o <- tme_turn_output(cfg, a$provider, m, max_tokens, ledger)
+    o <- tme_turn_output(cfg, a$provider, m, max_tokens, stats = stats, shift = shift)
     list(agent = a$name %||% "?", provider = a$provider %||% "", model = m %||% "", out = o$tokens, source = o$source)
   })
   outs <- vapply(ag, function(x) as.numeric(x$out), 0); avg <- if (length(outs)) mean(outs) else 0
@@ -102,6 +120,8 @@ tme_debate_plan <- function(cfg, agents, rounds, max_tokens, meta = NULL, ledger
     data.frame(agent = character(0), provider = character(0), model = character(0), turn_output = numeric(0),
                source = character(0), est_tokens = numeric(0), est_usd = numeric(0), stringsAsFactors = FALSE)
   mm <- meta$model %||% tryCatch(meta_default_model(cfg, meta$provider %||% ""), error = function(e) NULL) %||% ""
+  mod_out <- .tme_meta_output(cfg, "moderation", meta$provider, mm, b$moderator_output, stats, shift)
+  con_out <- .tme_meta_output(cfg, "synthesis", meta$provider, mm, b$consensus_output, stats, shift)
   stage <- function(name, tin, tout) {
     p <- if (tin + tout > 0) .tme_price(cfg, mm, tin, tout) else list(usd = 0, priced = TRUE)
     if (!p$priced) priced <<- FALSE
@@ -109,8 +129,8 @@ tme_debate_plan <- function(cfg, agents, rounds, max_tokens, meta = NULL, ledger
   }
   stages <- rbind(
     data.frame(stage = "Turns", est_tokens = sum(agents_df$est_tokens), est_usd = sum(agents_df$est_usd), stringsAsFactors = FALSE),
-    if (isTRUE(moderator)) stage("Moderation", R * (b$moderator_base_input + n * avg), R * b$moderator_output) else stage("Moderation", 0, 0),
-    if (isTRUE(consensus)) stage("Consensus", b$consensus_base_input + n * R * avg, b$consensus_output) else stage("Consensus", 0, 0))
+    if (isTRUE(moderator)) stage("Moderation", R * (b$moderator_base_input + n * avg), R * mod_out) else stage("Moderation", 0, 0),
+    if (isTRUE(consensus)) stage("Consensus", b$consensus_base_input + n * R * avg, con_out) else stage("Consensus", 0, 0))
   est_t <- sum(stages$est_tokens); est_u <- sum(stages$est_usd)
   res_t <- ms$reserve_share * est_t; res_u <- ms$reserve_share * est_u
   bt <- (est_t + res_t) * ms$budget_multiplier; bu <- (est_u + res_u) * ms$budget_multiplier
@@ -124,7 +144,7 @@ tme_debate_plan <- function(cfg, agents, rounds, max_tokens, meta = NULL, ledger
   list(mode = mode, multiplier = ms$budget_multiplier, reserve_share = ms$reserve_share, n_agents = n, rounds = R, max_tokens = max_tokens,
        est_tokens = est_t, est_usd = est_u, reserve_tokens = res_t * st, reserve_usd = res_u * su,
        budget_tokens = bt, budget_usd = bu, basis_tokens = basis_t, basis_usd = basis_u,
-       priced = priced, stages = stages, agents = agents_df, created = Sys.time())
+       priced = priced, stages = stages, agents = agents_df, complexity = complexity, created = Sys.time())
 }
 
 # ---- What was spent -------------------------------------------------------------------
@@ -153,7 +173,7 @@ tme_records_df <- function(records) {
 
 #' The stage a call belongs to, from its call type.
 tme_stage_of <- function(call_type) {
-  ct <- tolower(call_type %||% "")
+  ct <- tolower(if (is.null(call_type)) character(0) else as.character(call_type))   # (no calls: no stages)
   ifelse(ct == "agent turn", "Turns",
   ifelse(startsWith(ct, "moderator"), "Moderation",
   ifelse(ct == "consensus", "Consensus",

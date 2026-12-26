@@ -552,6 +552,15 @@ llm_chat <- function(cfg, provider_id, messages, api_key,
                                "shorten the topic / reduce rounds.")))
   }
   max_tokens <- effective_output_tokens(cfg, provider_id, max_tokens, input_tok, model = model)
+  # The estimate before sending (R/tme_estimate.R), recorded in the ledger beside
+  # what the call took. It never changes the request.
+  est <- if (exists("tme_estimate_call", mode = "function")) tryCatch({
+    txt <- vapply(messages, function(m) as.character(m$content %||% ""), character(1))
+    chars <- sum(nchar(txt)); scr <- tme_script(txt)
+    e <- tme_estimate_call(cfg, provider_id, model, purpose, chars, scr, effort = prov$tme_level %||% NA,
+                           max_tokens = max_tokens, stats = tme_stats_cached(cfg), messages = length(messages))
+    list(prompt_chars = chars, script = scr, est_input_tokens = e$input, est_output_tokens = round(e$expected_output))
+  }, error = function(e) NULL) else NULL
   key <- .cache_key(provider_id, model, messages, max_tokens, temperature, prov$tme_level %||% reasoning_effort)
   if (use_cache && exists(key, envir = .LLM_CACHE, inherits = FALSE)) {
     cached <- get(key, envir = .LLM_CACHE, inherits = FALSE)
@@ -559,8 +568,8 @@ llm_chat <- function(cfg, provider_id, messages, api_key,
     if (exists("usage_capture", mode = "function"))
       cached <- .ledger_tag(cached, usage_capture(cfg$pricing, provider_id, model, NULL, app_cached = TRUE,
                                                   timing = list(started = Sys.time(), latency = 0, attempts = 0L),
-                                                  tme = list(purpose = purpose, effort_sent = cached$effort_sent, reply_status = cached$status,
-                                                             finish_raw = cached$finish_raw, recovery_kind = .recovery, grant_tokens = max_tokens)))
+                                                  tme = c(list(purpose = purpose, effort_sent = cached$effort_sent, reply_status = cached$status,
+                                                               finish_raw = cached$finish_raw, recovery_kind = .recovery, grant_tokens = max_tokens), est)))
     return(cached)
   }
   # Call timings: the wall time of the request, retries and their back-off
@@ -592,8 +601,10 @@ llm_chat <- function(cfg, provider_id, messages, api_key,
     if (isTRUE(r$not_sent)) r$usage <- structure(list(), not_sent = TRUE)
     else if (exists("usage_capture", mode = "function"))
       r <- .ledger_tag(r, usage_capture(cfg$pricing, provider_id, model, r$usage, ok = isTRUE(r$ok), timing = timing,
-                                        tme = list(purpose = purpose, effort_sent = r$effort_sent, reply_status = r$status %||% "",
-                                                   finish_raw = r$finish_raw, recovery_kind = rkind, grant_tokens = budget)))
+                                        tme = c(list(purpose = purpose, effort_sent = r$effort_sent, reply_status = r$status %||% "",
+                                                     finish_raw = r$finish_raw, recovery_kind = rkind, grant_tokens = budget),
+                                                # the estimate belongs to the first request; a recovery request's prompt differs
+                                                if (!nzchar(rkind)) est else list(prompt_chars = sum(nchar(vapply(msgs, function(m) as.character(m$content %||% ""), "")))))))
     r
   }
   res <- send(max_tokens)

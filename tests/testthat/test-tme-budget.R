@@ -157,7 +157,7 @@ test_that("the ledger's new columns: purpose, effort, reply status, recovery kin
   expect_equal(d$reply_status, c("truncated_visible", "complete"))
   expect_equal(d$finish_raw, c("length", "stop")); expect_equal(d$recovery_kind, c("", "continuation"))
   expect_equal(d$grant_tokens, c(1500, 1500))
-  expect_true(all(grepl("_v4[.]csv$", list.files(Sys.getenv("DELIB_USAGE_DIR")))))
+  expect_true(all(grepl("_v5[.]csv$", list.files(Sys.getenv("DELIB_USAGE_DIR")))))     # v5 since step 4's estimate columns
   # an older file (v3 columns) is still read; its new columns are empty
   old <- d[1, setdiff(LEDGER_COLS, c("purpose", "effort_sent", "reply_status", "finish_raw", "recovery_kind", "grant_tokens"))]
   old$job_id <- "OLD"
@@ -189,7 +189,7 @@ test_that("the Tokens tab's tables say 'not reported' rather than zero, and flag
                rec("agent turn", "Skeptic", "deepseek", "deepseek-flash", rk = "reduce", rt = 300))
   st <- tme_budget_status(p, recs)
   s <- tme_dash_summary(p, st)
-  expect_equal(names(s), c("Mode", "Budget", "Spent", "Remaining", "Calls", "Recovery"))
+  expect_equal(names(s), c("Mode", "Budget", "Spent", "Remaining", "Calls", "Recovery", "Complexity"))
   expect_match(s[["Mode"]], "Standard -- budget = estimate + 10% reserve, times 1", fixed = TRUE)
   expect_match(s[["Recovery"]], "1 call(s) recovered, 1 of them complete (reduce 1)", fixed = TRUE)
   expect_match(tme_dash_summary(NULL, NULL), "No debate has started yet")
