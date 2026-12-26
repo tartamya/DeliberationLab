@@ -20,7 +20,7 @@
 BG_MODULES <- c("config_loader.R", "llm_api.R", "prompt_templates.R", "planner.R", "agent_factory.R",
                 "moderator.R", "knowledge_graph.R", "debate_engine.R", "synthesis_engine.R",
                 "integrity.R", "memory.R", "reports.R", "topic_finder.R", "issue_map.R", "workbench.R",
-                "claim_registry.R", "evidence_grader.R", "claim_adjudicator.R", "methodology_auditor.R", "invention_engine.R", "rca_engine.R", "problem_engine.R", "bg_jobs.R", "usage_ledger.R", "provider_credits.R")
+                "claim_registry.R", "evidence_grader.R", "claim_adjudicator.R", "methodology_auditor.R", "invention_engine.R", "rca_engine.R", "problem_engine.R", "problem_structure.R", "bg_jobs.R", "usage_ledger.R", "provider_credits.R")
 
 #' A placeholder for a secret, resolved inside the job from its environment.
 bg_secret <- function(name) structure(list(name = name), class = "bg_secret")
@@ -256,6 +256,7 @@ rca_job_analyse <- function(rca, state, cfg, roles, ids, language = "", search =
 prob_job_analyse <- function(prob, cfg, roles, language = "", progress = function(msg) NULL) prob_analyse(prob, cfg, roles, language, progress)
 #' Revise it with the user's answers, corrections and table edits.
 prob_job_refine <- function(prob, cfg, roles, language = "", progress = function(msg) NULL) prob_refine(prob, cfg, roles, language, progress)
+pst_job_diagnose <- function(prob, cfg, roles, language = "", progress = function(msg) NULL) pst_diagnose(prob, cfg, roles, language, progress)
 #' Search for evidence on effects already analysed, then judge them again.
 rca_job_search <- function(rca, state, cfg, roles, ids, language = "", mailto = "", progress = function(msg) NULL) {
   rca_search(rca, state, cfg, roles, ids, language, progress = progress, mailto = mailto)

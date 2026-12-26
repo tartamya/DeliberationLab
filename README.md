@@ -435,7 +435,32 @@ drafter revises it (3 calls, about $0.01-0.03). You get:
    and the hidden assumptions (in red). A fixed rule marks each criterion
    *measurable* (a metric, a numeric target and a timeframe), *measurable, no
    timeframe*, or *not measurable*.
-3. **Precise problem statement** -- beside your original; flagged if it is long
+3. **Structure and framing** -- *Diagnose the structure* (2 calls, by the same
+   drafter and challenger) says what kind of problem this is and why it is
+   hard, from the taxonomy in `config/problem_taxonomy.json` (100 types in 14
+   families: comparability, measurement, time and scale, value conflicts,
+   causal, evidence, uncertainty, complex systems, strategic, fairness, framing,
+   feasibility, further reasoning traps, and questions that are themselves
+   wrong). The drafter picks the types, each with the words that show it, a
+   confidence (is it present?) and a severity (how much would ignoring it
+   distort a conclusion?); the challenger adds what was missed and disputes
+   what was over-claimed. Fixed rules keep only types the taxonomy marks as
+   visible in the problem itself -- argument and evidence types (circular
+   reasoning, cherry-picking, selection bias...) can only be seen once the
+   debate runs -- and only those whose quote is really in the problem,
+   background or definition; at most 8, plus 3 from the challenger. Each type
+   is a hypothesis: confirm or reject it, or add one that was missed. From the
+   types not rejected (a disputed one counts for half until you confirm it),
+   the tab suggests a primary method and up to two
+   secondary ones (multi-criteria analysis, Pareto trade-offs, scenarios,
+   systems thinking, game theory, stakeholder analysis...), and offers two
+   reframings beside the original question: a *diagnostic* one, built around
+   the underlying problem, and a *solution-neutral* one, naming no solution
+   (flagged if it does). *use as the statement* copies one into step 4. The
+   structure is kept in the record and the report, and is marked out of date
+   when the problem or its underlying problem changes. It does not reach the
+   Planner yet.
+4. **Precise problem statement** -- beside your original; flagged if it is long
    or proposes a solution. *Use for the debate* writes it into the Planner's
    topic, and the scope, assumptions and success criteria into its problem
    details (an earlier definition there is replaced). Nothing changes elsewhere
@@ -776,6 +801,7 @@ R/
   billing.R             fees per stage (INR), author and client on every report; import/export
   provider_credits.R    which providers are out of credits; turns them off; DeepSeek balance
   problem_engine.R      Problem tab: drafter / challenger / reviser, quote and measurability rules, tables, report
+  problem_structure.R   Problem tab, Structure step: taxonomy types, quote checks, methods, framings
   rca_engine.R          Root Cause tab: find effects, analyst / challenger / judge, fixed status rules, report
   memory.R              Agent memory + session save/load (keys never persisted)
   ui_helpers.R          bslib theme + small UI building blocks

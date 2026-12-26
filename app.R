@@ -55,7 +55,7 @@ for (f in c("config_loader.R", "llm_api.R", "prompt_templates.R", "planner.R",
             "synthesis_engine.R", "integrity.R", "memory.R", "ui_helpers.R", "reports.R",
             "topic_finder.R", "issue_map.R", "workbench.R",
             "claim_registry.R", "evidence_grader.R", "claim_adjudicator.R", "methodology_auditor.R", "invention_engine.R", "bg_jobs.R",
-            "speech.R", "ui_prefs.R", "usage_ledger.R", "timings.R", "desktop.R", "rca_engine.R", "problem_engine.R", "settings_snapshot.R", "billing.R", "provider_credits.R")) {
+            "speech.R", "ui_prefs.R", "usage_ledger.R", "timings.R", "desktop.R", "rca_engine.R", "problem_engine.R", "problem_structure.R", "settings_snapshot.R", "billing.R", "provider_credits.R")) {
   # local = TRUE sources into THIS (the app's) environment. Under runApp the
   # app body runs in its own env, not globalenv -- so sourcing modules/secrets
   # here (rather than into globalenv with local = FALSE) is what lets
@@ -415,7 +415,19 @@ ui <- page_navbar(
       h6(style = "margin-top:14px;", "Success criteria"), DTOutput("prob_criteria"), actionLink("prob_add_criteria", "Add a criterion"),
       h6(style = "margin-top:14px;", "Hidden assumptions"), DTOutput("prob_assumptions"), actionLink("prob_add_assumptions", "Add an assumption"),
       hr(),
-      h5("4. Precise problem statement"),
+      # The Structure step (R/problem_structure.R; the user's design, 2026-12-26)
+      h5("4. Structure and framing"),
+      p(class = "small text-muted", "What kind of problem this is and why it is hard: options that cannot be compared on one scale, ",
+        "values in conflict, evidence that cannot decide, strategic interaction, feedback, or a question that is itself badly posed ",
+        "(config/problem_taxonomy.json). The drafter diagnoses, the challenger adds what was missed and disputes what was ",
+        "over-claimed, and every type must quote the words that show it. Each type is a hypothesis: confirm or reject it. Nothing ",
+        "here changes the debate yet."),
+      div(actionButton("pst_run", "Diagnose the structure", icon = icon("shapes"), class = "btn-sm btn-primary"),
+          uiOutput("pst_estimate", inline = TRUE)),
+      uiOutput("prob_job_status_structure"),
+      uiOutput("pst_view"),
+      hr(),
+      h5("5. Precise problem statement"),
       uiOutput("prob_statement_ui")
     ))
   ),
@@ -5778,6 +5790,7 @@ server <- function(input, output, session) {
     if (prob_present(old) && identical(.prob_norm(old$original), .prob_norm(txt))) {
       p$iterations <- old$iterations; p$name <- old$name; p$answered <- old$answered; p$used <- old$used
       p$used_statement <- old$used_statement; p$analysis <- old$analysis   # (the analysis is replaced when the job finishes)
+      p$structure <- old$structure                                         # kept; marked out of date if the underlying problem changes
     }
     log_event("INFO", sprintf("Problem analysis started (drafter %s, challenger %s).", rl$drafter$provider, rl$challenger$provider))
     if (job_start("prob", "prob_job_analyse", list(prob = p, cfg = cfg, roles = sec$roles, language = input$language %||% ""),
@@ -5883,7 +5896,133 @@ server <- function(input, output, session) {
     p$analysis$scope$time_horizon <- th; p$analysis$scope$geography <- ge; p$edited <- TRUE
     rv$prob <- p
   }, ignoreInit = TRUE)
-  # Step 4: the statement beside the original; "Use for the debate".
+  # ---- Step 4: the structure (R/problem_structure.R; the user's design, 2026-12-26) ----
+  # Runs in the Problem job slot (one problem job at a time). Only p$structure is
+  # taken from the finished job, so edits made meanwhile are kept.
+  output$prob_job_status_structure <- prob_status_at("structure")
+  output$pst_estimate <- renderUI({
+    if (is.null(input$prob_drafter)) return(NULL)
+    if (!prob_analysed(rv$prob)) return(span(class = "small text-muted", " Analyse the problem first."))
+    pr <- list(drafter = list(provider = input$prob_drafter %||% ""), challenger = list(provider = input$prob_challenger %||% ""))
+    if (!nzchar(pr$drafter$provider)) return(span(class = "text-danger small", " No provider with a key (Settings)."))
+    e <- pst_estimate(cfg, pr, nchar(pst_source(rv$prob)))
+    span(class = "small", sprintf(" %d AI calls, roughly $%.3f-$%.3f, by the drafter and challenger above.", e$calls, e$low, e$high),
+         if (pst_present(rv$prob)) span(class = "text-muted", " Diagnosing again replaces the types below and your decisions on them."))
+  })
+  pst_bump <- function() rv$pst_rev <- (isolate(rv$pst_rev) %||% 0) + 1
+  pst_apply <- function(js) {
+    if (identical(js$state, "cancelled")) return(invisible())
+    r <- if (identical(js$state, "done")) js$result else list(structure_error = paste("unexpected error --", js$error %||% "?"))
+    s <- r$structure
+    if (!is.null(r$structure_error) || !is.list(s) || !isTRUE(s$ok)) {
+      log_event("ERROR", paste0("Problem structure failed: ", r$structure_error %||% "?"))
+      showNotification(paste0("Problem structure failed: ", r$structure_error %||% "?"), type = "error", duration = 10); return(invisible())
+    }
+    record_job_usage("prob", s$usage %||% list())
+    for (n in s$notes %||% character(0)) log_event("WARN", paste0("Problem structure: ", n))
+    jrows <- tryCatch({ job <- job_last[["prob"]]; d <- usage_read(since = job$started); d[d$job_id == job$id, , drop = FALSE] },
+                      error = function(e) NULL)
+    s$cost <- rca_cost(jrows, s$usage, cfg); s$usage <- list()
+    p <- rv$prob; if (!prob_present(p)) return(invisible())
+    p$structure <- s
+    saved <- if (nzchar(p$name %||% "")) tryCatch({ prob_save(p, p$name, prob_dir(APP_DIR)); p$saved_at <- Sys.time(); TRUE },
+                                                  error = function(e) { log_event("WARN", paste("Problem definition not saved:", conditionMessage(e))); FALSE }) else FALSE
+    rv$prob <- p; pst_bump(); if (saved) prob_list_bump()
+    n <- length(s$types)
+    showNotification(paste0("Structure diagnosed: ", n, " type", if (n == 1) "" else "s", ". Confirm or reject each in step 4.",
+                            if (saved) paste0(" Saved as \u201c", p$name, "\u201d.") else ""), type = "message")
+  }
+  observeEvent(input$pst_run, {
+    p <- prob_now(rv$prob)
+    if (!prob_analysed(p)) { showNotification("Analyse the problem first (step 1).", type = "warning"); return() }
+    rl <- prob_roles()
+    if (!nzchar(rl$drafter$provider)) { showNotification("Choose a drafter that has a key.", type = "warning"); return() }
+    sec <- bg_keys_roles(rl)
+    log_event("INFO", sprintf("Problem structure started (drafter %s, challenger %s).", rl$drafter$provider, rl$challenger$provider))
+    if (job_start("prob", "pst_job_diagnose", list(prob = p, cfg = cfg, roles = sec$roles, language = input$language %||% ""),
+                  sec$secrets, label = "Problem structure", on_done = pst_apply)) rv$prob_job_where <- "structure"
+  })
+  # The types, each with its evidence and the user's decision. Drawn when a
+  # diagnosis arrives or a type is added; a decision updates the record in place.
+  output$pst_view <- renderUI({
+    rv$pst_rev; rv$prob_rev; p <- isolate(rv$prob)
+    if (!prob_analysed(p)) return(p(class = "text-muted", "Analyse the problem first; then diagnose its structure here."))
+    if (!pst_present(p)) return(p(class = "text-muted", "Not diagnosed yet."))
+    s <- p$structure
+    col <- c(high = "#C62828", medium = "#B26A00", low = "#5B6B7A")
+    rows <- lapply(seq_along(s$types), function(k) {
+      x <- s$types[[k]]
+      div(style = paste0("border-left:3px solid ", col[[x$severity]] %||% "#CBD2D9", ";padding:4px 10px;margin-bottom:10px;"),
+        div(tags$b(x$name), span(class = "small text-muted", paste0(" (", x$id, ", ", pst_family_name(cfg, x$family), ")")),
+            span(class = "small", HTML(paste0(" -- confidence <b>", htmltools::htmlEscape(x$confidence), "</b>, severity <b>",
+                 htmltools::htmlEscape(x$severity), "</b>",
+                 if (identical(x$source, "challenger")) " -- added by the challenger" else if (identical(x$source, "you")) " -- added by you" else "")))),
+        if (nzchar(x$quote)) div(class = "small", HTML(paste0("&ldquo;", htmltools::htmlEscape(x$quote), "&rdquo;"))),
+        if (nzchar(x$why)) div(class = "small", x$why),
+        if (nzchar(x$implication)) div(class = "small text-muted", paste("For the analysis:", x$implication)),
+        if (nzchar(x$dispute)) div(class = "small", style = "color:#B26A00;", paste("Disputed by the challenger:", x$dispute)),
+        radioButtons(paste0("pst_status_", k), NULL, choices = stats::setNames(names(PST_STATUSES), PST_STATUSES),
+                     selected = x$status, inline = TRUE))
+    })
+    have <- vapply(s$types, function(x) as.integer(x$id), 0L)
+    left <- Filter(function(t) !(as.integer(t$id) %in% have), pst_types(cfg))
+    fams <- unique(vapply(left, function(t) t$family, ""))
+    add_ch <- stats::setNames(lapply(fams, function(f) { ts <- Filter(function(t) identical(t$family, f), left)
+      stats::setNames(as.character(vapply(ts, function(t) as.integer(t$id), 0L)), vapply(ts, function(t) paste0(t$id, ". ", t$name), "")) }),
+      vapply(fams, function(f) pst_family_name(cfg, f), ""))
+    fr <- s$framings %||% list()
+    frame <- function(lab, txt, id) div(style = "margin-bottom:6px;", tags$b(paste0(lab, ": ")), txt,
+                                        if (nzchar(txt %||% "")) actionLink(id, "use as the statement", style = "margin-left:6px;"))
+    tagList(
+      if (pst_stale(p)) div(class = "small text-warning", style = "margin:6px 0;", "The problem or its underlying problem has changed since this was diagnosed: diagnose it again."),
+      if (nzchar(s$difficulty %||% "")) p(style = "margin-top:8px;", tags$b("Why it is hard: "), s$difficulty),
+      if (nzchar(s$answer_shape %||% "")) p(tags$b("Answer to expect: "), PST_SHAPES[[s$answer_shape]]),
+      if (length(rows)) rows else p(class = "text-muted", "No structural difficulty was found."),
+      if (length(left)) div(style = "display:flex;gap:8px;align-items:flex-end;",
+        div(style = "flex:0 1 60%;", selectInput("pst_add_id", "Add a type the diagnosis missed", choices = c(list("Choose a type" = ""), add_ch), width = "100%")),
+        div(style = "padding-bottom:1rem;", actionButton("pst_add", "Add", class = "btn-sm"))),
+      uiOutput("pst_methods_ui"),
+      h6("Framings"),
+      frame("Original", fr$original, "pst_use_original"),
+      frame("Diagnostic", fr$diagnostic, "pst_use_diagnostic"),
+      frame("Solution-neutral", fr$solution_neutral, "pst_use_neutral"),
+      if (length(s$flags)) div(class = "small", style = "color:#B26A00;", HTML(paste(htmltools::htmlEscape(s$flags), collapse = "<br>"))),
+      if (length(s$notes)) p(class = "small text-muted", HTML(paste(htmltools::htmlEscape(s$notes), collapse = "<br>"))),
+      if (!is.null(s$cost)) p(class = "small text-muted", paste0("Cost: ", rca_cost_line(s$cost))))
+  })
+  output$pst_methods_ui <- renderUI({
+    p <- rv$prob; if (!pst_present(p)) return(NULL)
+    ms <- p$structure$methods %||% list()
+    if (!length(ms)) return(p(class = "small text-muted", "No method suggested: no type was found, or every type is rejected."))
+    one <- function(m, lab) tags$li(tags$b(paste0(lab, ": ", m$name)), paste0(" -- ", m$what), br(),
+                                    span(class = "small text-muted", paste0("because of: ", paste(m$because, collapse = ", "))))
+    div(h6("Suggested approach"), tags$ul(one(ms[[1]], "Primary"), lapply(utils::head(ms[-1], 2), one, "Secondary")),
+        p(class = "small text-muted", style = "margin-top:-6px;", "Worked out from the types you have not rejected. Nothing is sent to the Planner yet."))
+  })
+  for (k in seq_len(40)) local({
+    k <- k; id <- paste0("pst_status_", k)
+    observeEvent(input[[id]], {
+      p <- rv$prob; if (!pst_present(p) || k > length(p$structure$types)) return()
+      v <- input[[id]]; if (identical(v, p$structure$types[[k]]$status)) return()
+      p$structure <- pst_set_status(p$structure, k, v, cfg); rv$prob <- p
+    }, ignoreInit = TRUE)
+  })
+  observeEvent(input$pst_add, {
+    p <- rv$prob; id <- input$pst_add_id %||% ""
+    if (!pst_present(p) || !nzchar(id)) { showNotification("Choose a type to add.", type = "warning"); return() }
+    p$structure <- pst_add_type(p$structure, cfg, id); rv$prob <- p; pst_bump()
+  })
+  pst_use_framing <- function(which) {
+    p <- rv$prob; if (!pst_present(p) || !prob_analysed(p)) return()
+    txt <- trimws(p$structure$framings[[which]] %||% ""); if (!nzchar(txt)) return()
+    p$analysis$statement <- txt; p$analysis <- prob_check(p$analysis); rv$prob <- p
+    updateTextAreaInput(session, "prob_statement_edit", value = txt)
+    showNotification("Copied into the precise statement (step 5). Press 'Use for the debate' to send it to the Planner.", type = "message")
+  }
+  observeEvent(input$pst_use_original, pst_use_framing("original"))
+  observeEvent(input$pst_use_diagnostic, pst_use_framing("diagnostic"))
+  observeEvent(input$pst_use_neutral, pst_use_framing("solution_neutral"))
+  # Step 5: the statement beside the original; "Use for the debate".
   output$prob_statement_ui <- renderUI({
     rv$prob_rev; p <- isolate(rv$prob)
     if (!prob_analysed(p)) return(p(class = "text-muted", "The precise statement appears here after the analysis."))

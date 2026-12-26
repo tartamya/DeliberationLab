@@ -481,6 +481,7 @@ prob_html <- function(p) {
     if (length(a$criteria)) paste0("<table class='table table-sm'><tr><th>Criterion</th><th>Metric</th><th>Baseline</th><th>Target</th>",
                                    "<th>Timeframe</th><th>How measured</th><th>Status</th></tr>", crit, "</table>") else "<p><i>None yet.</i></p>",
     "<h3>Hidden assumptions</h3>", if (length(a$assumptions)) paste0("<ul>", asm, "</ul>") else "<p><i>None found.</i></p>",
+    if (exists("pst_html", mode = "function")) pst_html(p) else "",   # the Structure step (R/problem_structure.R)
     prob_log_html(p),   # every round: answers, unanswered questions, corrections, edits, the statement
     # (no cost line: the report is for readers of the definition, not its bill -- the user's request, 2026-12-25;
     #  the tab still shows what each run cost)
