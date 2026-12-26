@@ -34,7 +34,22 @@
 #
 # The record lives in p$structure, apart from p$analysis, so Refine and table
 # edits never wipe it; it is marked out of date when the problem or its
-# underlying problem changes. Nothing here reaches the Planner yet (phase 2).
+# underlying problem changes.
+#
+# PHASE 2 (2026-12-26): the approach reaches the debate.
+#   * The diagnosis also names the KIND OF TASK (the Blueprint's method
+#     selector, section 5: unknown cause, strategic decision, forecasting...);
+#     its methods count towards the suggestion like a confirmed type. The user
+#     may change it, and may choose the primary method outright.
+#   * Each method carries the debate mode and objective it suits (checked
+#     against the app's own rules by validate_structure) and what the final
+#     synthesis must state.
+#   * "Use for the debate" adds PROBLEM STRUCTURE and ANALYTICAL APPROACH to
+#     the Planner's problem details, which the Planner, every participant, the
+#     claim extraction and the consensus read. Rejected types, and disputed
+#     ones the user has not confirmed, are left out; an out-of-date structure
+#     is not sent. The suggested settings are applied only when the user
+#     presses "Apply" on the Planner tab.
 # =============================================================================
 
 PST_MAX_TYPES <- 8L            # from the diagnosis
@@ -47,6 +62,7 @@ PST_CONFIRMED_WEIGHT <- 1.5
 # 2026-12-26: the primary method rested on two disputed types).
 PST_DISPUTED_WEIGHT <- 0.5
 PST_SECOND_METHOD_WEIGHT <- 0.6   # a type's second method counts for less than its first
+PST_TASK_WEIGHT <- 3             # the kind of task counts like a high-severity, high-confidence type
 PST_STATUSES <- c(suspected = "Suspected", confirmed = "Confirmed", rejected = "Rejected")
 PST_SHAPES <- c(one_answer = "One defensible answer can probably be found",
                 trade_off = "A choice among trade-offs, with no option best on every count",
@@ -72,6 +88,11 @@ pst_family_name <- function(cfg, fid) {
   for (f in pst_taxonomy(cfg)$families %||% list()) if (identical(f$id, fid)) return(f$name)
   fid %||% ""
 }
+pst_task_kinds <- function(cfg) pst_taxonomy(cfg)$task_kinds %||% list()
+pst_task_kind <- function(cfg, id) {
+  for (k in pst_task_kinds(cfg)) if (identical(k$id, id)) return(k)
+  NULL
+}
 pst_method <- function(cfg, mid) {
   for (m in pst_taxonomy(cfg)$methods %||% list()) if (identical(m$id, mid)) return(m)
   NULL
@@ -84,6 +105,10 @@ pst_taxonomy_problems <- function(cfg) {
   if (anyNA(ids)) out <- c(out, "A type has no numeric id.")
   if (any(duplicated(ids))) out <- c(out, paste("Duplicate type ids:", paste(unique(ids[duplicated(ids)]), collapse = ", ")))
   fams <- vapply(tx$families %||% list(), function(f) f$id, ""); meths <- vapply(tx$methods %||% list(), function(m) m$id, "")
+  for (k in tx$task_kinds %||% list()) {
+    bad <- setdiff(.pst_methods_of(k), meths)
+    if (length(bad)) out <- c(out, sprintf("Task kind %s: unknown method %s.", k$id, paste(bad, collapse = ", ")))
+  }
   for (t in tx$types) {
     if (!(.cae_str(t$family) %in% fams)) out <- c(out, sprintf("Type %s: unknown family '%s'.", t$id, .cae_str(t$family)))
     bad <- setdiff(.pst_methods_of(t), meths)
@@ -126,7 +151,9 @@ pst_source <- function(p) paste(p$original %||% "", p$background %||% "", pst_de
   "PROBLEM:\n", p$original %||% "", "\n",
   if (nzchar(trimws(p$background %||% ""))) paste0("\nBACKGROUND:\n", p$background, "\n") else "",
   "\nDEFINITION (worked out on the Problem tab):\n", pst_definition_text(p), extra,
-  "\nTYPES:\n", .pst_types_list(cfg))
+  "\nTYPES:\n", .pst_types_list(cfg),
+  if (length(pst_task_kinds(cfg))) paste0("\n\nTASK KINDS:\n", paste(vapply(pst_task_kinds(cfg), function(k)
+    paste0(k$id, ": ", k$name, " -- ", k$description), ""), collapse = "\n")) else "")
 
 #' The diagnosis: types, why the problem is hard, the shape of answer to
 #' expect, and two reframings.
@@ -143,9 +170,10 @@ pst_draft_messages <- function(p, cfg, language = "") {
     " (", paste(paste0(names(PST_SHAPES), " = ", PST_SHAPES), collapse = "; "), ").\n",
     "4. REFRAMINGS, each one question: \"diagnostic_framing\" -- built around the underlying problem rather than the options ",
     "named; \"solution_neutral_framing\" -- the outcome wanted, naming no solution and none of the options in the original question.\n",
+    "5. TASK KIND: the one id from TASK KINDS that best describes the task (\"task_kind\"), and one sentence on why (\"task_kind_why\").\n",
     .pst_rules(language),
     "Reply with ONLY a JSON object: {\"types\": [", .PST_ITEM, "], \"difficulty\": string, \"answer_shape\": string, ",
-    "\"diagnostic_framing\": string, \"solution_neutral_framing\": string}")
+    "\"diagnostic_framing\": string, \"solution_neutral_framing\": string, \"task_kind\": string, \"task_kind_why\": string}")
   list(list(role = "system", content = sys), list(role = "user", content = .pst_user(p, cfg)))
 }
 #' The challenge: what the diagnosis missed, what it over-claimed, and what is
@@ -204,8 +232,17 @@ pst_framing_flags <- function(fr) {
 }
 #' The analysis the types call for, scored from the types not rejected.
 #' @return a list of list(id, name, what, score, because), best first
-pst_methods <- function(types, cfg) {
+pst_methods <- function(types, cfg, task_kind = "") {
   sc <- list(); why <- list(); first_seen <- character(0)
+  tk <- pst_task_kind(cfg, task_kind %||% "")
+  if (!is.null(tk)) {
+    ms <- .pst_methods_of(tk)
+    for (k in seq_along(ms)) {
+      m <- ms[k]; if (!(m %in% first_seen)) first_seen <- c(first_seen, m)
+      sc[[m]] <- (sc[[m]] %||% 0) + PST_TASK_WEIGHT * (if (k == 1) 1 else PST_SECOND_METHOD_WEIGHT)
+      why[[m]] <- unique(c(why[[m]], paste0("the task: ", tk$name)))
+    }
+  }
   for (x in types %||% list()) {
     if (identical(x$status, "rejected")) next
     t <- pst_type(cfg, x$id); if (is.null(t)) next
@@ -225,7 +262,71 @@ pst_methods <- function(types, cfg) {
 }
 #' After any change to the types: the methods again (the report reads them
 #' from the record, without the config).
-pst_refresh <- function(s, cfg) { s$methods <- pst_methods(s$types, cfg); s }
+pst_refresh <- function(s, cfg) {
+  s$methods <- pst_methods(s$types, cfg, s$task_kind %||% "")
+  s$task_kind_name <- pst_task_kind(cfg, s$task_kind %||% "")$name %||% ""
+  s$approach <- pst_approach(s, cfg)
+  s
+}
+#' The approach: the primary method (the user's choice, else the best scored),
+#' up to two secondary ones, and the debate settings the primary suits --
+#' checked against the app's rules (the five-role panel always runs
+#' Adversarial Scrutiny, a staged mode sets its rounds...).
+pst_approach <- function(s, cfg) {
+  ms <- s$methods %||% list(); ids <- vapply(ms, `[[`, "", "id")
+  pick <- s$primary %||% ""
+  if (nzchar(pick) && !(pick %in% ids)) {                          # chosen by the user, scored 0
+    mm <- pst_method(cfg, pick)
+    if (!is.null(mm)) { ms <- c(list(list(id = pick, name = mm$name, what = mm$what %||% "", score = 0, because = "your choice")), ms); ids <- c(pick, ids) }
+    else pick <- ""
+  }
+  if (!length(ms)) return(NULL)
+  k <- if (nzchar(pick)) match(pick, ids) else 1L
+  prim <- ms[[k]]; sec <- utils::head(ms[-k], 2)
+  out1 <- function(m) { mm <- pst_method(cfg, m$id); c(m, list(output = .cae_str(mm$output), mode = .cae_str(mm$mode), objective = .cae_str(mm$objective))) }
+  prim <- out1(prim); sec <- lapply(sec, out1)
+  settings <- if (nzchar(prim$mode)) {
+    v <- validate_structure(list(mode = prim$mode, objective = prim$objective), cfg)
+    v[c("panel", "mode", "moderator", "objective", "structure_note")]
+  }
+  list(primary = prim, secondary = sec, chosen = nzchar(pick), settings = settings)
+}
+pst_set_task_kind <- function(s, cfg, id) {
+  s$task_kind <- if (!is.null(pst_task_kind(cfg, id %||% ""))) id else ""
+  s$task_kind_why <- if (identical(s$task_kind, s$task_kind_model %||% "")) s$task_kind_why_model %||% "" else if (nzchar(s$task_kind)) "Chosen by you." else ""
+  pst_refresh(s, cfg)
+}
+pst_set_primary <- function(s, cfg, id) {
+  s$primary <- if (!is.null(pst_method(cfg, id %||% "")) && !identical(id, "argument_check")) id else ""
+  pst_refresh(s, cfg)
+}
+
+# ---- what the debate gets ---------------------------------------------------------------------
+#' The types the debate is told about: confirmed ones, and suspected ones the
+#' challenger did not dispute.
+pst_debate_types <- function(s) Filter(function(x) identical(x$status, "confirmed") ||
+                                         (identical(x$status, "suspected") && !nzchar(x$dispute %||% "")), s$types %||% list())
+#' The structure and approach as text for the Planner's problem details ("" when
+#' there is none, or it is out of date).
+pst_debate_text <- function(p) {
+  if (!pst_present(p) || pst_stale(p)) return("")
+  s <- p$structure; ts <- pst_debate_types(s); ap <- s$approach
+  if (!length(ts) && is.null(ap)) return("")
+  tk <- s$task_kind_name %||% ""
+  outs <- Filter(nzchar, c(ap$primary$output, vapply(ap$secondary %||% list(), function(m) m$output %||% "", "")))
+  paste0("PROBLEM STRUCTURE (diagnosed on the Problem tab; each is a hypothesis unless marked confirmed by the user)\n",
+         if (nzchar(tk)) paste0("Kind of task: ", tk, "\n") else "",
+         if (length(ts)) paste0(paste(vapply(ts, function(x) paste0("- ", x$name, " (", x$status, ")",
+                                     if (nzchar(x$implication)) paste0(": ", x$implication) else ""), ""), collapse = "\n"), "\n") else "",
+         if (nzchar(s$answer_shape %||% "")) paste0("Answer to expect: ", PST_SHAPES[[s$answer_shape]], "\n") else "",
+         if (!is.null(ap)) paste0(
+           "ANALYTICAL APPROACH\n",
+           "Primary method: ", ap$primary$name, " -- ", ap$primary$what, "\n",
+           if (length(ap$secondary)) paste0("Secondary: ", paste(vapply(ap$secondary, function(m) paste0(m$name, " -- ", sub("[.]\\s*$", "", m$what)), ""), collapse = "; "), ".\n") else "",
+           if (length(outs)) paste0("The final synthesis must state: ", paste(outs, collapse = "; "), ".\n") else "") else "",
+         if ((s$answer_shape %||% "") %in% c("trade_off", "disagreement", "evidence_limited"))
+           "If the structure leaves more than one defensible answer, say so plainly rather than forcing one.\n" else "")
+}
 
 #' What the structure was diagnosed from; it is out of date when this changes.
 pst_signature <- function(p) digest::digest(list(.prob_norm(p$original %||% ""), .prob_norm(p$background %||% ""),
@@ -255,6 +356,11 @@ pst_diagnose <- function(p, cfg, roles, language = "", progress = NULL) {
   s$difficulty <- .cae_str(d$difficulty); s$answer_shape <- .pst_shape(d$answer_shape)
   if (nzchar(.cae_str(d$answer_shape)) && !nzchar(s$answer_shape)) s$notes <- c(s$notes, paste0("The answer shape '", .cae_str(d$answer_shape), "' is not one of the four: left blank."))
   s$framings <- list(original = p$original %||% "", diagnostic = .cae_str(d$diagnostic_framing), solution_neutral = .cae_str(d$solution_neutral_framing))
+  tk <- trimws(tolower(.cae_str(d$task_kind)))
+  s$task_kind <- if (!is.null(pst_task_kind(cfg, tk))) tk else ""
+  if (nzchar(tk) && !nzchar(s$task_kind)) s$notes <- c(s$notes, paste0("The task kind '", .cae_str(d$task_kind), "' is not in the list: left blank."))
+  s$task_kind_why <- if (nzchar(s$task_kind)) .cae_str(d$task_kind_why) else ""
+  s$task_kind_model <- s$task_kind; s$task_kind_why_model <- s$task_kind_why
   if (!is.null(roles$challenger)) {
     say("challenger checking the diagnosis")
     k <- role_call(s, "challenger", roles$challenger, cfg, pst_challenge_messages(p, cfg, s, language),
@@ -326,7 +432,7 @@ pst_html <- function(p) {
     "</small></td><td style='width:46%'>", if (nzchar(x$quote)) paste0("&ldquo;", html_esc(x$quote), "&rdquo;<br>") else "", html_esc(x$why),
     if (nzchar(x$dispute)) paste0("<br><small style='color:#B26A00'>Disputed by the challenger: ", html_esc(x$dispute), "</small>") else "",
     "</td><td>", html_esc(x$implication), "</td></tr>"), ""), collapse = "")
-  ms <- s$methods %||% list()
+  ap <- s$approach
   mline <- function(m, lab) paste0("<li><b>", lab, ": ", html_esc(m$name), "</b> -- ", html_esc(m$what),
                                    "<br><small>because of: ", html_esc(paste(m$because, collapse = ", ")), "</small></li>")
   fr <- s$framings %||% list()
@@ -337,13 +443,19 @@ pst_html <- function(p) {
     "are judged separately.</p>",
     if (pst_stale(p)) "<p style='color:#B26A00'>The problem or its underlying problem has changed since this was diagnosed.</p>" else "",
     if (nzchar(s$difficulty %||% "")) paste0("<p><b>Why it is hard:</b> ", html_esc(s$difficulty), "</p>") else "",
+    if (nzchar(s$task_kind_name %||% "")) paste0("<p><b>Kind of task:</b> ", html_esc(s$task_kind_name),
+                                                  if (nzchar(s$task_kind_why %||% "")) paste0(" -- ", html_esc(s$task_kind_why)) else "", "</p>") else "",
     if (nzchar(s$answer_shape %||% "")) paste0("<p><b>Answer to expect:</b> ", html_esc(PST_SHAPES[[s$answer_shape]]), "</p>") else "",
     if (length(keep)) paste0("<table class='table table-sm'><tr><th>Type</th><th>Evidence and why</th><th>What it means for the analysis</th></tr>",
                              rows, "</table>")
     else "<p><i>No structural difficulty was found.</i></p>",
     if (length(rej)) paste0("<p class='doc-meta'>Considered and rejected by you: ", html_esc(paste(vapply(rej, `[[`, "", "name"), collapse = ", ")), "</p>") else "",
-    if (length(ms)) paste0("<p><b>Suggested approach</b></p><ul>", mline(ms[[1]], "Primary"),
-                           paste0(vapply(utils::head(ms[-1], 2), function(m) mline(m, "Secondary"), ""), collapse = ""), "</ul>") else "",
+    if (!is.null(ap)) paste0("<p><b>", if (isTRUE(ap$chosen)) "Approach (primary method chosen by you)" else "Suggested approach", "</b></p><ul>",
+                             mline(ap$primary, "Primary"),
+                             paste0(vapply(ap$secondary %||% list(), function(m) mline(m, "Secondary"), ""), collapse = ""), "</ul>",
+                             if (!is.null(ap$settings)) paste0("<p class='doc-meta'>Debate settings it suits: ", html_esc(ap$settings$mode), " mode, ",
+                               html_esc(ap$settings$moderator), " moderator, ", html_esc(ap$settings$objective), " objective, ",
+                               if (identical(ap$settings$panel, "five_role")) "five-role panel" else "free choice of experts", ".</p>") else "") else "",
     "<p><b>Framings</b></p><ul>",
     "<li><b>Original:</b> ", html_esc(fr$original), "</li>",
     "<li><b>Diagnostic:</b> ", html_esc(fr$diagnostic), "</li>",

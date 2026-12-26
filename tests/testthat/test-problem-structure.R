@@ -28,7 +28,8 @@ ST_DRAFT <- list(
   difficulty = "Two different interventions, uncertain rainfall and a fixed budget.",
   answer_shape = "trade-off",
   diagnostic_framing = "How can the city keep water supply reliable in dry years?",
-  solution_neutral_framing = "How should the city achieve reliable, affordable and sustainable water for residents and farmers over 25 years?")
+  solution_neutral_framing = "How should the city achieve reliable, affordable and sustainable water for residents and farmers over 25 years?",
+  task_kind = "strategic_decision", task_kind_why = "A long-lived infrastructure choice.")
 ST_CRIT <- list(
   missed = list(list(id = 49, quote = "farmers downstream and city residents compete for water", why = "Gains and losses fall on different groups.",
                      implication = "Map winners and losers.", confidence = "medium", severity = "high"),
@@ -96,7 +97,7 @@ test_that("diagnose and challenge: the checks keep only quoted problem-stage typ
 
 test_that("methods: scored from the types not rejected, confirmed ones weighted up", {
   calls <- stub_pst()
-  s <- pst_diagnose(st_prob(), CFG, ST_ROLES)$structure
+  s <- pst_set_task_kind(pst_diagnose(st_prob(), CFG, ST_ROLES)$structure, CFG, "")   # the types alone (the task kind: next test)
   # Apples and Oranges is disputed: its comparability check counts for half (2.1 x 0.5) and falls behind
   expect_equal(vapply(s$methods, `[[`, "", "id")[1:3], c("reframing", "robust_decision", "stakeholder"))
   expect_equal(s$methods[[1]]$because, "False Dichotomy")
@@ -138,7 +139,8 @@ test_that("framing flags, the out-of-date mark and the report section", {
   p$structure <- pst_set_status(p$structure, 4, "rejected", CFG)
   h <- pst_html(p)
   expect_match(h, "<h3>Problem structure</h3>", fixed = TRUE); expect_match(h, "False Dichotomy", fixed = TRUE)
-  expect_match(h, "Disputed by the challenger", fixed = TRUE); expect_match(h, "Primary: Problem reframing", fixed = TRUE)
+  expect_match(h, "Disputed by the challenger", fixed = TRUE); expect_match(h, "Primary: Scenario and robust decision analysis", fixed = TRUE)
+  expect_match(h, "Kind of task:</b> Strategic decision", fixed = TRUE); expect_match(h, "Debate settings it suits: Delphi mode", fixed = TRUE)
   expect_match(h, "Considered and rejected by you: Resource-Constrained Optimisation", fixed = TRUE)
   expect_match(h, "Solution-neutral:</b> How should the city", fixed = TRUE)
   expect_match(h, "has changed since this was diagnosed", fixed = TRUE)
@@ -164,7 +166,8 @@ test_that("the tab: diagnose in the background, decide, add a type, use a framin
     expect_true(pst_present(rv$prob)); expect_equal(rv$prob$structure$cost$calls, 2)
     v <- paste(as.character(output$pst_view$html))
     expect_match(v, "False Dichotomy", fixed = TRUE); expect_match(v, "Disputed by the challenger", fixed = TRUE)
-    expect_match(paste(as.character(output$pst_methods_ui$html)), "Primary: Problem reframing", fixed = TRUE)
+    mu <- paste(as.character(output$pst_methods_ui$html))
+    expect_match(mu, "Primary: Scenario and robust decision analysis", fixed = TRUE); expect_match(mu, "Secondary: Problem reframing", fixed = TRUE)
     session$setInputs(pst_status_1 = "rejected")
     expect_equal(rv$prob$structure$types[[1]]$status, "rejected")
     expect_false(grepl("Problem reframing", paste(as.character(output$pst_methods_ui$html)), fixed = TRUE))
@@ -175,5 +178,112 @@ test_that("the tab: diagnose in the background, decide, add a type, use a framin
     expect_match(rv$prob$analysis$statement, "^How should the city achieve")
     expect_match(prob_report_html(rv$prob), "Problem structure", fixed = TRUE)
     expect_false(is.null(session_state()$prob$structure))                          # saved with the debate
+  })
+})
+
+test_that("phase 2: task kinds and method settings in the taxonomy fit the app's configuration", {
+  tk <- pst_task_kinds(CFG); expect_length(tk, 12)
+  expect_true(all(c("unknown_cause", "strategic_decision", "forecasting", "conceptual") %in% vapply(tk, `[[`, "", "id")))
+  for (m in CFG$problem_taxonomy$methods) {
+    if (identical(m$id, "argument_check")) { expect_null(m$mode); next }
+    expect_true(m$mode %in% cfg_names(CFG$debate_modes), info = m$id)
+    expect_true(m$objective %in% cfg_names(CFG$objectives), info = m$id)
+    expect_true(nzchar(m$output %||% ""), info = m$id)
+    v <- validate_structure(list(mode = m$mode, objective = m$objective), CFG)
+    expect_equal(v$structure_note, "", info = m$id)                                   # coherent with the app's own rules
+    expect_equal(v$panel, if (m$mode == "Adversarial Scrutiny") "five_role" else "free", info = m$id)
+  }
+  bad <- CFG; bad$problem_taxonomy$task_kinds[[1]]$methods <- list("nope")
+  expect_true(any(grepl("Task kind unknown_cause: unknown method", pst_taxonomy_problems(bad))))
+})
+
+test_that("phase 2: the task kind, the chosen primary method and the settings it suits", {
+  stub_pst()
+  s <- pst_diagnose(st_prob(), CFG, ST_ROLES)$structure
+  expect_equal(s$task_kind, "strategic_decision"); expect_equal(s$task_kind_name, "Strategic decision")
+  ids <- vapply(s$methods, `[[`, "", "id")
+  expect_equal(ids[1:3], c("robust_decision", "reframing", "mcda"))               # the task adds 3 to its first method, 1.8 to the others
+  expect_true("the task: Strategic decision" %in% s$methods[[1]]$because)
+  ap <- s$approach
+  expect_equal(ap$primary$id, "robust_decision"); expect_false(ap$chosen)
+  expect_equal(vapply(ap$secondary, `[[`, "", "id"), c("reframing", "mcda"))
+  expect_equal(ap$settings$mode, "Delphi"); expect_equal(ap$settings$objective, "Risk Analysis"); expect_equal(ap$settings$panel, "free")
+  expect_match(ap$primary$output, "scenarios considered")
+  c1 <- pst_set_primary(s, CFG, "causal")                                          # chosen by the user, though nothing scored it
+  expect_true(c1$approach$chosen); expect_equal(c1$approach$primary$id, "causal"); expect_equal(c1$approach$primary$because, "your choice")
+  expect_equal(c1$approach$settings$mode, "Adversarial Scrutiny"); expect_equal(c1$approach$settings$panel, "five_role")
+  expect_equal(vapply(c1$approach$secondary, `[[`, "", "id"), c("robust_decision", "reframing"))
+  expect_equal(pst_set_primary(s, CFG, "reframing")$approach$secondary[[1]]$id, "robust_decision")
+  expect_equal(pst_set_primary(s, CFG, "argument_check")$primary, ""); expect_equal(pst_set_primary(s, CFG, "nope")$primary, "")
+  f <- pst_set_task_kind(s, CFG, "forecasting")
+  expect_equal(f$approach$primary$id, "robust_decision"); expect_true("delphi_forecast" %in% vapply(f$methods, `[[`, "", "id"))
+  expect_equal(f$task_kind_why, "Chosen by you."); expect_equal(pst_set_task_kind(f, CFG, "strategic_decision")$task_kind_why, "A long-lived infrastructure choice.")
+  expect_equal(pst_set_task_kind(s, CFG, "nope")$task_kind, "")
+  d2 <- ST_DRAFT; d2$task_kind <- "astrology"
+  stub_pst(draft = d2)
+  s2 <- pst_diagnose(st_prob(), CFG, ST_ROLES)$structure
+  expect_equal(s2$task_kind, ""); expect_true(any(grepl("task kind 'astrology' is not in the list", s2$notes)))
+})
+
+test_that("phase 2: what the debate is sent -- confirmed and undisputed types, the approach; nothing when out of date", {
+  stub_pst()
+  p <- pst_diagnose(st_prob(), CFG, ST_ROLES)
+  t <- pst_debate_text(p)
+  expect_match(t, "^PROBLEM STRUCTURE"); expect_match(t, "Kind of task: Strategic decision", fixed = TRUE)
+  expect_match(t, "- False Dichotomy (suspected): Widen the options first.", fixed = TRUE)
+  expect_false(grepl("Apples and Oranges", t, fixed = TRUE))                          # disputed and not confirmed
+  expect_match(t, "Primary method: Scenario and robust decision analysis", fixed = TRUE)
+  expect_match(t, "The final synthesis must state: the scenarios considered", fixed = TRUE)
+  expect_match(t, "more than one defensible answer", fixed = TRUE)                    # a trade-off was expected
+  p$structure <- pst_set_status(p$structure, 2, "confirmed", CFG)
+  p$structure <- pst_set_status(p$structure, 1, "rejected", CFG)
+  t2 <- pst_debate_text(p)
+  expect_match(t2, "- Apples and Oranges (confirmed)", fixed = TRUE); expect_false(grepl("False Dichotomy", t2, fixed = TRUE))
+  pd <- prob_problem_details(p, "")
+  expect_match(pd, "PROBLEM DEFINITION \\(agreed on the Problem tab.*PROBLEM STRUCTURE.*ANALYTICAL APPROACH")
+  expect_equal(sum(gregexpr("PROBLEM STRUCTURE", prob_problem_details(p, pd), fixed = TRUE)[[1]] > 0), 1)   # sent again: replaced, not repeated
+  # the Planner's copy goes out of date when the structure changes; the other modules' copies do not
+  p <- prob_mark_used(prob_mark_used(p, "debate"), "invention")
+  p$structure <- pst_set_status(p$structure, 3, "rejected", CFG)
+  expect_equal(prob_use_state(p, "debate"), "changed"); expect_equal(prob_use_state(p, "invention"), "current")
+  # out of date: nothing is sent
+  p$analysis$underlying_problem <- "Demand outgrows supply."
+  expect_equal(pst_debate_text(p), ""); expect_false(grepl("PROBLEM STRUCTURE", prob_problem_details(p, ""), fixed = TRUE))
+  # a definition used before the Structure step keeps its state
+  q <- st_prob(); expect_equal(prob_signature(q, "debate"), digest::digest(.prob_for_json(q$analysis)))
+})
+
+test_that("phase 2, the tab: choose the kind of task and the method, send it, apply the settings on the Planner tab", {
+  e <- load_app_env()
+  stub_pst(where = e)
+  rec <- new.env(); rec$text <- list(); rec$sel <- list()
+  assign("updateTextAreaInput", function(session, inputId, label = NULL, value = NULL, ...) { rec$text[[inputId]] <- value; invisible() }, envir = e)
+  assign("updateSelectInput", function(session, inputId, label = NULL, choices = NULL, selected = NULL, ...) { if (!is.null(selected)) rec$sel[[inputId]] <- selected; invisible() }, envir = e)
+  assign("updateRadioButtons", function(session, inputId, label = NULL, choices = NULL, selected = NULL, ...) { rec$sel[[inputId]] <- selected; invisible() }, envir = e)
+  withr::defer({ rm("updateSelectInput", "updateRadioButtons", envir = e) })
+  shiny::testServer(e$server, {
+    session$setInputs(prob_text = ST_TEXT, prob_background = ST_BG, prob_drafter = "mistral", prob_challenger = "deepseek", language = "",
+                      topic = "old", problem_details = "", mode = "Panel Discussion", moderator = "Neutral", objective = "Truth Seeking", panel_design = "five_role")
+    rv$prob <- st_prob(); session$flushReact()
+    session$setInputs(pst_run = 1)
+    expect_match(paste(as.character(output$pst_view$html)), "Kind of task", fixed = TRUE)
+    session$setInputs(pst_task_kind = "forecasting")
+    expect_equal(rv$prob$structure$task_kind, "forecasting")
+    session$setInputs(pst_primary = "causal")
+    expect_equal(rv$prob$structure$approach$primary$id, "causal")
+    mu <- paste(as.character(output$pst_methods_ui$html))
+    expect_match(mu, "primary method chosen by you", fixed = TRUE); expect_match(mu, "Adversarial Scrutiny mode", fixed = TRUE)
+    session$setInputs(prob_statement_edit = rv$prob$analysis$statement, prob_use = 1)
+    expect_match(rec$text$problem_details, "ANALYTICAL APPROACH
+Primary method: Causal analysis", fixed = TRUE)
+    session$setInputs(topic = rec$text$topic)
+    note <- paste(as.character(output$pst_planner_note$html))
+    expect_match(note, "Approach from the Problem tab", fixed = TRUE); expect_match(note, "Apply these settings", fixed = TRUE)
+    session$setInputs(pst_apply_settings = 1)
+    expect_equal(rec$sel$mode, "Adversarial Scrutiny"); expect_equal(rec$sel$panel_design, "five_role"); expect_equal(rec$sel$objective, "Truth Seeking")
+    session$setInputs(mode = rec$sel$mode, moderator = rec$sel$moderator, objective = rec$sel$objective, panel_design = rec$sel$panel_design)
+    expect_match(paste(as.character(output$pst_planner_note$html)), "Your settings match", fixed = TRUE)
+    session$setInputs(pst_status_1 = "confirmed")                                         # changed after it was sent
+    expect_match(paste(as.character(output$prob_use_status$html)), "has changed since it was sent", fixed = TRUE)
   })
 })

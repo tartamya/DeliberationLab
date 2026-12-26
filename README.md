@@ -458,8 +458,28 @@ drafter revises it (3 calls, about $0.01-0.03). You get:
    the underlying problem, and a *solution-neutral* one, naming no solution
    (flagged if it does). *use as the statement* copies one into step 4. The
    structure is kept in the record and the report, and is marked out of date
-   when the problem or its underlying problem changes. It does not reach the
-   Planner yet.
+   when the problem or its underlying problem changes.
+
+   **The approach reaches the debate (phase 2).** The diagnosis also names the
+   *kind of task* -- unknown cause, competing explanations, technical
+   malfunction, complex organisational problem, strategic decision, resource
+   allocation, scientific problem, innovation, forecasting, policy, conceptual
+   problem or implementation failure (the Blueprint's method selector) -- and
+   its methods count towards the suggestion like a confirmed type. You can
+   change the kind of task, and choose the primary method yourself. Each method
+   carries the debate mode and objective it suits (checked against the app's
+   own rules: the five-role panel always runs Adversarial Scrutiny) and what
+   the final synthesis must state. *Use for the debate* then adds **PROBLEM
+   STRUCTURE** and **ANALYTICAL APPROACH** to the Planner's problem details,
+   which the Planner, every participant, the claim extraction and the consensus
+   read: the confirmed types and the suspected ones nobody disputed, the
+   primary and secondary methods, what the synthesis must state, and -- when a
+   trade-off, a value disagreement or thin evidence was expected -- a reminder
+   not to force a single answer. An out-of-date structure is not sent (the
+   notification says so). The Planner tab shows the approach under the topic;
+   *Apply these settings* sets the mode, moderator, objective and panel it
+   suits -- nothing changes until you press it. A later change to the structure
+   marks the Planner's copy out of date, as a change to the definition does.
 4. **Precise problem statement** -- beside your original; flagged if it is long
    or proposes a solution. *Use for the debate* writes it into the Planner's
    topic, and the scope, assumptions and success criteria into its problem

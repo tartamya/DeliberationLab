@@ -420,8 +420,8 @@ ui <- page_navbar(
       p(class = "small text-muted", "What kind of problem this is and why it is hard: options that cannot be compared on one scale, ",
         "values in conflict, evidence that cannot decide, strategic interaction, feedback, or a question that is itself badly posed ",
         "(config/problem_taxonomy.json). The drafter diagnoses, the challenger adds what was missed and disputes what was ",
-        "over-claimed, and every type must quote the words that show it. Each type is a hypothesis: confirm or reject it. Nothing ",
-        "here changes the debate yet."),
+        "over-claimed, and every type must quote the words that show it. Each type is a hypothesis: confirm or reject it. The kind ",
+        "of task and the types suggest a method and the debate settings it suits; 'Use for the debate' sends them with the definition."),
       div(actionButton("pst_run", "Diagnose the structure", icon = icon("shapes"), class = "btn-sm btn-primary"),
           uiOutput("pst_estimate", inline = TRUE)),
       uiOutput("prob_job_status_structure"),
@@ -674,6 +674,7 @@ ui <- page_navbar(
           textAreaInput("topic", "Topic / question", rows = 2, width = "100%",
                         value = "Are statins overprescribed for primary prevention?"),
           uiOutput("topic_from_problem"),
+          uiOutput("pst_planner_note"),   # the Problem tab's approach and its settings (R/problem_structure.R, phase 2)
           textAreaInput("problem_details", "Problem details / background (optional)", rows = 8, width = "100%",
                         placeholder = paste("Paste the full case, background, constraints, data...",
                                             "The Planner and every agent see this as context.",
@@ -5977,11 +5978,19 @@ server <- function(input, output, session) {
       if (pst_stale(p)) div(class = "small text-warning", style = "margin:6px 0;", "The problem or its underlying problem has changed since this was diagnosed: diagnose it again."),
       if (nzchar(s$difficulty %||% "")) p(style = "margin-top:8px;", tags$b("Why it is hard: "), s$difficulty),
       if (nzchar(s$answer_shape %||% "")) p(tags$b("Answer to expect: "), PST_SHAPES[[s$answer_shape]]),
+      if (length(pst_task_kinds(cfg))) div(style = "display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap;",
+        div(style = "flex:0 1 45%;", selectInput("pst_task_kind", "Kind of task", width = "100%", selected = s$task_kind %||% "",
+          choices = c(list("Not set" = ""), stats::setNames(vapply(pst_task_kinds(cfg), function(k) k$id, ""), vapply(pst_task_kinds(cfg), function(k) k$name, ""))))),
+        div(style = "flex:1 1 45%;padding-bottom:1rem;", class = "small text-muted", s$task_kind_why %||% "")),
       if (length(rows)) rows else p(class = "text-muted", "No structural difficulty was found."),
       if (length(left)) div(style = "display:flex;gap:8px;align-items:flex-end;",
         div(style = "flex:0 1 60%;", selectInput("pst_add_id", "Add a type the diagnosis missed", choices = c(list("Choose a type" = ""), add_ch), width = "100%")),
         div(style = "padding-bottom:1rem;", actionButton("pst_add", "Add", class = "btn-sm"))),
       uiOutput("pst_methods_ui"),
+      selectInput("pst_primary", "Primary method", width = "60%", selected = s$primary %||% "",
+        choices = c(list("The best scored (suggested)" = ""), {
+          ms <- Filter(function(m) !identical(m$id, "argument_check"), pst_taxonomy(cfg)$methods %||% list())
+          stats::setNames(vapply(ms, function(m) m$id, ""), vapply(ms, function(m) m$name, "")) })),
       h6("Framings"),
       frame("Original", fr$original, "pst_use_original"),
       frame("Diagnostic", fr$diagnostic, "pst_use_diagnostic"),
@@ -5992,12 +6001,20 @@ server <- function(input, output, session) {
   })
   output$pst_methods_ui <- renderUI({
     p <- rv$prob; if (!pst_present(p)) return(NULL)
-    ms <- p$structure$methods %||% list()
-    if (!length(ms)) return(p(class = "small text-muted", "No method suggested: no type was found, or every type is rejected."))
+    ap <- p$structure$approach
+    if (is.null(ap)) return(p(class = "small text-muted", "No method suggested: no type or kind of task was found, or every type is rejected."))
     one <- function(m, lab) tags$li(tags$b(paste0(lab, ": ", m$name)), paste0(" -- ", m$what), br(),
                                     span(class = "small text-muted", paste0("because of: ", paste(m$because, collapse = ", "))))
-    div(h6("Suggested approach"), tags$ul(one(ms[[1]], "Primary"), lapply(utils::head(ms[-1], 2), one, "Secondary")),
-        p(class = "small text-muted", style = "margin-top:-6px;", "Worked out from the types you have not rejected. Nothing is sent to the Planner yet."))
+    st <- ap$settings
+    div(h6(if (isTRUE(ap$chosen)) "Approach (primary method chosen by you)" else "Suggested approach"),
+        tags$ul(one(ap$primary, "Primary"), lapply(ap$secondary %||% list(), one, "Secondary")),
+        if (!is.null(st)) p(class = "small", style = "margin-top:-6px;", tags$b("Debate settings it suits: "),
+          paste0(st$mode, " mode, ", st$moderator, " moderator, ", st$objective, " objective, ",
+                 if (identical(st$panel, "five_role")) "five-role panel" else "free choice of experts", ".")),
+        p(class = "small text-muted", style = "margin-top:-6px;",
+          "Worked out from the kind of task and the types you have not rejected (a disputed type counts for half until you confirm it). ",
+          "'Use for the debate' sends the Planner the confirmed types, the undisputed suspected ones and this approach; ",
+          "the settings change only when you press 'Apply' on the Planner tab."))
   })
   for (k in seq_len(40)) local({
     k <- k; id <- paste0("pst_status_", k)
@@ -6006,6 +6023,41 @@ server <- function(input, output, session) {
       v <- input[[id]]; if (identical(v, p$structure$types[[k]]$status)) return()
       p$structure <- pst_set_status(p$structure, k, v, cfg); rv$prob <- p
     }, ignoreInit = TRUE)
+  })
+  observeEvent(input$pst_task_kind, {
+    p <- rv$prob; if (!pst_present(p) || identical(input$pst_task_kind, p$structure$task_kind %||% "")) return()
+    p$structure <- pst_set_task_kind(p$structure, cfg, input$pst_task_kind); rv$prob <- p
+  }, ignoreInit = TRUE)
+  observeEvent(input$pst_primary, {
+    p <- rv$prob; if (!pst_present(p) || identical(input$pst_primary, p$structure$primary %||% "")) return()
+    p$structure <- pst_set_primary(p$structure, cfg, input$pst_primary); rv$prob <- p
+  }, ignoreInit = TRUE)
+  # The Planner tab: the approach the Problem tab sent, and its settings on request.
+  output$pst_planner_note <- renderUI({
+    p <- rv$prob; used <- p$used_statement
+    if (is.null(used) || !identical(trimws(input$topic %||% ""), trimws(used)) || !pst_present(p) || pst_stale(p)) return(NULL)
+    ap <- p$structure$approach; if (is.null(ap)) return(NULL)
+    st <- ap$settings
+    same <- !is.null(st) && identical(input$mode, st$mode) && identical(input$objective, st$objective) &&
+      identical(input$panel_design, st$panel) && identical(input$moderator, st$moderator)
+    div(class = "small", style = "margin:-4px 0 10px 0;padding:6px 10px;border-left:3px solid #6C8EBF;background:#F5F8FC;",
+      icon("shapes"), tags$b(" Approach from the Problem tab: "),
+      paste0(ap$primary$name, if (length(ap$secondary)) paste0(" (with ", paste(vapply(ap$secondary, function(m) m$name, ""), collapse = " and "), ")") else "", "."),
+      if (!is.null(st)) tagList(br(), "Suits: ", paste0(st$mode, " mode, ", st$moderator, " moderator, ", st$objective, " objective, ",
+                                                       if (identical(st$panel, "five_role")) "five-role panel." else "free choice of experts."),
+        if (same) span(class = "text-success", " Your settings match.")
+        else actionLink("pst_apply_settings", "Apply these settings", style = "margin-left:6px;")))
+  })
+  observeEvent(input$pst_apply_settings, {
+    st <- rv$prob$structure$approach$settings; if (is.null(st)) return()
+    updateSelectInput(session, "mode", selected = st$mode)
+    updateSelectInput(session, "moderator", selected = st$moderator)
+    updateSelectInput(session, "objective", selected = st$objective)
+    updateRadioButtons(session, "panel_design", selected = st$panel)
+    log_event("INFO", sprintf("Problem tab approach applied: %s mode, %s moderator, %s objective, %s panel.", st$mode, st$moderator, st$objective, st$panel))
+    showNotification(paste0("Applied: ", st$mode, " mode, ", st$moderator, " moderator, ", st$objective, " objective, ",
+                            if (identical(st$panel, "five_role")) "five-role panel." else "free choice of experts.",
+                            if (nzchar(st$structure_note %||% "")) paste0(" (", st$structure_note, ")") else ""), type = "message", duration = 8)
   })
   observeEvent(input$pst_add, {
     p <- rv$prob; id <- input$pst_add_id %||% ""
@@ -6107,7 +6159,11 @@ server <- function(input, output, session) {
     p$used_statement <- st; p$used_at <- Sys.time()
     rv$prob <- prob_mark_used(p, "debate", st)
     log_event("INFO", "Problem definition sent to the Planner (topic and problem details).")
-    showNotification("The Planner's topic and problem details now carry this definition. Run the Planner next.", type = "message", duration = 8)
+    sent <- if (pst_present(p) && pst_stale(p)) " The structure is out of date, so it was not sent: diagnose it again on the Problem tab."
+            else if (nzchar(pst_debate_text(p))) paste0(" They also carry the problem's structure and the approach (primary method: ",
+                                                        p$structure$approach$primary$name %||% "none", ").") else ""
+    showNotification(paste0("The Planner's topic and problem details now carry this definition.", sent, " Run the Planner next."),
+                     type = if (startsWith(sent, " The structure is out")) "warning" else "message", duration = 10)
   })
   output$topic_from_problem <- renderUI({
     used <- rv$prob$used_statement

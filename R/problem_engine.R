@@ -427,7 +427,8 @@ prob_definition_text <- function(p) {
 prob_problem_details <- function(p, current = "") {
   cur <- sub("(?s)\\n*PROBLEM DEFINITION \\(agreed on the Problem tab.*$", "", current %||% "", perl = TRUE)
   bg <- if (nzchar(trimws(p$background %||% ""))) p$background else cur
-  trimws(paste0(trimws(bg), if (nzchar(trimws(bg))) "\n\n" else "", prob_definition_text(p)))
+  st <- if (exists("pst_debate_text", mode = "function")) pst_debate_text(p) else ""   # the Structure step (phase 2)
+  trimws(paste0(trimws(bg), if (nzchar(trimws(bg))) "\n\n" else "", prob_definition_text(p), if (nzchar(st)) paste0("\n", st) else ""))
 }
 
 # ---- cost --------------------------------------------------------------------------------------
@@ -555,16 +556,24 @@ PROB_USES <- c(debate = "the debate", invention = "the invention brief", rootcau
 
 #' A fingerprint of the definition (statement, problem, scope, criteria,
 #' assumptions, symptoms, open questions); NULL before any analysis.
-prob_signature <- function(p) if (prob_analysed(p)) digest::digest(.prob_for_json(p$analysis)) else NULL
+#' For the debate the signature also covers the structure and approach it is
+#' sent (phase 2), so a change there marks the Planner's copy out of date. Only
+#' when there is one: a definition used before the Structure step keeps its state.
+prob_signature <- function(p, where = "") {
+  if (!prob_analysed(p)) return(NULL)
+  x <- .prob_for_json(p$analysis)
+  if (identical(where, "debate") && exists("pst_debate_text", mode = "function")) { st <- pst_debate_text(p); if (nzchar(st)) x$structure <- st }
+  digest::digest(x)
+}
 #' Note that `where` (a name of PROB_USES) was given this version.
 prob_mark_used <- function(p, where, text = NULL) {
-  p$used[[where]] <- list(sig = prob_signature(p), at = Sys.time(), text = text)
+  p$used[[where]] <- list(sig = prob_signature(p, where), at = Sys.time(), text = text)
   p
 }
 #' "unused", "current" (given this version) or "changed" (given an earlier one).
 prob_use_state <- function(p, where) {
   u <- p$used[[where]]
-  if (is.null(u)) "unused" else if (identical(u$sig, prob_signature(p))) "current" else "changed"
+  if (is.null(u)) "unused" else if (identical(u$sig, prob_signature(p, where))) "current" else "changed"
 }
 #' One line on where the definition has gone, for the tab.
 prob_uses_line <- function(p) {
