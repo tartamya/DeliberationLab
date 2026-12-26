@@ -64,7 +64,7 @@ run_two_rounds <- function(e, failing) {
     rv$ui_keys <- list(grok = "k", claude = "k", perplexity = "k", deepseek = "k")
     rv$agents <- list(agent_from_role(CFG, "Empirical Evidence Auditor", provider = "grok", overrides = list(name = "Source Auditor")),
                       agent_from_role(CFG, "Steelman", provider = "deepseek"))
-    session$flushReact(); session$setInputs(run_discussion = 1)
+    session$flushReact(); delib_ready(rv); session$setInputs(run_discussion = 1)
     for (i in 1:80) { later::run_now(0.05); session$flushReact(); if (!isTRUE(rv$running)) break }
     out <<- vapply(Filter(function(h) h$agent == "Source Auditor", rv$history), function(h) h$provider %||% "", "")
   })
@@ -113,7 +113,7 @@ test_that("failover: a Challenger whose DeepSeek fails moves to OpenAI, then Sar
       rv$ui_keys <- list(deepseek = "k", glm = "k", openai = "k", sarvam = "k", mistral = "k")
       rv$agents <- list(agent_from_role(CFG, "Skeptic / Falsifier", provider = "deepseek", overrides = list(name = "Challenger")),
                         agent_from_role(CFG, "Steelman", provider = "glm"))
-      session$flushReact(); session$setInputs(run_discussion = 1)
+      session$flushReact(); delib_ready(rv); session$setInputs(run_discussion = 1)
       for (i in 1:80) { later::run_now(0.05); session$flushReact(); if (!isTRUE(rv$running)) break }
       out <<- vapply(Filter(function(h) h$agent == "Challenger", rv$history), function(h) h$provider %||% "", "")
     })

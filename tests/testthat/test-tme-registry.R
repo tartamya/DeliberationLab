@@ -140,7 +140,7 @@ test_that("the purpose reaches llm_chat from the consensus, the judge's caller a
   withr::defer(assign("llm_chat", orig, envir = globalenv()))
   consensus_engine(CFG, "T", "A: x", "mistral", "k")
   moderator_call(CFG, "T", list(A = "x"), 1, "mistral", "k", "Panel Discussion")
-  expect_equal(got, c("synthesis", "moderation"))
+  expect_equal(got, c("synthesis", "synthesis", "moderation"))   # the reply left fields empty: the completion call (step 6) carries the purpose too
 })
 
 test_that("retired models are gone from the lists; the old DeepSeek names stay as aliases", {

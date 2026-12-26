@@ -58,7 +58,7 @@ APP <- app_dir()
               "debate_engine.R", "synthesis_engine.R", "integrity.R",
               "memory.R", "ui_helpers.R", "reports.R", "topic_finder.R", "issue_map.R", "workbench.R",
               "claim_registry.R", "evidence_grader.R", "claim_adjudicator.R", "methodology_auditor.R", "invention_engine.R", "bg_jobs.R",
-              "speech.R", "ui_prefs.R", "usage_ledger.R", "timings.R", "desktop.R", "rca_engine.R", "problem_engine.R", "problem_structure.R", "resolution_check.R", "argument_check.R", "tme_registry.R", "tme_recovery.R", "tme_estimate.R", "tme_budget.R", "tme_dashboard.R", "settings_snapshot.R", "billing.R", "provider_credits.R")
+              "speech.R", "ui_prefs.R", "usage_ledger.R", "timings.R", "desktop.R", "rca_engine.R", "problem_engine.R", "problem_structure.R", "resolution_check.R", "argument_check.R", "tme_registry.R", "tme_recovery.R", "tme_estimate.R", "tme_quality.R", "tme_budget.R", "tme_dashboard.R", "tme_compress.R", "settings_snapshot.R", "billing.R", "provider_credits.R")
 for (f in .MODULES) {
   p <- file.path(APP, "R", f)
   if (file.exists(p)) sys.source(p, envir = globalenv(), chdir = TRUE)
@@ -140,4 +140,13 @@ fake_kg <- function() {
     list(list(id = "c1", type = "Claim",    label = "statins reduce events"),
          list(id = "e1", type = "Evidence", label = "trial 2024")),
     list(list(from = "e1", to = "c1", relation = "Supports")), 1)
+}
+
+# The deliberation starts only after the Planner and the Participants steps
+# (app.R, delib_gate). Tests that run a debate directly mark both done: a plan
+# (kept if the test set one) and a roster built for it.
+delib_ready <- function(rv) {
+  if (is.null(shiny::isolate(rv$plan))) rv$plan <- list(dimensions = list())
+  rv$roster_ready <- TRUE
+  invisible(rv)
 }

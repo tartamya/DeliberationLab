@@ -14,7 +14,10 @@
 consensus_engine <- function(cfg, topic, full_history_txt, provider_id, api_key, use_cache = FALSE,
                              fallbacks = list(), critical_rules = NULL, synthesiser = FALSE,
                              extra_context = NULL, problem_details = NULL, model = NULL, cae = NULL, objective = NULL,
-                             resolution = NULL) {
+                             resolution = NULL, originals_note = "") {
+  # `originals_note` (R/tme_compress.R): set when some turns of the transcript are
+  # checked summaries; the verdict may then name turns it needs in full
+  # ("need_originals"), and the caller sends it again with those turns verbatim.
   # `model`: optional, primary provider only (NULL = its default_model).
   # `resolution`: resolution_context_for(...) -- the Problem tab's success criteria
   # and required outputs, when this debate came from there (R/resolution_check.R).
@@ -64,7 +67,8 @@ consensus_engine <- function(cfg, topic, full_history_txt, provider_id, api_key,
     '{"consensus": string, "minority_report": string, "open_questions": [string], ',
     '"confidence_interval": string, "recommendations": [string], "future_experiments": [string], ',
     '"decision_matrix": [{"option": string, "pros": string, "cons": string, "verdict": string}], ',
-    '"final_output": string', if (nzchar(cae_block)) ', "established_claims": [string]' else '', res$fields, '}')
+    '"final_output": string', if (nzchar(cae_block)) ', "established_claims": [string]' else '', res$fields,
+    if (nzchar(originals_note %||% "")) ', "need_originals": [string]' else '', '}')
   prompt <- paste0(
     "You are synthesizing the FINAL outcome of a multi-agent deliberation on: \"", topic, "\".\n",
     synth_block,
@@ -75,6 +79,7 @@ consensus_engine <- function(cfg, topic, full_history_txt, provider_id, api_key,
     deliverable_block,
     context_block,
     details_block,
+    originals_note %||% "",
     "Full transcript follows:\n\n", full_history_txt, "\n\n",
     "Respond with ONLY a JSON object (no prose, no fences):\n", schema
   )
@@ -86,10 +91,15 @@ consensus_engine <- function(cfg, topic, full_history_txt, provider_id, api_key,
                 max_tokens = max_out, temperature = 0.3, use_cache = use_cache, fallbacks = fallbacks,
                 model = model, purpose = "synthesis",
                 # a reply still cut off is split by these fields (R/tme_recovery.R)
-                parts = if (exists("tme_schema_fields", mode = "function")) tme_schema_fields(schema) else NULL)
+                parts = if (exists("tme_schema_fields", mode = "function")) setdiff(tme_schema_fields(schema), "need_originals") else NULL,
+                # what the verdict must not leave empty (R/tme_quality.R): asked for alone if it does
+                manifest = if (exists("tme_manifest", mode = "function"))
+                  tme_manifest("synthesis", fields = c("consensus", "minority_report", "recommendations", "final_output",
+                                                       if (nzchar(res$fields %||% "")) "resolution_type")) else NULL)
   meta <- list(usage = r$usage, model = r$model, cached = r$cached, provider = r$provider,
                failovers = r$failovers,   # why any earlier provider was passed over
-               recovery = r$recovery)     # a cut-off reply continued, reduced or split
+               recovery = r$recovery,     # a cut-off reply continued, reduced, split or completed
+               quality = r$quality)       # what the completeness check found (R/tme_quality.R)
   if (!isTRUE(r$ok)) return(c(list(ok = FALSE, error = r$error, data = NULL), meta))
   if (is.null(r$parsed))
     return(c(list(ok = FALSE, error = paste0("Consensus returned non-JSON after a retry. Output began: ",

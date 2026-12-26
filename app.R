@@ -55,7 +55,7 @@ for (f in c("config_loader.R", "llm_api.R", "prompt_templates.R", "planner.R",
             "synthesis_engine.R", "integrity.R", "memory.R", "ui_helpers.R", "reports.R",
             "topic_finder.R", "issue_map.R", "workbench.R",
             "claim_registry.R", "evidence_grader.R", "claim_adjudicator.R", "methodology_auditor.R", "invention_engine.R", "bg_jobs.R",
-            "speech.R", "ui_prefs.R", "usage_ledger.R", "timings.R", "desktop.R", "rca_engine.R", "problem_engine.R", "problem_structure.R", "resolution_check.R", "argument_check.R", "tme_registry.R", "tme_recovery.R", "tme_estimate.R", "tme_budget.R", "tme_dashboard.R", "settings_snapshot.R", "billing.R", "provider_credits.R")) {
+            "speech.R", "ui_prefs.R", "usage_ledger.R", "timings.R", "desktop.R", "rca_engine.R", "problem_engine.R", "problem_structure.R", "resolution_check.R", "argument_check.R", "tme_registry.R", "tme_recovery.R", "tme_estimate.R", "tme_quality.R", "tme_budget.R", "tme_dashboard.R", "tme_compress.R", "settings_snapshot.R", "billing.R", "provider_credits.R")) {
   # local = TRUE sources into THIS (the app's) environment. Under runApp the
   # app body runs in its own env, not globalenv -- so sourcing modules/secrets
   # here (rather than into globalenv with local = FALSE) is what lets
@@ -223,6 +223,13 @@ ui <- page_navbar(
     # session$sendCustomMessage("clipboard_copy", <text>). Uses the async
     # Clipboard API in a secure context (localhost counts) and falls back to
     # a hidden-textarea execCommand for older/non-secure contexts.
+    # Enable or disable buttons from the server (the step order: Run waits for the
+    # Planner and Participants, Stop only while running, Consensus after a debate).
+    tags$script(HTML(
+      "Shiny.addCustomMessageHandler('set_disabled', function(m){",
+      "  (m.ids || []).forEach(function(id){ var b=document.getElementById(id); if(b){ b.disabled=!!m.disabled; b.classList.toggle('disabled', !!m.disabled); } });",
+      "});"
+    )),
     tags$script(HTML(
       "Shiny.addCustomMessageHandler('clipboard_copy', function(text){",
       "  if (navigator.clipboard && window.isSecureContext){",
@@ -310,9 +317,11 @@ ui <- page_navbar(
     checkboxInput("use_cache", "Cache LLM responses", value = TRUE),
     actionButton("shuffle_settings", "🎲 Shuffle settings", class = "btn-sm btn-outline-secondary", width = "100%"),
     hr(),
+    uiOutput("run_gate"),
     actionButton("run_discussion", "Run Deliberation", class = "btn-primary", width = "100%"),
     br(), br(),
-    actionButton("stop_discussion", "Stop", width = "100%")
+    actionButton("stop_discussion", "Stop deliberation", class = "btn-danger", width = "100%", icon = icon("stop")),
+    helpText("Stops after the turn in progress; the turns so far are kept.")
   ),
 
   # ---- Home ---------------------------------------------------------------
@@ -917,7 +926,11 @@ ui <- page_navbar(
                      uiOutput("ram_status"),
                      uiOutput("local_server_status"),
                      br(),
+                     uiOutput("run_gate2"),
                      actionButton("run_discussion2", "Run Deliberation", class = "btn-primary"),
+                     br(), br(),
+                     actionButton("stop_discussion2", "Stop deliberation", class = "btn-danger", icon = icon("stop")),
+                     helpText("Stops after the turn in progress; the turns so far are kept."),
                      hr(),
                      textInput("session_name2", "Save as", value = "",
                                placeholder = "blank = <debate title>_<date-time>"),
@@ -1017,6 +1030,7 @@ ui <- page_navbar(
     navset_card_underline(
       id = "consensus_pages",
       nav_panel("Synthesis",
+        uiOutput("consensus_gate_box"),
         div(
           actionButton("run_consensus", "Generate Consensus", class = "btn-primary"),
           actionButton("copy_consensus", "Copy to clipboard", icon = icon("clipboard")),
@@ -1362,6 +1376,7 @@ server <- function(input, output, session) {
     keys_rev = 0,            # bumped when .secrets/keys.txt is reloaded (refresh_api_keys)
     usage_log = list(),  # the debate's meter: one record per AI request (from the strict ledger)
     tme_plan = NULL, tme_plan_args = NULL,      # the debate's token budget (R/tme_budget.R), set when it starts
+    roster_ready = FALSE,   # the Participants step done for the current plan (built from it, or composed by hand)
     tme_alerts = list(), tme_fired = character(0),   # the budget warnings shown for this debate
     debate_id = NULL,    # the debate the current transcript belongs to (set by Run, or by loading one)
     next_debate_id = new_debate_id(),   # the debate being prepared: planner / role calls count toward it
@@ -1831,6 +1846,9 @@ server <- function(input, output, session) {
     }
     rv$plan <- plan_tidy(out$plan)
     rv$plan_msg <- out$error
+    # A new plan needs its participants: the roster built for an earlier plan
+    # (or the starter roster) no longer counts until it is built or edited.
+    if (!is.null(rv$plan)) rv$roster_ready <- FALSE
     if (!is.null(out$error)) log_event("WARN", paste("Planner:", out$error))
     if (is.null(out$error) && !is.null(out$provider) && !identical(out$provider, input$meta_provider))
       log_event("WARN", paste0("Planner failed over from '", input$meta_provider, "' to '",
@@ -2557,6 +2575,7 @@ server <- function(input, output, session) {
     # arrives with its expertise, constraints and dials rather than as a bare
     # fallback agent.
     rv$agents <- agents_from_plan(cfg_live(), rv$plan, provs)
+    rv$roster_ready <- length(rv$agents) > 0
     showNotification(paste("Built", length(rv$agents), "participants from the plan."), type = "message")
     go_tab("Participants")
   })
@@ -2733,6 +2752,7 @@ server <- function(input, output, session) {
       cleared <- clear_seeded_roster()
       a$name <- unique_agent_name(a$name, rv$agents)
       rv$agents <- c(rv$agents, list(a))
+      rv$roster_ready <- TRUE
       showNotification(paste0("Added: ", a$name,
                               if (cleared) " (replaced the starter participants)" else ""),
                        type = "message")
@@ -2798,6 +2818,7 @@ server <- function(input, output, session) {
     roster <- random_roster(cfg_live(), input$active_providers)
     if (length(roster) == 0) { showNotification("Could not build a roster.", type = "error"); return() }
     rv$agents <- roster
+    rv$roster_ready <- TRUE       # composed on the Participants tab
     rv$loaded_providers <- NULL   # a fresh random roster, not a loaded debate's
     editing_idx(NULL); updateActionButton(session, "ag_add", label = "Add Agent")
     selectRows(agents_proxy, NULL); reset_agent_form()
@@ -2860,6 +2881,7 @@ server <- function(input, output, session) {
                                        taken = vapply(rv$agents, function(x) x$provider %||% "", "")) %||% provs[[1]])
     a$name <- unique_agent_name(r$name %||% "Agent", rv$agents)
     rv$agents <- c(rv$agents, list(a))
+    rv$roster_ready <- TRUE
     idx <- length(rv$agents)
     edit_roster_agent(idx)             # load into the editor in Save-Changes mode
     selectRows(agents_proxy, idx)      # reflect the seated agent as the selected roster row
@@ -3334,7 +3356,17 @@ server <- function(input, output, session) {
   # =========================================================================
   # DEBATE ENGINE (cooperative-sequential round loop)
   # =========================================================================
-  observeEvent(input$stop_discussion, { rv$stop_requested <- TRUE })
+  # Stop (the sidebar's and the Live Debate tab's): honoured after the turn in
+  # progress -- a turn already sent to a provider is not cut off.
+  stop_click <- function() {
+    if (!isTRUE(rv$running)) { showNotification("No deliberation is running.", type = "message"); return() }
+    if (isTRUE(rv$stop_requested)) return()
+    rv$stop_requested <- TRUE
+    log_event("INFO", paste0("Stop clicked: the deliberation stops after the current turn (", rv$current_speaker %||% "-", ")."))
+    showNotification("Stopping after the current turn...", type = "warning", duration = 6)
+  }
+  observeEvent(input$stop_discussion, stop_click(), ignoreInit = TRUE)
+  observeEvent(input$stop_discussion2, stop_click(), ignoreInit = TRUE)
 
   start_run <- function(source = "manual") {
     if (isTRUE(rv$running)) {
@@ -3582,15 +3614,38 @@ server <- function(input, output, session) {
                 on_done = function(js) cae_apply_final_pass(js, token, length(cur$usage), length(cur$notes)))
     }
 
+    # Each TURN is its own step, chained with later::later, so a Stop click is
+    # seen between turns -- before, a whole round ran as one block and Stop
+    # waited for the round to end. A round = run_round (start) -> run_seat for
+    # each seat -> round_tail (moderator, graph, claims) -> the next round.
+    round_texts <- list()
+    stopped_note <- function(r, done) {
+      msg <- if (done > 0) sprintf("Deliberation stopped by you during round %d, after %d of %d turns.", r, done, length(active_agents))
+             else sprintf("Deliberation stopped by you before round %d.", r)
+      log_event("INFO", msg)
+      showNotification(msg, type = "warning", duration = 10)
+      announce("Deliberation stopped.")
+    }
     run_round <- function(r) {
       isolate({
         if (r > n_rounds || rv$stop_requested) {
-          if (isTRUE(rv$stop_requested)) log_event("INFO", paste0("Stopped by user before round ", r, "."))
+          if (isTRUE(rv$stop_requested)) stopped_note(r, 0L)
+          finish_run(); return(invisible(NULL))
+        }
+        round_texts <<- list()
+      })
+      run_seat(r, 1L)
+    }
+    run_seat <- function(r, i) {
+      isolate({
+        if (isTRUE(rv$stop_requested) && i > 1L) {
+          # Stopped part-way through a round: its turns so far are kept and
+          # counted in the analytics; the moderator does not close the round.
+          stopped_note(r, i - 1L)
+          rv$analytics <- tryCatch(analytics_append(rv$analytics, rv$history, topic), error = function(e) rv$analytics)
           finish_run(); return(invisible(NULL))
         }
         ok <- tryCatch({
-          round_texts <- list()
-          for (i in seq_along(active_agents)) {
             a <- active_agents[[i]]
             # Resolve the concrete model up front so slot keys are consistent.
             # Keep an already-set model (e.g. a prior round's reallocation);
@@ -3712,14 +3767,28 @@ server <- function(input, output, session) {
                                                                       arg_issues(rv$history)), `[[`, "", "name"))
             rv$history <- c(rv$history, list(turn))
             rv$agents <- update_agent_memory(rv$agents, turn)
-            round_texts[[a$name]] <- turn$text
+            round_texts[[a$name]] <<- turn$text
             log_usage("agent turn", turn$provider, turn$model, turn$usage, turn$cached,
                       agent = turn$agent, round = r)
             if (!isTRUE(turn$ok)) {
               log_event("ERROR", paste0("Round ", r, " ", turn$agent, " (", turn$provider, "): ",
                                         turn$error %||% "unknown error (no working provider left to reallocate)"))
             }
-          }
+          TRUE
+        }, error = function(e) {
+          log_event("ERROR", paste0("Deliberation aborted on round ", r, ": ", conditionMessage(e)))
+          showNotification(paste0("Deliberation aborted on round ", r, ": ", conditionMessage(e)),
+                           type = "error", duration = 10); FALSE
+        })
+        if (!isTRUE(ok)) { announce(sprintf("Deliberation stopped on round %d.", r)); finish_run(); return(invisible(NULL)) }
+        progress$set(value = r - 1 + i / length(active_agents), detail = paste0("Round ", r, " of ", n_rounds, " -- turn ", i, " of ", length(active_agents)))
+        if (i < length(active_agents)) later::later(function() shiny::withReactiveDomain(session, run_seat(r, i + 1L)), delay = 0)
+        else later::later(function() shiny::withReactiveDomain(session, round_tail(r)), delay = 0)
+      })
+    }
+    round_tail <- function(r) {
+      isolate({
+        ok <- tryCatch({
           mod <- moderator_call(cfg, topic, round_texts, r, meta_prov, meta_k, mode_name, moderator_name,
                                 fallbacks = meta_fb, model = meta_mdl, objective = obj_name)
           if (isTRUE(mod$ok) && !is.null(mod$provider) && !identical(mod$provider, meta_prov))
@@ -3777,7 +3846,56 @@ server <- function(input, output, session) {
   # Every "Run deliberation" click is logged (from either button). A rejected
   # click (no panel yet) is logged here; an accepted one is logged as the first
   # line of the fresh run log inside start_run() (which clears the log per run).
+  # ---- The step order: Planner -> Participants -> Deliberation -> Consensus ----
+  # The deliberation starts only once the Planner has run and the participants
+  # are built (the user's rule, 2026-12-26); the consensus only once a
+  # deliberation exists and is not running. A banner above each Run button says
+  # what is missing; a click before then shows it large and announces it.
+  delib_gate <- reactive({
+    plan_ok <- !is.null(rv$plan)
+    roster_ok <- isTRUE(rv$roster_ready) && length(rv$agents) > 0
+    list(ok = plan_ok && roster_ok, plan = plan_ok, roster = roster_ok,
+         missing = c(if (!plan_ok) "Step 1 -- run the Planner (Planner tab, Run Planner)",
+                     if (!roster_ok) "Step 2 -- build the participants (Planner tab, Build participants from plan; or compose them on the Participants tab)"),
+         spoken = c(if (!plan_ok) "First run the Planner.", if (!roster_ok) (if (plan_ok) "Build the participants from the plan." else "Then build the participants.")))
+  })
+  gate_box <- function(g, big = FALSE) {
+    if (isTRUE(g$ok)) return(tags$div(class = "gate-box gate-ok", icon("circle-check"), " Ready: plan and ", length(rv$agents), " participants are set."))
+    tags$div(class = paste("gate-box", if (big) "gate-big"),
+             tags$p(class = "gate-title", icon("triangle-exclamation"), " The deliberation cannot start yet."),
+             tags$ol(lapply(g$missing, tags$li)))
+  }
+  consensus_gate <- reactive({
+    if (isTRUE(rv$running)) list(ok = FALSE, why = "The deliberation is still running. The consensus can be generated when it finishes, or after you stop it.")
+    else if (!length(rv$history)) list(ok = FALSE, why = "No deliberation has run yet. Run the Planner, build the participants and run the deliberation first.")
+    else list(ok = TRUE, why = "")
+  })
+  run_gate_ui <- function() {
+    if (isTRUE(rv$running)) return(tags$div(class = "gate-box gate-run", icon("spinner"), " Deliberation running -- ", rv$current_speaker %||% "starting", "."))
+    gate_box(delib_gate())
+  }
+  output$run_gate <- renderUI(run_gate_ui())
+  output$run_gate2 <- renderUI(run_gate_ui())
+  output$consensus_gate_box <- renderUI({
+    cg <- consensus_gate(); if (cg$ok) return(NULL)
+    tags$div(class = "gate-box gate-big", tags$p(class = "gate-title", icon("triangle-exclamation"), " The consensus is not available yet."), tags$p(cg$why))
+  })
+  # Buttons follow the state: Run is off while a deliberation runs (and stays
+  # clickable before the steps are done, so the click can say what is missing);
+  # Stop only while running; Generate Consensus only after a deliberation.
+  observe({
+    session$sendCustomMessage("set_disabled", list(ids = list("run_discussion", "run_discussion2"), disabled = isTRUE(rv$running)))
+    session$sendCustomMessage("set_disabled", list(ids = list("stop_discussion", "stop_discussion2"), disabled = !isTRUE(rv$running)))
+    session$sendCustomMessage("set_disabled", list(ids = list("run_consensus"), disabled = !isTRUE(consensus_gate()$ok)))
+  })
   handle_run_click <- function(source) {
+    g <- delib_gate()
+    if (!isTRUE(rv$running) && !g$ok) {
+      log_event("WARN", paste0("Run deliberation clicked (", source, ") before the steps it needs: ", paste(g$missing, collapse = "; "), " -- not started."))
+      showModal(modalDialog(title = NULL, easyClose = TRUE, footer = modalButton("OK"), gate_box(g, big = TRUE)))
+      announce(paste("The deliberation cannot start yet.", paste(g$spoken, collapse = " ")))
+      return(invisible())
+    }
     if (length(rv$agents) == 0) {
       log_event("WARN", paste0("Run deliberation clicked (", source, ") but no panel built yet -- aborted."))
       showNotification("Build a panel first (Planner or Debate Setup).", type = "warning")
@@ -4091,10 +4209,44 @@ server <- function(input, output, session) {
   # CONSENSUS
   # =========================================================================
   observeEvent(input$run_consensus, {
-    req(length(rv$history) > 0)
+    cg <- consensus_gate()
+    if (!cg$ok) {
+      log_event("WARN", paste0("Generate Consensus clicked: ", cg$why))
+      showModal(modalDialog(title = NULL, easyClose = TRUE, footer = modalButton("OK"),
+                            tags$div(class = "gate-box gate-big", tags$p(tags$b("The consensus is not available yet.")), tags$p(cg$why))))
+      announce(paste("The consensus is not available yet.", cg$why))
+      return()
+    }
     res_ctx <- resolution_context_for(rv$prob, input$topic, input$problem_details, cfg)
+    # Compression (R/tme_compress.R): a transcript too long for the consensus has
+    # its older turns summarised -- each checked in code, the original kept where
+    # a summary would lose anything -- and the verdict may ask for originals.
+    cp <- tryCatch(tme_compress_plan(cfg, rv$history), error = function(e) list(needed = FALSE))
+    if (isTRUE(cp$needed)) {
+      hist <- rv$history
+      who <- list(provider = input$meta_provider, key = meta_key(), model = meta_model(), fallbacks = meta_fallbacks(input$meta_provider))
+      todo <- Filter(function(i) is.null(hist[[i]]$summary_ok), cp$turns)      # a later consensus does not summarise again
+      if (length(todo)) withProgress(message = "Summarising earlier turns for the consensus...", value = 0, {
+        for (i in todo) {
+          s <- tryCatch(tme_summarise_turn(cfg, hist[[i]], who), error = function(e) list(ok = FALSE, problems = conditionMessage(e), usage = list()))
+          for (u in s$usage) log_usage("compression", u$provider %||% input$meta_provider, u$model, u$usage, u$cached,
+                                       agent = hist[[i]]$agent, round = hist[[i]]$round)
+          hist[[i]]$summary_ok <- isTRUE(s$ok); hist[[i]]$summary_text <- s$text %||% ""; hist[[i]]$summary <- s$summary
+          if (!isTRUE(s$ok)) log_event("INFO", paste0("Compression: round ", hist[[i]]$round, " ", hist[[i]]$agent,
+                                                      " kept in full (", paste(s$problems, collapse = "; "), ")."))
+          incProgress(1 / length(todo))
+        }
+      })
+      rv$history <- hist
+      n_ok <- sum(vapply(hist[cp$turns], function(h) isTRUE(h$summary_ok), NA))
+      log_event("INFO", sprintf("Compression: the transcript (about %s tokens) is over the consensus's %s; %d of %d earlier turns are given as checked summaries, the rest in full.",
+                                tme_fmt_tokens(cp$tokens), tme_fmt_tokens(cp$budget), n_ok, length(cp$turns)))
+    }
+    con_tx <- if (isTRUE(cp$needed)) tme_consensus_transcript(rv$history) else export_txt(rv$history)
+    con_k <- tme_compress_settings(cfg)$max_originals
+    con_note <- if (isTRUE(cp$needed)) tme_originals_note(rv$history, con_k) else ""
     withProgress(message = "Synthesizing consensus...", value = 0.5, {
-      res <- consensus_engine(cfg, input$topic, export_txt(rv$history), input$meta_provider, meta_key(),
+      res <- consensus_engine(cfg, input$topic, con_tx, input$meta_provider, meta_key(),
                               objective = input$objective %||% "",   # what the debate was for: what the verdict puts first
                               use_cache = input$use_cache,
                               fallbacks = meta_fallbacks(input$meta_provider),
@@ -4113,8 +4265,29 @@ server <- function(input, output, session) {
                               # Claim adjudication (CAE step 4): finished statuses are binding.
                               cae = if (cae_for_synthesis(rv$cae)) rv$cae else NULL,
                               # The Problem tab's criteria and required outputs (phase 3), if this debate came from there.
-                              resolution = res_ctx)
+                              resolution = res_ctx, originals_note = con_note)
+      # Originals on demand: the verdict named summarised turns it needs in full.
+      want <- if (isTRUE(res$ok) && nzchar(con_note)) intersect(as.character(unlist(res$data$need_originals %||% list())),
+                                                                vapply(seq_along(rv$history), function(i) if (isTRUE(rv$history[[i]]$summary_ok)) tme_turn_id(i) else "", "")) else character(0)
+      if (length(want)) {
+        want <- utils::head(want, con_k)
+        log_usage("consensus", res$provider %||% input$meta_provider, res$model, res$usage, res$cached)
+        log_event("INFO", paste0("Consensus asked for ", paste(want, collapse = ", "), " in full -- sent again with them."))
+        res2 <- consensus_engine(cfg, input$topic, tme_consensus_transcript(rv$history, originals = want), input$meta_provider, meta_key(),
+                                 objective = input$objective %||% "", use_cache = input$use_cache, fallbacks = meta_fallbacks(input$meta_provider),
+                                 model = meta_model(),
+                                 critical_rules = if (!identical(input$apply_rules_consensus, FALSE)) input$critical_rules else NULL,
+                                 synthesiser = identical(rv$plan$panel %||% "", "five_role"), problem_details = input$problem_details,
+                                 extra_context = paste(Filter(nzchar, c(narrative_fragment() %||% "", kg_structure_text(rv$kg))), collapse = "\n\n"),
+                                 cae = if (cae_for_synthesis(rv$cae)) rv$cae else NULL, resolution = res_ctx, originals_note = "")
+        if (isTRUE(res2$ok)) res <- res2
+        else { log_usage("consensus", res2$provider %||% input$meta_provider, res2$model, res2$usage, res2$cached)
+               log_event("WARN", "The second consensus (with the originals) failed; the first is kept.") }
+      }
     })
+    if (isTRUE(res$ok)) res$data$need_originals <- NULL
+    qnote <- if (exists("tme_quality_note", mode = "function")) tme_quality_note(res$quality, "The consensus") else ""
+    if (nzchar(qnote)) log_event("WARN", qnote)
     if (!isTRUE(res$ok)) {
       log_event("ERROR", paste("Consensus failed:", res$error))
       showNotification(paste("Consensus failed:", res$error), type = "error")
@@ -6671,6 +6844,7 @@ server <- function(input, output, session) {
     # ---- restore results ----
     rv$agents <- state$agents %||% rv$agents
     rv$plan <- plan_tidy(state$plan)          # a plan saved before plan_tidy() may hold list-valued fields
+    rv$roster_ready <- !is.null(rv$plan) && length(rv$agents) > 0   # a saved debate had both steps
     rv$history <- state$history %||% list()
     rv$kg <- state$kg %||% empty_kg()
     rv$analytics <- state$analytics

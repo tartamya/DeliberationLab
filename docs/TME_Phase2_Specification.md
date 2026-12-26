@@ -969,3 +969,39 @@ its migration guide, API reference, models and pricing pages).
   `utils::modifyList`, which merges unnamed lists by name, so a model's own
   list of reasoning levels never replaced its provider's. Only glm-5.2 was
   affected (now none to max, as recorded).
+
+### Step 6: completeness and compression (built 2026-12-26)
+
+`R/tme_quality.R`, `R/tme_compress.R`; hooked into `llm_json()` (manifests),
+`consensus_engine()` and the app's consensus button.
+
+* **Completeness** as section 10, used by the consensus:
+  * The manifest requires `consensus`, `minority_report`, `recommendations`,
+    `final_output` and `resolution_type`. The last is always asked for, so it
+    is always required.
+  * Missing fields get the targeted completion of 9.5: one call, given the reply
+    so far, for those fields alone, merged without replacing anything.
+  * The outcome is returned as `quality` and logged.
+  * Not built: questions and sections for free-text replies are checked when a
+    caller gives them, but no caller does yet. `resolution_audit` and
+    `cae_synthesis_audit` are unchanged. The optional LLM audit of argument
+    quality in Comprehensive mode is not built.
+* **Compression at consensus time, not after each turn.** Section 13.1
+  compresses after every turn. Done instead before the consensus, only for the
+  turns that need it, so debates that never reach the threshold make no extra
+  calls and the debate loop is untouched. Summaries are cached on the turn
+  records.
+* **Fidelity in practice** (live, Mistral, 2026-12-26; about two cents in all):
+  * Two short turns (800 characters) came back longer than the originals and
+    were rejected. Turns under 1,200 characters are no longer summarised, and
+    the prompt gives a word target (half the turn).
+  * Two long turns (2,200 to 2,500 characters) kept every fact, but rephrased
+    their conditions ("only if" became "requires"). The prompt now asks for
+    qualifier clauses word for word, and the retry quotes the clauses lost.
+    Then both passed, one at the first attempt, at 43% and 58% of their
+    length.
+  * Bare "if" was dropped from the qualifier list: it double-counted
+    "only if".
+* **The limit**: the check is literal. It keeps facts and conditions, but cannot
+  see a point stated more strongly. Seen once in the live check, where the
+  verbatim clause was also kept. Originals on demand is the remedy.

@@ -150,7 +150,10 @@ json_snippet <- function(txt, n = 180) {
 # four attempts, before every one of them fell over to Mistral.)
 llm_json <- function(cfg, provider_id, messages, api_key, max_tokens = 4000,
                      temperature = 0.2, use_cache = FALSE, fallbacks = list(),
-                     model = NULL, required = NULL, breaker = NULL, purpose = "structured", parts = NULL) {
+                     model = NULL, required = NULL, breaker = NULL, purpose = "structured", parts = NULL, manifest = NULL) {
+  # `manifest` (R/tme_quality.R): what the reply must have. A parsed reply that
+  # leaves required fields empty gets ONE targeted call for those fields only,
+  # merged in; the check's outcome is returned as `quality`.
   # `purpose`: what the call is for (structured, moderation, synthesis,
   # adjudication), which sets the reasoning level a thinking model is sent
   # (R/tme_registry.R; config/tme.json).
@@ -163,6 +166,24 @@ llm_json <- function(cfg, provider_id, messages, api_key, max_tokens = 4000,
   # llm_chat's recovery, the request is DECOMPOSED: two or three requests, each
   # for some of the fields, merged into one object (R/tme_recovery.R).
   usable <- function(p) !is.null(p) && (is.null(required) || (!is.null(names(p)) && any(required %in% names(p))))
+  # Fields the manifest requires but the reply left empty: asked for alone (9.5).
+  complete_fields <- function(r, pid, key, mdl) {
+    q <- tme_check(r$parsed, manifest)
+    if (length(q$missing_fields) && !identical(cfg$tme$enabled, FALSE)) {
+      m <- c(messages, list(list(role = "assistant", content = substr(as.character(jsonlite::toJSON(r$parsed, auto_unbox = TRUE)), 1, 12000)),
+                            list(role = "user", content = tme_completion_instruction(q$missing_fields))))
+      r2 <- llm_chat(cfg, pid, m, key, model = mdl, max_tokens = max_tokens, temperature = min(temperature, 0.2),
+                     reasoning_effort = NULL, use_cache = FALSE, purpose = purpose, json = TRUE, .recovery = "completion")
+      p2 <- if (isTRUE(r2$ok)) parse_json_response(r2$text) else NULL
+      got <- if (is.list(p2) && !is.null(names(p2))) Filter(function(f) .tme_given(p2[[f]]), intersect(names(p2), q$missing_fields)) else character(0)
+      for (f in got) r$parsed[f] <- list(p2[[f]])
+      r$usage <- tme_usage_sum(list(r$usage, r2$usage))
+      before <- q$missing_fields; q <- tme_check(r$parsed, manifest)
+      r$recovery <- list(kind = "completion", fields = before, filled = got, complete = q$complete)
+    }
+    r$quality <- q
+    r
+  }
   is_cut <- function(r) isTRUE(r$cut_off) || (r$status %||% "") %in% c("truncated_visible", "reasoning_exhausted")
   # The request split by fields; each part sees the whole request plus which
   # fields it must return and which the others cover.
@@ -254,7 +275,12 @@ llm_json <- function(cfg, provider_id, messages, api_key, max_tokens = 4000,
     r <- attempt(att$provider, att$key, mdl)
     if (is.environment(breaker))   # consecutive failures: a success clears the count
       breaker$fails[[att$provider]] <- if (is.null(r$parsed)) (breaker$fails[[att$provider]] %||% 0L) + 1L else 0L
-    if (!is.null(r$parsed)) { r$failovers <- fails; return(r) }   # valid JSON -> success
+    if (!is.null(r$parsed)) {                                       # valid JSON -> success
+      r$failovers <- fails
+      if (!is.null(manifest) && exists("tme_check", mode = "function"))
+        r <- tryCatch(complete_fields(r, att$provider, att$key, mdl), error = function(e) r)
+      return(r)
+    }
     fails <- c(fails, paste0(att$provider, ": ",
                              if (!isTRUE(r$ok)) (r$error %||% "unknown error")
                              else "no parseable JSON after a retry"))

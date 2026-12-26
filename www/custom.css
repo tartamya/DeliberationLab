@@ -98,3 +98,14 @@ h3, h4, h5, h6,
 .timing-controls .checkbox { margin: 0 0 8px 0; }
 .timing-fold { margin-top: 10px; }
 .timing-fold > summary { cursor: pointer; font-weight: 600; color: #2C5F8A; }
+
+/* The step order (Planner -> Participants -> Deliberation -> Consensus): the
+   banner above each Run button and on the Consensus tab. Large when it blocks. */
+.gate-box { border-left: 6px solid #c0392b; background: #fdecea; color: #5a1a12; padding: 10px 12px;
+            margin: 0 0 10px 0; border-radius: 6px; font-size: 1.05rem; }
+.gate-box .gate-title { font-weight: 700; margin: 0 0 4px 0; }
+.gate-box ol { margin: 0; padding-left: 1.3em; }
+.gate-box.gate-big { font-size: 1.35rem; line-height: 1.45; }
+.gate-box.gate-ok { border-left-color: #2e7d32; background: #e8f5e9; color: #1b4d20; font-size: 0.95rem; }
+.gate-box.gate-run { border-left-color: #1565c0; background: #e3f2fd; color: #0d3c73; font-size: 0.95rem; }
+button.disabled, button:disabled { opacity: 0.55; cursor: not-allowed; }

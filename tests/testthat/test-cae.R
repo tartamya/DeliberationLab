@@ -655,7 +655,7 @@ test_that("a debate run with claim adjudication assigns work into turns and is j
       cae_live_level = "standard", cae_live_provider = "deepseek", cae_live_model = "deepseek-chat")
     rv$agents <- lapply(MINI$agents, function(a) new_agent(CFG, name = a$name, role = a$role, expertise = "e", provider = a$provider))
     session$flushReact()
-    session$setInputs(run_discussion = 1)
+    delib_ready(rv); session$setInputs(run_discussion = 1)
     for (i in 1:50) { later::run_now(0.05); session$flushReact(); if (!isTRUE(rv$running)) break }
     expect_false(isTRUE(rv$running))
     expect_length(rv$history, 6)
@@ -691,7 +691,7 @@ test_that("with adjudication Off the debate loop never calls the claim engine", 
       reasoning_effort_idx = 3, language = "", auto_stop = FALSE, use_cache = FALSE, narrative_type = "",
       narrative_type_custom = "", panel_design = "free", cae_live_level = "off")
     rv$agents <- lapply(MINI$agents, function(a) new_agent(CFG, name = a$name, role = a$role, expertise = "e", provider = a$provider))
-    session$flushReact(); session$setInputs(run_discussion = 1)
+    session$flushReact(); delib_ready(rv); session$setInputs(run_discussion = 1)
     for (i in 1:50) { later::run_now(0.05); session$flushReact(); if (!isTRUE(rv$running)) break }
     expect_length(rv$history, 6); expect_null(rv$cae)
     expect_equal(calls$n$extract + calls$n$judge, 0L)

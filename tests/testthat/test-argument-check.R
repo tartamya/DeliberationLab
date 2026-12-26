@@ -119,7 +119,7 @@ test_that("the app: flags are logged, shown, sent to the speaker next round, and
     run <- function(fb, click) {
       rec$turns <- character(0)
       session$setInputs(arg_feedback = fb)
-      session$flushReact(); session$setInputs(run_discussion = click)
+      session$flushReact(); delib_ready(rv); session$setInputs(run_discussion = click)
       for (i in 1:80) { later::run_now(0.05); session$flushReact(); if (!isTRUE(rv$running)) break }
     }
     session$setInputs(active_providers = c("deepseek", "mistral"), meta_provider = "deepseek", meta_model = "deepseek-chat",

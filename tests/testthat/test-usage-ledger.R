@@ -127,7 +127,7 @@ test_that("a debate's record holds every request of the debate and its preparati
     rv$agents <- lapply(1:2, function(k) new_agent(CFG, name = paste0("Speaker", k), role = "Proponent", expertise = "e",
                                                    provider = c("deepseek", "mistral")[k]))
     session$flushReact()
-    session$setInputs(run_discussion = 1)
+    delib_ready(rv); session$setInputs(run_discussion = 1)
     for (i in 1:80) { later::run_now(0.05); session$flushReact(); if (!isTRUE(rv$running)) break }
     expect_false(isTRUE(rv$running)); expect_length(rv$history, 4)
     session$elapse(6000)                                                       # any unlabelled rows are written too

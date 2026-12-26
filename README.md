@@ -229,9 +229,9 @@ Forge, Adversarial Scrutiny.
   Six Thinking Hats run White, Black and Blue only. Use 6 rounds for all six
   hats.
 
-## Tokens and reasoning (Token Management Engine, steps 1 to 5)
+## Tokens and reasoning (Token Management Engine)
 
-The design is in `docs/TME_Phase2_Specification.md`; steps 1 to 5 are built.
+The design is in `docs/TME_Phase2_Specification.md`; all six steps are built.
 
 * **What each model can do** is recorded in `config/model_capabilities.json`:
   context window, output cap, which reasoning levels it accepts, its documented
@@ -383,6 +383,35 @@ from each provider's own finish signal. What happens next depends on it:
   effort. Not checked live: no Gemini key.
 * Both new formats report how a reply ended, so cut-off replies are continued
   or retried as in step 2.
+
+**Step 6: completeness checks, and shorter transcripts for the consensus**
+(`R/tme_quality.R`, `R/tme_compress.R`).
+
+* **Completeness.** A reply can end normally and still leave something out. The
+  consensus now names what it must not leave empty -- the consensus, minority
+  report, recommendations, final output and resolution type -- and code checks
+  the reply. If any is empty, ONE more request asks for those fields alone,
+  given the reply so far, and they are merged in; nothing already written is
+  replaced or regenerated. The Run log says what was missing and what came back.
+* **Compression.** When a debate's transcript is longer than the consensus
+  should read (about 60,000 tokens; 8,000 in Economy), each earlier turn is
+  summarised on its own by the Planner/Moderator/Synthesis provider (Mistral by
+  default), so every agent's position and every disagreement survives. The
+  latest two rounds stay verbatim (none in Economy).
+  * **A summary is used only if code finds nothing lost**: every number,
+    percentage, year, citation marker, link and claim id of the turn is in it
+    (or listed as omitted with a reason); at least 80% of its qualifiers (only
+    if, unless, may, not ...) are kept word for word; and it is at least 30%
+    shorter. Otherwise it is tried once more, quoting what was lost; failing
+    that, **the original turn is used**.
+  * The consensus is told which turns are summaries and may ask for up to three
+    of them in full; it is then run once more with those turns verbatim.
+  * Summaries stay with the turns (and the saved session), so a second
+    consensus does not summarise again. Turns shorter than 1,200 characters are
+    never summarised.
+  * What code cannot check is meaning: a summary can state a point more
+    strongly than the turn did. The exact clauses carrying conditions are kept,
+    and the consensus can ask for the original.
 
 ## Can I trust this run?
 
@@ -1047,6 +1076,8 @@ R/
   tme_budget.R          Token Management Engine: a debate's estimate and budget, spending against it, warnings, modes
   tme_dashboard.R       Token Management Engine: the Tokens tab's tables
   tme_estimate.R        Token Management Engine: token estimates learnt from the ledger; the complexity classifier
+  tme_quality.R         Token Management Engine: completeness manifests and checks; targeted completion of missing fields
+  tme_compress.R        Token Management Engine: checked per-turn summaries for long transcripts; originals on demand
   rca_engine.R          Root Cause tab: find effects, analyst / challenger / judge, fixed status rules, report
   memory.R              Agent memory + session save/load (keys never persisted)
   ui_helpers.R          bslib theme + small UI building blocks

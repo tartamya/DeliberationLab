@@ -292,7 +292,7 @@ test_that("the consensus names its fields, read from its own JSON template", {
   expect_length(g, 3); expect_equal(unname(unlist(g)), c("a", "b", "c", "d", "e", "f", "g"))
   expect_length(tme_part_groups(c("a", "b", "c")), 2); expect_length(tme_part_groups("a"), 1)
   src <- paste(readLines(file.path(APP, "R", "synthesis_engine.R"), warn = FALSE), collapse = "\n")
-  expect_match(src, "parts = if (exists(\"tme_schema_fields\", mode = \"function\")) tme_schema_fields(schema)", fixed = TRUE)
+  expect_match(src, "parts = if (exists(\"tme_schema_fields\", mode = \"function\")) setdiff(tme_schema_fields(schema), \"need_originals\")", fixed = TRUE)
   expect_match(src, "recovery = r$recovery", fixed = TRUE)
 })
 
