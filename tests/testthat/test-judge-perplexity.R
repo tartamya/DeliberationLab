@@ -77,7 +77,8 @@ test_that("the judge's cost estimate includes Perplexity's per-request search fe
   with_fee <- cae_estimate(h, CFG, "perplexity", "sonar")
   cfg0 <- CFG; cfg0$pricing$models$sonar$request <- 0
   no_fee <- cae_estimate(h, cfg0, "perplexity", "sonar")
-  expect_equal(with_fee$high - no_fee$high, round(with_fee$calls * 0.005 * 1.6, 2), tolerance = 0.011)
+  fee <- CFG$pricing$models$sonar$request; expect_gt(fee, 0)                           # the Agent API's web-search fee
+  expect_equal(with_fee$high - no_fee$high, round(with_fee$calls * fee * 1.6, 2), tolerance = 0.011)
   expect_equal(cae_estimate(h, CFG, "deepseek", "deepseek-chat")$high,
                cae_estimate(h, cfg0, "deepseek", "deepseek-chat")$high)   # no fee: unchanged
 })

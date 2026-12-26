@@ -229,9 +229,9 @@ Forge, Adversarial Scrutiny.
   Six Thinking Hats run White, Black and Blue only. Use 6 rounds for all six
   hats.
 
-## Tokens and reasoning (Token Management Engine, steps 1 to 4)
+## Tokens and reasoning (Token Management Engine, steps 1 to 5)
 
-The design is in `docs/TME_Phase2_Specification.md`; steps 1 to 4 are built.
+The design is in `docs/TME_Phase2_Specification.md`; steps 1 to 5 are built.
 
 * **What each model can do** is recorded in `config/model_capabilities.json`:
   context window, output cap, which reasoning levels it accepts, its documented
@@ -355,6 +355,34 @@ from each provider's own finish signal. What happens next depends on it:
 * **"How good the estimates are"** on the Tokens tab: per purpose and model over
   the last 30 days, the typical error and whether estimates ran high or low.
   Settings: `config/tme.json` ("estimate", "complexity").
+
+**Step 5: Perplexity's Agent API, OpenAI's Responses API, Gemini's thinking level**
+(`R/llm_api.R`).
+
+* **Perplexity** now goes to its Agent API (`/v1/agent`), which replaced the
+  Sonar Chat Completions the app used. The model names in the app stay the same
+  and are translated, following Perplexity's migration guide:
+  * `sonar`: Perplexity's own Sonar model with web search, required -- left to
+    choose, it answered a simple question from memory without searching;
+  * `sonar-pro`: the "fast" preset (one step, fast web search);
+  * `sonar-reasoning-pro`: the "low" preset (up to five steps, searches and
+    page fetches).
+
+  The sources it searched become the turn's "Sources:" list, and the cost it
+  reports with each reply is the cost recorded.
+* **OpenAI models offered only on the Responses API** (the healthcare models in
+  the list) are sent there; the other OpenAI models stay on Chat Completions.
+  `store` is sent as false, so OpenAI keeps no copy, as with Chat Completions.
+  Not checked live: the OpenAI account has no credits.
+* **Gemini**: the retired `gemini-2.0-flash` (shut down 2026-06-01) and the
+  unlisted `gemini-1.5-pro` are replaced by the current models (default
+  `gemini-3.6-flash`; also 3.8 Flash, 3.1 Flash-Lite, 3.5 Flash-Lite, 3.1 Pro
+  preview), with their limits (1M in, 65,536 out) and prices (from 2027-01-01
+  for 3.6 and 3.8 Flash, which cost half until then). Their reasoning is set
+  with Gemini's thinking level (minimal to high, per model), like the others'
+  effort. Not checked live: no Gemini key.
+* Both new formats report how a reply ended, so cut-off replies are continued
+  or retried as in step 2.
 
 ## Can I trust this run?
 

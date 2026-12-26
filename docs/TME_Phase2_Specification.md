@@ -920,3 +920,52 @@ budget. Built as section 7, with these differences and findings:
   the estimator remains, one at a time with its tests.
 * Reading the ledger for the estimator takes about 0.2 s for 535 rows; it is
   re-read at most every 10 minutes per process.
+
+### Step 5: Gemini thinking level, the Responses adapter, Perplexity's Agent API (built 2026-12-26)
+
+Docs read on 2026-12-26: Google's (`aistudio.google.com/docs/thinking`,
+`/api-reference/generate-content`, `/docs/models`, `/docs/deprecations`,
+`/docs/pricing`), OpenAI's (`developers.openai.com/api/reference/resources/responses`,
+the reasoning and migration guides) and Perplexity's (`docs.perplexity.ai/docs/agent-api`,
+its migration guide, API reference, models and pricing pages).
+
+* **One adapter for two providers.** Perplexity documents its Agent API as
+  supporting the Responses interface, so `.handler_responses` serves both:
+  system messages become `instructions`, the rest `input`; `max_output_tokens`
+  (at least 16); `reasoning.effort`; `store: false`. The text comes from
+  `output[]` items of type `message` (`output_text`). `status` and
+  `incomplete_details.reason` become `finish_raw`. Usage comes from
+  `input_tokens`, `output_tokens` (which includes reasoning, inferred from the
+  docs' example) and `output_tokens_details.reasoning_tokens`, with
+  Perplexity's `usage.cost.total_cost` as the provider's cost.
+* **OpenAI routing is per model.** Only models in OpenAI's `ResponsesOnlyModel`
+  list that the app offers (two healthcare models) carry
+  `"api": "openai_responses"`. Chat Completions "remains supported", so the
+  rest stay there. OpenAI documents no way to continue an incomplete
+  response, so continuation is by message. **Not checked live**: the account
+  has no credits (429 on 2026-12-26).
+* **Perplexity**: the app's names are translated by `agent_models` in
+  providers.json, following the migration guide. Live check (about 0.6 cents):
+  * `sonar-pro` searched, cited 4 sources, and Perplexity reported its cost.
+  * `sonar` with the web-search tool merely offered answered from memory. With
+    `tool_choice: "required"` it searched (about US$0.004). It is sent so,
+    since Sonar always searched.
+  * The docs state no date for the old Chat Completions endpoint; it is no
+    longer used.
+* **Gemini**:
+  * Sent as `generationConfig.thinkingConfig.thinkingLevel`, upper case. The
+    enum is MINIMAL to XHIGH, "recommended for Gemini 3 or later". Whether the
+    request body's `generationConfig` takes it was not verbatim on the page
+    read; a 400 naming thinking drops the field and resends.
+  * Levels and defaults per model come from the thinking page; `thinkingBudget`
+    ranges are not stated, and the app does not use it.
+  * `candidatesTokenCount` excludes thoughts (the documented
+    `totalTokenCount` formula lists them apart), so adding
+    `thoughtsTokenCount` to the output does not double-count.
+  * `CONTINUATION` is treated as a cut-off. Its continuation token is not used:
+    continuation is by message.
+  * **Not checked live**: no Gemini key.
+* **A step 1 fault found and fixed**: the capability merge used
+  `utils::modifyList`, which merges unnamed lists by name, so a model's own
+  list of reasoning levels never replaced its provider's. Only glm-5.2 was
+  affected (now none to max, as recorded).

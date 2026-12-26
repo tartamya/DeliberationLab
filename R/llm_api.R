@@ -227,6 +227,16 @@ llm_count_tokens <- function(text) {
       # thinking tokens are reported inside output_tokens (docs, 2026-12-26)
       list(prompt_tokens = (x$input_tokens %||% 0) + cr + cw, completion_tokens = x$output_tokens,
            cached_prompt_tokens = if (cr > 0) cr else NULL, reasoning_tokens = x$output_tokens_details$thinking_tokens) } },
+    # Responses format (OpenAI Responses, Perplexity Agent API): output_tokens
+    # includes the reasoning tokens (billed as output; the docs' example sums
+    # so); Perplexity also reports its own cost (usage.cost.total_cost).
+    responses = { x <- raw$usage; if (is.null(x)) NULL else {
+      out <- list(prompt_tokens = x$input_tokens, completion_tokens = x$output_tokens,
+                  cached_prompt_tokens = x$input_tokens_details$cached_tokens %||% x$input_tokens_details$cache_read_input_tokens,
+                  reasoning_tokens = x$output_tokens_details$reasoning_tokens)
+      tc <- suppressWarnings(as.numeric(x$cost$total_cost %||% NA))[1]
+      if (!is.na(tc)) out$provider_cost_usd <- tc
+      out } },
     gemini = { x <- raw$usageMetadata; if (is.null(x)) NULL else {
       th <- x$thoughtsTokenCount %||% 0
       # Gemini bills its thinking tokens as output but leaves them out of candidatesTokenCount
@@ -482,30 +492,119 @@ llm_count_tokens <- function(text) {
                generationConfig = list(maxOutputTokens = max_tokens, temperature = temperature))
   if (nchar(trimws(sys_txt)) > 0) body$systemInstruction <- list(parts = list(list(text = sys_txt)))
 
+  # Thinking level (Gemini 3 and later; generationConfig.thinkingConfig.thinkingLevel,
+  # MINIMAL to XHIGH) from the registry; dropped if the model refuses it.
+  if (!is.null(prov$tme_fields$gemini_thinking_level))
+    body$generationConfig$thinkingConfig <- list(thinkingLevel = prov$tme_fields$gemini_thinking_level)
   url <- paste0(prov$endpoint, "/", model, ":generateContent")
   headers <- list(`x-goog-api-key` = api_key, `Content-Type` = "application/json")
   tmo <- suppressWarnings(as.numeric(prov$timeout_sec %||% 90)); if (is.na(tmo)) tmo <- 90
   res <- safe_api_post(url, headers, body, timeout_sec = tmo)
+  dropped <- character(0)
+  if (!isTRUE(res$ok) && !is.null(body$generationConfig$thinkingConfig) && grepl("thinking", res$error %||% "", ignore.case = TRUE)) {
+    sent <- body$generationConfig$thinkingConfig$thinkingLevel; body$generationConfig$thinkingConfig <- NULL
+    res <- safe_api_post(url, headers, body, timeout_sec = tmo)
+    if (isTRUE(res$ok)) dropped <- c(dropped, paste0("thinkingLevel(", sent, ")"))
+  }
   if (!isTRUE(res$ok)) return(list(ok = FALSE, text = NULL, error = res$error))
   txt <- tryCatch({
     parts <- res$raw$candidates[[1]]$content$parts
     paste(vapply(parts, function(p) p$text %||% "", character(1)), collapse = "")
   }, error = function(e) NULL)
   finish <- tryCatch(as.character(res$raw$candidates[[1]]$finishReason %||% NA)[1], error = function(e) NA_character_)
-  cut <- identical(finish, "MAX_TOKENS")
+  cut <- finish %in% c("MAX_TOKENS", "CONTINUATION")
   if (is.null(txt) || nchar(trimws(txt)) == 0) {
     return(list(ok = FALSE, text = NULL, error = paste0("Gemini returned empty content (finishReason=", finish, ")."),
                 usage = .usage_from(res$raw, "gemini"), cut_off = cut, finish_raw = finish))
   }
   usage <- .usage_from(res$raw, "gemini")
-  list(ok = TRUE, text = txt, error = NULL, raw = res$raw, usage = usage, cut_off = cut, finish_raw = finish)
+  list(ok = TRUE, text = txt, error = NULL, raw = res$raw, usage = usage, cut_off = cut, finish_raw = finish,
+       dropped = if (length(dropped)) dropped else NULL)
 }
 
 # api_type -> handler. Register a new API shape here.
+
+# ---- Handler: the Responses format (OpenAI Responses API, Perplexity Agent API)
+# Token Management Engine, step 5 (docs/TME_Phase2_Specification.md). One shape
+# for two providers, checked against their documentation on 2026-12-26:
+#   * OpenAI: POST /v1/responses -- needed for models offered only there (the
+#     capability record says `"api": "openai_responses"`); `store` is sent as
+#     false, since Responses keeps replies on OpenAI's side by default and Chat
+#     Completions never did.
+#   * Perplexity: POST /v1/agent, which replaced Sonar Chat Completions. The
+#     app's model names (sonar, sonar-pro, sonar-reasoning-pro) are translated
+#     by providers.json `agent_models` into the Agent API's model, effort and
+#     web-search tool; the sources it searched become the turn's "Sources:" list,
+#     and its own reported cost is the ledger's cost.
+# System messages become `instructions`; the rest go in `input`. The reply's text
+# is in output[] items of type "message" (content type "output_text"); a cut-off
+# reply has status "incomplete" with a reason, recorded as finish_raw.
+.handler_responses <- function(prov, messages, api_key, model, max_tokens, temperature, reasoning_effort) {
+  if (isTRUE(prov$needs_key) && (is.null(api_key) || nchar(trimws(api_key)) == 0))
+    return(list(ok = FALSE, text = NULL, error = paste0("Missing API key for ", prov$label, "."), not_sent = TRUE))
+  sys_txt <- paste(vapply(Filter(function(m) m$role == "system", messages), function(m) as.character(m$content), ""), collapse = "\n\n")
+  convo <- lapply(Filter(function(m) m$role %in% c("user", "assistant"), messages),
+                  function(m) list(role = m$role, content = as.character(m$content)))
+  body <- list(model = model, input = convo, max_output_tokens = max(16L, as.integer(max_tokens)), store = FALSE)
+  if (is.numeric(temperature) && length(temperature) == 1 && !is.na(temperature)) body$temperature <- temperature
+  if (nzchar(sys_txt)) body$instructions <- sys_txt
+  # Perplexity: the app's model name -> the Agent API's model / effort / tools.
+  am <- prov$agent_models[[model]]
+  if (!is.null(am)) {
+    body$model <- NULL
+    for (k in names(am)) if (!startsWith(k, "_")) body[[k]] <- am[[k]]
+  }
+  eff <- prov$tme_fields$reasoning_effort %||% (if (is.null(prov$tme_cap) && length(reasoning_effort) && !is.na(reasoning_effort[1]) &&
+                                                  reasoning_effort[1] %in% unlist(prov$reasoning_effort_levels %||% list())) reasoning_effort[1])
+  if (!is.null(eff) && nzchar(eff)) body$reasoning <- list(effort = eff)
+  headers <- list(`Content-Type` = "application/json", Authorization = paste("Bearer", api_key))
+  tmo <- suppressWarnings(as.numeric(prov$timeout_sec %||% 90)); if (is.na(tmo)) tmo <- 90
+  post <- function(b) safe_api_post(prov$endpoint, headers, b, timeout_sec = tmo)
+  res <- post(body); dropped <- character(0)
+  if (!isTRUE(res$ok) && !is.null(body$temperature) && grepl("temperature|top_p", res$error %||% "")) {
+    body$temperature <- NULL; res <- post(body); if (isTRUE(res$ok)) dropped <- c(dropped, paste0("temperature(", temperature, ") ignored by this model"))
+  }
+  if (!isTRUE(res$ok) && !is.null(body$reasoning) && grepl("reasoning|effort", res$error %||% "")) {
+    sent <- body$reasoning$effort; body$reasoning <- NULL; res <- post(body); if (isTRUE(res$ok)) dropped <- c(dropped, paste0("reasoning.effort(", sent, ")"))
+  }
+  if (!isTRUE(res$ok)) return(list(ok = FALSE, text = NULL, error = res$error %||% "unknown error"))
+  raw <- res$raw
+  items <- raw$output %||% list()
+  parts <- unlist(lapply(Filter(function(it) identical(it$type, "message"), items), function(it)
+    vapply(it$content %||% list(), function(p) if (identical(p$type, "output_text")) as.character(p$text %||% "") else "", "")))
+  refusal <- unlist(lapply(Filter(function(it) identical(it$type, "message"), items), function(it)
+    vapply(it$content %||% list(), function(p) if (identical(p$type, "refusal")) as.character(p$refusal %||% "") else "", "")))
+  txt <- paste(parts, collapse = "")
+  st <- as.character(raw$status %||% NA)[1]
+  why <- as.character(raw$incomplete_details$reason %||% NA)[1]
+  finish <- if (identical(st, "incomplete") && !is.na(why)) why else st
+  usage <- .usage_from(raw, "responses")
+  if (!nzchar(txt) && length(refusal) && any(nzchar(refusal)))
+    return(list(ok = FALSE, text = NULL, error = paste("Model refused:", paste(refusal[nzchar(refusal)], collapse = " ")), usage = usage, finish_raw = "refusal"))
+  if (identical(st, "failed"))
+    return(list(ok = FALSE, text = NULL, error = paste0(prov$label, " reported the response failed: ", raw$error$message %||% raw$error$code %||% "no reason given"),
+                usage = usage, finish_raw = "failed"))
+  cut <- identical(st, "incomplete") && identical(why, "max_output_tokens")
+  if (!nzchar(trimws(txt)))
+    return(list(ok = FALSE, text = NULL, error = paste0(prov$label, " returned empty content (status=", st, if (!is.na(why)) paste0(", reason=", why), ")",
+                                                     if (cut) " -- the output limit was spent before any visible text (reasoning counts against it)." else "."),
+                usage = usage, cut_off = cut, finish_raw = finish))
+  # Perplexity's searched sources: a "search_results" item, results[] {id, url, title}.
+  sr <- unlist(lapply(Filter(function(it) identical(it$type, "search_results"), items), function(it) it$results %||% list()), recursive = FALSE)
+  if (length(sr)) {
+    ord <- order(suppressWarnings(as.numeric(vapply(sr, function(s) as.character(s$id %||% NA), ""))))
+    cites <- .format_citations(list(search_results = sr[ord]))
+    if (nzchar(cites)) txt <- paste0(txt, cites)
+  }
+  list(ok = TRUE, text = txt, error = NULL, raw = raw, usage = usage, cut_off = cut, finish_raw = finish,
+       dropped = if (length(dropped)) dropped else NULL)
+}
+
 API_HANDLERS <- list(
   openai_chat = .handler_openai_chat,
   anthropic   = .handler_anthropic,
-  gemini      = .handler_gemini
+  gemini      = .handler_gemini,
+  openai_responses = .handler_responses
 )
 
 # ---- Public dispatch --------------------------------------------------------
@@ -543,6 +642,12 @@ llm_chat <- function(cfg, provider_id, messages, api_key,
   if (isTRUE(cap$verified)) {
     lvl <- tme_effort(cfg, cap, purpose, requested = reasoning_effort)
     prov$tme_cap <- cap; prov$tme_level <- lvl; prov$tme_fields <- tme_reasoning_fields(cap, lvl)
+  }
+  # A model offered only on another API of its provider (OpenAI's Responses API):
+  # the capability record names it, and the provider gives that API's address.
+  if (isTRUE(cap$verified) && nzchar(.tme_str(cap$api)) && !identical(cap$api, prov$api_type) && !is.null(API_HANDLERS[[cap$api]])) {
+    handler <- API_HANDLERS[[cap$api]]
+    prov$endpoint <- prov[[paste0(cap$api, "_endpoint")]] %||% prov$endpoint
   }
   prov_ctx <- suppressWarnings(as.numeric(if (isTRUE(cap$verified) && !is.na(cap$context_window)) cap$context_window else prov$context_window %||% NA))
   if (!is.na(prov_ctx) && input_tok > prov_ctx - 128) {

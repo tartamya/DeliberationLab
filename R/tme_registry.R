@@ -25,8 +25,14 @@ TME_CONTROLS <- c("none", "effort", "effort+toggle", "effort+adaptive", "budget"
 TME_PURPOSES <- c("turn", "structured", "moderation", "synthesis", "adjudication", "compression")
 
 .tme_str <- function(x) { v <- as.character(unlist(x %||% ""))[1]; if (is.na(v)) "" else v }
-.tme_merge <- function(a, b) {                 # b overrides a, one level deep into lists
-  for (k in names(b)) a[[k]] <- if (is.list(a[[k]]) && is.list(b[[k]]) && !is.null(names(b[[k]]))) utils::modifyList(a[[k]], b[[k]]) else b[[k]]
+# b overrides a, one level deep into named lists. Each field of a nested list is
+# replaced whole -- a model's own reasoning levels replace its provider's list
+# (utils::modifyList would keep the provider's: it merges unnamed lists by name).
+.tme_merge <- function(a, b) {
+  for (k in names(b)) {
+    if (is.list(a[[k]]) && is.list(b[[k]]) && !is.null(names(b[[k]]))) { for (j in names(b[[k]])) a[[k]][j] <- list(b[[k]][[j]]) }
+    else a[k] <- list(b[[k]])
+  }
   a
 }
 
@@ -117,7 +123,7 @@ tme_purpose_level <- function(cfg, purpose) {
 tme_effort <- function(cfg, cap, purpose = "structured", requested = NULL) {
   if (is.null(cap)) return(NA_character_)
   ctl <- .tme_str(cap$reasoning$control); lv <- cap$reasoning$levels
-  if (ctl %in% c("none", "budget", "level", "") || !length(lv)) return(NA_character_)   # budget and level: later steps
+  if (ctl %in% c("none", "budget", "") || !length(lv)) return(NA_character_)   # budget (older Claude): not used by the app
   req <- .tme_str(requested)
   if (identical(purpose %||% "turn", "turn") || nzchar(req)) {
     if (!nzchar(req)) return(NA_character_)
@@ -133,7 +139,8 @@ tme_effort <- function(cfg, cap, purpose = "structured", requested = NULL) {
 }
 
 #' The request-body fields that carry `level` for this capability (an empty
-#' list when nothing is sent). OpenAI-compatible and Anthropic shapes.
+#' list when nothing is sent). OpenAI-compatible, Anthropic and Gemini shapes; the
+#' Responses handler sends reasoning_effort as reasoning.effort.
 tme_reasoning_fields <- function(cap, level) {
   if (is.null(cap) || is.na(level %||% NA) || !nzchar(level)) return(list())
   switch(.tme_str(cap$reasoning$control),
@@ -141,6 +148,7 @@ tme_reasoning_fields <- function(cap, level) {
     "effort+toggle" = if (identical(level, "none")) list(thinking = list(type = "disabled"))
                       else list(thinking = list(type = "enabled"), reasoning_effort = level),
     "effort+adaptive" = list(output_config = list(effort = level)),
+    "level" = list(gemini_thinking_level = toupper(level)),     # Gemini: generationConfig.thinkingConfig.thinkingLevel
     list())
 }
 

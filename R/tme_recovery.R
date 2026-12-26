@@ -47,12 +47,14 @@ tme_recovery_settings <- function(cfg) {
 # Each API's finish values, grouped (section 6.1).
 .TME_FINISH <- list(
   stop     = c("stop", "end_turn", "stop_sequence", "tool_use", "tool_calls", "STOP", "completed"),
-  length   = c("length", "max_tokens", "MAX_TOKENS", "max_output_tokens", "incomplete:max_output_tokens"),
-  filtered = c("content_filter", "SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII", "RECITATION", "IMAGE_SAFETY"),
+  length   = c("length", "max_tokens", "MAX_TOKENS", "max_output_tokens", "incomplete:max_output_tokens", "CONTINUATION"),
+  filtered = c("content_filter", "SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII", "RECITATION", "IMAGE_SAFETY",
+               "IMAGE_PROHIBITED_CONTENT", "IMAGE_RECITATION", "LANGUAGE"),
   refused  = c("refusal"),
   paused   = c("pause_turn"),
   context  = c("model_context_window_exceeded"),
-  failed   = c("schema_enforcement_failed", "reasoning_deadline_exceeded")
+  failed   = c("schema_enforcement_failed", "reasoning_deadline_exceeded", "failed", "MALFORMED_RESPONSE", "MALFORMED_FUNCTION_CALL",
+               "MISSING_THOUGHT_SIGNATURE", "UNEXPECTED_TOOL_CALL", "TOO_MANY_TOOL_CALLS")
 )
 
 #' The normalised status of one reply. `res` is a handler's result (ok, text,

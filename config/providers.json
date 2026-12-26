@@ -7,6 +7,8 @@
       "label": "OpenAI",
       "api_type": "openai_chat",
       "endpoint": "https://api.openai.com/v1/chat/completions",
+      "openai_responses_endpoint": "https://api.openai.com/v1/responses",
+      "_responses_note": "Models OpenAI offers only on its Responses API (its reference lists them as ResponsesOnlyModel, 2026-12-26) are sent there; config/model_capabilities.json marks them with \"api\": \"openai_responses\".",
       "default_model": "gpt-5.5",
       "models": [
         "gpt-6.2-sol",
@@ -120,10 +122,14 @@
       "label": "Google Gemini",
       "api_type": "gemini",
       "endpoint": "https://generativelanguage.googleapis.com/v1beta/models",
-      "default_model": "gemini-2.0-flash",
+      "default_model": "gemini-3.6-flash",
+      "_models_note": "2026-12-26, from Google's models and deprecations pages: gemini-2.0-flash was shut down on 2026-06-01 (Google names gemini-3.6-flash its replacement) and gemini-1.5-pro is no longer listed, so both were removed. The models below are listed as current (Stable, or Preview for gemini-3.1-pro-preview).",
       "models": [
-        "gemini-2.0-flash",
-        "gemini-1.5-pro"
+        "gemini-3.6-flash",
+        "gemini-3.8-flash",
+        "gemini-3.1-flash-lite",
+        "gemini-3.5-flash-lite",
+        "gemini-3.1-pro-preview"
       ],
       "max_tokens": 8192,
       "thinking": false,
@@ -242,9 +248,15 @@
       "id": "perplexity",
       "web_search": "native",
       "label": "Perplexity (Sonar / web)",
-      "api_type": "openai_chat",
-      "endpoint": "https://api.perplexity.ai/chat/completions",
-      "_status_note": "Perplexity ended Sonar Chat Completions on 2026-09-27 and reformulates such requests to its Agent API; they were still answered on 2026-12-26. Kept on until an Agent API adapter exists (docs/TME_Phase2_Specification.md).",
+      "api_type": "openai_responses",
+      "endpoint": "https://api.perplexity.ai/v1/agent",
+      "_status_note": "Perplexity's Agent API (docs.perplexity.ai, read 2026-12-26), which replaced Sonar Chat Completions. The app's model names are kept and translated by agent_models, following Perplexity's own migration guide: sonar -> the perplexity/sonar model with the web_search tool (required, so it always searches as Sonar did); sonar-pro -> effort 'fast' (one step, fast web search); sonar-reasoning-pro -> effort 'low' (up to 5 steps, web search and page fetching). Its reported cost (usage.cost) is recorded.",
+      "agent_models": {
+        "sonar": {"model": "perplexity/sonar", "tools": [{"type": "web_search"}], "tool_choice": "required",
+                  "_note": "tool_choice required: without it the model answered a simple question from memory, with no search and no sources (live check, 2026-12-26). Sonar always searched."},
+        "sonar-pro": {"effort": "fast"},
+        "sonar-reasoning-pro": {"effort": "low"}
+      },
       "_note": "OpenAI-compatible, WEB-CONNECTED. Returns live citations, which the openai_chat handler appends to the turn as a 'Sources:' list. Bills a per-REQUEST search fee ON TOP of tokens (see pricing.json `request`). Best used as a research / fact-check PARTICIPANT -- its online models are not tuned for strict JSON, so it is intentionally excluded from Planner/Moderator/Synthesis failover and from auto agent-failover. Key `perplexity` in config/secrets.R or env PERPLEXITY_API_KEY.",
       "default_model": "sonar",
       "models": [

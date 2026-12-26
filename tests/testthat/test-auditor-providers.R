@@ -37,8 +37,12 @@ fake_providers <- function(e, failing, env = parent.frame()) {
     if (h %in% failing) return(list(ok = FALSE, error = "API error (500): down for the test"))
     if (h == "claude") return(list(ok = TRUE, raw = list(content = list(list(type = "text", text = "An audit. Confidence: 60%")),
                                                           usage = list(input_tokens = 900, output_tokens = 100))))
-    sys <- body$messages[[1]]$content %||% ""
+    sys <- body$messages[[1]]$content %||% body$instructions %||% ""
     txt <- if (grepl("JSON", sys)) '{"summary": "s", "nodes": [], "edges": []}' else "A turn. Confidence: 60%"
+    # Perplexity answers in the Agent API's Responses format (step 5)
+    if (h == "perplexity") return(list(ok = TRUE, raw = list(status = "completed",
+      output = list(list(type = "message", content = list(list(type = "output_text", text = txt)))),
+      usage = list(input_tokens = 900, output_tokens = 100))))
     list(ok = TRUE, raw = list(choices = list(list(message = list(content = txt), finish_reason = "stop")),
                                usage = list(prompt_tokens = 900, completion_tokens = 100)))
   }, envir = e)
