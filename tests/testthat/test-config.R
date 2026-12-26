@@ -129,6 +129,9 @@ test_that("the structured meta calls get a budget a reasoning model can finish o
   for (p in CFG$providers) {
     cap <- suppressWarnings(as.numeric(p$max_tokens %||% NA))
     if (is.na(cap) || grepl("localhost", p$endpoint)) next
+    # Sarvam caps output by account tier; the Starter cap (4,096) is the user's choice
+    # (2026-12-26). Sarvam is never the meta default (the user's rule: Mistral).
+    if (identical(p$id, "sarvam")) { expect_equal(cap, 4096); next }
     expect_gte(cap, META_MAX_TOKENS, label = paste(p$id, "ceiling vs META_MAX_TOKENS"))
   }
 })

@@ -150,7 +150,10 @@ json_snippet <- function(txt, n = 180) {
 # four attempts, before every one of them fell over to Mistral.)
 llm_json <- function(cfg, provider_id, messages, api_key, max_tokens = 4000,
                      temperature = 0.2, use_cache = FALSE, fallbacks = list(),
-                     model = NULL, required = NULL, breaker = NULL) {
+                     model = NULL, required = NULL, breaker = NULL, purpose = "structured") {
+  # `purpose`: what the call is for (structured, moderation, synthesis,
+  # adjudication), which sets the reasoning level a thinking model is sent
+  # (R/tme_registry.R; config/tme.json).
   # `required`: top-level fields at least one of which a usable reply has. A
   # reply that parses but has none of them (a fragment, or a structure of its
   # own) counts as unparseable -- the retry and the fallbacks get their turn --
@@ -164,7 +167,7 @@ llm_json <- function(cfg, provider_id, messages, api_key, max_tokens = 4000,
   # One provider's attempt: a call plus a single self-correcting JSON retry.
   attempt <- function(pid, key, mdl = NULL) {
     res <- llm_chat(cfg, pid, messages, key, model = mdl, max_tokens = max_tokens,
-                    temperature = temperature, reasoning_effort = NULL, use_cache = use_cache)
+                    temperature = temperature, reasoning_effort = NULL, use_cache = use_cache, purpose = purpose)
     if (!isTRUE(res$ok)) {
       return(list(parsed = NULL, ok = FALSE, error = res$error, usage = res$usage,
                   model = res$model, cached = isTRUE(res$cached), text = NULL, provider = pid))
@@ -180,14 +183,14 @@ llm_json <- function(cfg, provider_id, messages, api_key, max_tokens = 4000,
                "COMPLETE, valid JSON object matching the schema exactly -- no markdown fences, no comments, ",
                "no text before or after. Keep string values concise so the JSON is not truncated."))))
       res2 <- llm_chat(cfg, pid, retry, key, model = mdl, max_tokens = max_tokens,
-                       temperature = min(temperature, 0.2), reasoning_effort = NULL, use_cache = FALSE)
+                       temperature = min(temperature, 0.2), reasoning_effort = NULL, use_cache = FALSE, purpose = purpose)
       if (isTRUE(res2$ok)) {
         parsed <- parse_json_response(res2$text)
         if (!usable(parsed)) parsed <- NULL
         g <- function(u, k) suppressWarnings(as.numeric((u %||% list())[[k]] %||% NA))
-        usage <- list(  # attribute BOTH calls' tokens
-          prompt_tokens = sum(c(g(res$usage, "prompt_tokens"), g(res2$usage, "prompt_tokens")), na.rm = TRUE),
-          completion_tokens = sum(c(g(res$usage, "completion_tokens"), g(res2$usage, "completion_tokens")), na.rm = TRUE))
+        # Both calls' tokens; NA when neither reported any (not reported is not zero).
+        s2 <- function(k) { v <- c(g(res$usage, k), g(res2$usage, k)); if (all(is.na(v))) NA_real_ else sum(v, na.rm = TRUE) }
+        usage <- list(prompt_tokens = s2("prompt_tokens"), completion_tokens = s2("completion_tokens"))
         model <- res2$model
       }
     }

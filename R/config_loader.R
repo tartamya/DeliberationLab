@@ -95,6 +95,10 @@ load_config <- function(config_dir) {
     # (R/problem_structure.R). Optional: absent, the step says so and does nothing.
     problem_taxonomy = tryCatch(.read_json(file.path(config_dir, "problem_taxonomy.json")),
                                 error = function(e) list()),
+    # Token Management Engine (R/tme_registry.R): what each model can do, and the
+    # engine's settings. Both optional: absent, the app works as before.
+    model_capabilities = tryCatch(.read_json(file.path(config_dir, "model_capabilities.json")), error = function(e) list()),
+    tme              = tryCatch(.read_json(file.path(config_dir, "tme.json")), error = function(e) list()),
     # Pricing is optional -- if the file is missing, costs fall back to a zero
     # default so the app still runs (just reports $0).
     pricing          = tryCatch(.read_json(file.path(config_dir, "pricing.json")),

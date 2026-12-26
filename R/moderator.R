@@ -63,7 +63,7 @@ moderator_call <- function(cfg, topic, round_texts, round_number, provider_id, a
   # unparseable reply.
   r <- llm_json(cfg, provider_id, list(list(role = "user", content = prompt)),
                 api_key, max_tokens = META_MAX_TOKENS, temperature = 0.2, use_cache = use_cache,
-                fallbacks = fallbacks, model = model)
+                fallbacks = fallbacks, model = model, purpose = "moderation")
   meta <- list(usage = r$usage, model = r$model, cached = r$cached, provider = r$provider,
                failovers = r$failovers)   # why any earlier provider was passed over
   if (!isTRUE(r$ok)) {

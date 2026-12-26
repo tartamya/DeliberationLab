@@ -229,6 +229,36 @@ Forge, Adversarial Scrutiny.
   Six Thinking Hats run White, Black and Blue only. Use 6 rounds for all six
   hats.
 
+## Tokens and reasoning (Token Management Engine, step 1)
+
+The design is in `docs/TME_Phase2_Specification.md`; step 1 is built.
+
+* **What each model can do** is recorded in `config/model_capabilities.json`:
+  context window, output cap, which reasoning levels it accepts, its documented
+  default, and whether its output cap counts reasoning -- from each provider's
+  documentation and model list, checked 2026-12-26. A model's record replaces
+  its provider's limits; a model without one keeps the old behaviour and counts
+  as unverified.
+* **Reasoning settings are now sent to every provider that has a control**, in
+  its own form: `reasoning_effort` (OpenAI, Mistral, Grok, GLM, Sarvam), DeepSeek's
+  thinking switch plus effort, Claude's `output_config.effort`.
+  * A **debate turn** sends the sidebar's Reasoning effort, mapped to the nearest
+    level the model accepts (a tie goes up). Before, the setting silently did
+    nothing on DeepSeek, Mistral and Claude, and at its default (medium) on Grok.
+  * **Any other call** (Planner, moderator, claims, consensus, Problem tab...)
+    sends the level `config/tme.json` gives its purpose -- structured work low,
+    moderation low, synthesis medium, the claim judge high -- only to a model
+    that reasons by default, and never above that model's own default. So it
+    can only lower what a model would spend: GLM no longer reasons at max,
+    DeepSeek and Grok not at high, on extraction work.
+  * A provider that rejects a field is asked again without it; the reply says
+    what was dropped.
+* **Model lists**: `grok-3` and `open-mistral-nemo` were removed (retired by
+  their providers); `deepseek-chat` and `deepseek-reasoner` stay, answered now
+  as `deepseek-flash`. Sarvam's output cap is 4,096 (its Starter tier).
+* Usage a provider does not report stays "not reported" when two calls are
+  combined, instead of becoming zero. Claude's thinking tokens are read.
+
 ## Can I trust this run?
 
 **Run Integrity** (Consensus tab; not yet included in exports) compares what the run was
@@ -887,6 +917,7 @@ R/
   problem_structure.R   Problem tab, Structure step: taxonomy types, quote checks, methods, framings
   resolution_check.R    Consensus: how far the question was resolved; checks against the Problem tab's criteria and approach
   argument_check.R      Moderator: the taxonomy's argument-stage flaws, quote-checked; feedback to the speaker and the claim judge
+  tme_registry.R        Token Management Engine: model capabilities and the reasoning settings sent per model
   rca_engine.R          Root Cause tab: find effects, analyst / challenger / judge, fixed status rules, report
   memory.R              Agent memory + session save/load (keys never persisted)
   ui_helpers.R          bslib theme + small UI building blocks

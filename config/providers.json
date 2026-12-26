@@ -65,15 +65,16 @@
       "endpoint": "https://api.x.ai/v1/chat/completions",
       "default_model": "grok-4.5",
       "_thinking_note": "Probed 2026-12-14: every Grok model reasons; these reasoned most on a short prompt (245-529 tokens, 7-12 s). grok-4.7 did not answer a Topic Finder extraction (40k-char excerpt) within the 300 s timeout; grok-4.5 did it in 56 s.",
-      "thinking_models": ["grok-4.7", "grok-4.6", "grok-4.3", "grok-3"],
+      "thinking_models": ["grok-4.7", "grok-4.6", "grok-4.3"],
+      "_models_note": "grok-3 removed 2026-12-26: no longer in xAI's model list or docs.",
       "models": [
         "grok-4.7",
         "grok-4.6",
         "grok-4.5",
-        "grok-4.3",
-        "grok-3"
+        "grok-4.3"
       ],
       "max_tokens": 8192,
+      "max_tokens_field": "max_completion_tokens",
       "thinking": true,
       "needs_key": true,
       "key_name": "grok",
@@ -100,7 +101,8 @@
       "models": [
         "sarvam-105b-conversations"
       ],
-      "max_tokens": 16384,
+      "max_tokens": 4096,
+      "_max_tokens_note": "Sarvam caps output by account tier (Starter 4,096; Pro 16,384; Business 128,000): set to the Starter cap, the user's choice, 2026-12-26.",
       "thinking": true,
       "needs_key": true,
       "key_name": "sarvam",
@@ -171,9 +173,9 @@
         "mistral-large-latest",
         "mistral-medium-3.5",
         "magistral-medium-latest",
-        "mistral-small-latest",
-        "open-mistral-nemo"
+        "mistral-small-latest"
       ],
+      "_models_note": "open-mistral-nemo removed 2026-12-26: retired by Mistral (2026-07-31) and no longer in its model list.",
       "max_tokens": 8192,
       "context_window": 128000,
       "thinking": true,
@@ -190,7 +192,7 @@
       "label": "DeepSeek",
       "api_type": "openai_chat",
       "endpoint": "https://api.deepseek.com/v1/chat/completions",
-      "_note": "OpenAI-compatible. deepseek-chat = V3 (non-reasoning); deepseek-reasoner = R1 (reasoning, burns hidden tokens -> keep Max Tokens high). DeepSeek does NOT accept an OpenAI-style reasoning_effort param, so reasoning_effort_levels is intentionally empty. Key `deepseek` in config/secrets.R or env DEEPSEEK_API_KEY.",
+      "_note": "OpenAI-compatible. Current models: deepseek-flash and deepseek-v4-pro (1M context). deepseek-chat and deepseek-reasoner are no longer listed but still answered, as deepseek-flash without and with thinking (checked 2026-12-26). Thinking is on by default at high; the reasoning settings per model come from config/model_capabilities.json (thinking switch + reasoning_effort). Key `deepseek` in config/secrets.R or env DEEPSEEK_API_KEY.",
       "default_model": "deepseek-reasoner",
       "_thinking_note": "Models that reason before answering (verified 2026-12-13): slower, and on long structured tasks they can spend the whole reply budget thinking and return nothing.",
       "thinking_models": ["deepseek-reasoner", "deepseek-v4-pro", "deepseek-flash"],
@@ -242,6 +244,7 @@
       "label": "Perplexity (Sonar / web)",
       "api_type": "openai_chat",
       "endpoint": "https://api.perplexity.ai/chat/completions",
+      "_status_note": "Perplexity ended Sonar Chat Completions on 2026-09-27 and reformulates such requests to its Agent API; they were still answered on 2026-12-26. Kept on until an Agent API adapter exists (docs/TME_Phase2_Specification.md).",
       "_note": "OpenAI-compatible, WEB-CONNECTED. Returns live citations, which the openai_chat handler appends to the turn as a 'Sources:' list. Bills a per-REQUEST search fee ON TOP of tokens (see pricing.json `request`). Best used as a research / fact-check PARTICIPANT -- its online models are not tuned for strict JSON, so it is intentionally excluded from Planner/Moderator/Synthesis failover and from auto agent-failover. Key `perplexity` in config/secrets.R or env PERPLEXITY_API_KEY.",
       "default_model": "sonar",
       "models": [

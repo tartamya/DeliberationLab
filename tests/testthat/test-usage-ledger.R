@@ -40,8 +40,10 @@ test_that("each row is priced at the rates of its own model, with cached input a
   expect_equal(r$cost_usd, (2000 * 0.15 + 8000 * 0.03 + 2000 * 0.5) / 1e6)
   expect_equal(r$status, "billed"); expect_true(r$priced)
   expect_equal(llm_cost(P, "glm-5.3-flash", 10000, 2000, cached_prompt_tokens = 8000), r$cost_usd)   # the meter agrees
-  full <- usage_row(P, "deepseek", "deepseek-chat", list(prompt_tokens = 1000, completion_tokens = 0, cached_prompt_tokens = 900))
-  expect_equal(full$cost_usd, 1000 * P$models[["deepseek-chat"]]$input / 1e6)       # no cached price published: full rate
+  full <- usage_row(P, "mistral", "mistral-small-latest", list(prompt_tokens = 1000, completion_tokens = 0, cached_prompt_tokens = 900))
+  expect_equal(full$cost_usd, 1000 * P$models[["mistral-small-latest"]]$input / 1e6)   # no cached price published: full rate
+  dc <- usage_row(P, "deepseek", "deepseek-chat", list(prompt_tokens = 1000, completion_tokens = 0, cached_prompt_tokens = 900))
+  expect_equal(dc$cost_usd, (100 * 0.3 + 900 * 0.006) / 1e6)                          # DeepSeek's cache-hit rate (pricing page, 2026-12-26)
   nr <- usage_row(P, "deepseek", "deepseek-chat", NULL)
   expect_true(is.na(nr$cost_usd)); expect_equal(nr$status, "no_usage_reported")    # unknown -- never a silent $0
   fl <- usage_row(P, "deepseek", "deepseek-chat", NULL, ok = FALSE)

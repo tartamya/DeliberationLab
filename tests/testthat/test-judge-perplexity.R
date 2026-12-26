@@ -67,7 +67,7 @@ test_that("a success clears the count, and when every provider is tripped all ar
 test_that("the judge and the abstract checks share one breaker per job", {
   adj <- paste(readLines(file.path(APP, "R", "claim_adjudicator.R"), warn = FALSE), collapse = "\n")
   expect_match(adj, "breaker <- llm_breaker()", fixed = TRUE)
-  expect_match(adj, "model = model, breaker = breaker)", fixed = TRUE)
+  expect_match(adj, "model = model, breaker = breaker", fixed = TRUE)
   ev <- paste(readLines(file.path(APP, "R", "evidence_grader.R"), warn = FALSE), collapse = "\n")
   expect_match(ev, "breaker = breaker)", fixed = TRUE)
 })

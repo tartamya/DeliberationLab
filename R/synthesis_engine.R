@@ -83,7 +83,7 @@ consensus_engine <- function(cfg, topic, full_history_txt, provider_id, api_key,
   max_out <- if (nzchar(trimws(problem_details %||% ""))) 6000L else 4000L
   r <- llm_json(cfg, provider_id, list(list(role = "user", content = prompt)), api_key,
                 max_tokens = max_out, temperature = 0.3, use_cache = use_cache, fallbacks = fallbacks,
-                model = model)
+                model = model, purpose = "synthesis")
   meta <- list(usage = r$usage, model = r$model, cached = r$cached, provider = r$provider,
                failovers = r$failovers)   # why any earlier provider was passed over
   if (!isTRUE(r$ok)) return(c(list(ok = FALSE, error = r$error, data = NULL), meta))

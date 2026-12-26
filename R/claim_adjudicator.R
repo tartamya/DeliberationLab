@@ -515,7 +515,7 @@ judge_claims <- function(cae, cfg, provider_id, api_key, model = NULL, fallbacks
     msgs <- build_adjudication_messages(topic, vapply(bids, function(i) .claim_dossier(cae, i), ""),
                                         policy, language)
     res <- llm_json(cfg, provider_id, msgs, api_key, max_tokens = META_MAX_TOKENS, temperature = 0.1,
-                    use_cache = FALSE, fallbacks = fallbacks, model = model, breaker = breaker)
+                    use_cache = FALSE, fallbacks = fallbacks, model = model, breaker = breaker, purpose = "adjudication")
     cae$usage[[length(cae$usage) + 1]] <- list(call_type = "claim adjudication", round = NA,
                                                provider = res$provider %||% provider_id, model = res$model,
                                                usage = res$usage, cached = isTRUE(res$cached))

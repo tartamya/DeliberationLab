@@ -224,8 +224,9 @@ llm_count_tokens <- function(text) {
     anthropic = { x <- raw$usage; if (is.null(x)) NULL else {
       cr <- x$cache_read_input_tokens %||% 0; cw <- x$cache_creation_input_tokens %||% 0
       # input_tokens excludes the cache reads and writes, which are billed too
+      # thinking tokens are reported inside output_tokens (docs, 2026-12-26)
       list(prompt_tokens = (x$input_tokens %||% 0) + cr + cw, completion_tokens = x$output_tokens,
-           cached_prompt_tokens = if (cr > 0) cr else NULL) } },
+           cached_prompt_tokens = if (cr > 0) cr else NULL, reasoning_tokens = x$output_tokens_details$thinking_tokens) } },
     gemini = { x <- raw$usageMetadata; if (is.null(x)) NULL else {
       th <- x$thoughtsTokenCount %||% 0
       # Gemini bills its thinking tokens as output but leaves them out of candidatesTokenCount
@@ -256,7 +257,9 @@ llm_count_tokens <- function(text) {
   }
   # OpenAI's newer models require max_completion_tokens; most compatible
   # servers still use max_tokens. Choose by endpoint, fall back on error.
-  use_completion_field <- grepl("openai.com", prov$endpoint, fixed = TRUE)
+  # A provider may name its field in providers.json (`max_tokens_field`): xAI marks
+  # max_tokens deprecated in favour of max_completion_tokens (docs, 2026-12-26).
+  use_completion_field <- grepl("openai.com", prov$endpoint, fixed = TRUE) || identical(prov$max_tokens_field, "max_completion_tokens")
   body <- list(model = model, messages = messages, temperature = temperature)
   if (use_completion_field) body$max_completion_tokens <- max_tokens else body$max_tokens <- max_tokens
   # Greedy sampling (temperature 0) is rejected by Mistral with
@@ -268,6 +271,11 @@ llm_count_tokens <- function(text) {
       !is.na(temperature) && temperature == 0) body$top_p <- 1
   body <- .with_live_search(body, prov)
 
+  # The Token Management Engine's registry (R/tme_registry.R) decides the
+  # reasoning fields per MODEL when llm_chat() found a capability record:
+  # reasoning_effort, DeepSeek's thinking switch, or nothing. Without one, the
+  # provider-level rule below applies as before.
+  if (!is.null(prov$tme_cap)) { for (k in names(prov$tme_fields)) body[[k]] <- prov$tme_fields[[k]]; reasoning_effort <- NULL }
   legal_levels <- unlist(prov$reasoning_effort_levels %||% list())
   # A provider whose scale differs from the app's (minimal/low/medium/high) maps
   # them in providers.json `reasoning_effort_map` -- GLM accepts only low/high/max
@@ -301,9 +309,13 @@ llm_count_tokens <- function(text) {
     body$temperature <- NULL; body$top_p <- NULL; res <- post(body)  # reasoning models accept only default temp
     if (isTRUE(res$ok)) dropped <- c(dropped, paste0("temperature(", temperature, ") ignored by this model"))
   }
-  if (!isTRUE(res$ok) && grepl("reasoning_effort", res$error %||% "", fixed = TRUE)) {
-    body$reasoning_effort <- NULL; res <- post(body)
-    if (isTRUE(res$ok)) dropped <- c(dropped, paste0("reasoning_effort(", reasoning_effort, ")"))
+  if (!isTRUE(res$ok) && grepl("reasoning_effort", res$error %||% "", fixed = TRUE) && !is.null(body$reasoning_effort)) {
+    sent <- body$reasoning_effort; body$reasoning_effort <- NULL; res <- post(body)
+    if (isTRUE(res$ok)) dropped <- c(dropped, paste0("reasoning_effort(", sent, ")"))
+  }
+  if (!isTRUE(res$ok) && grepl("thinking", res$error %||% "", fixed = TRUE) && !is.null(body$thinking)) {
+    body$thinking <- NULL; res <- post(body)
+    if (isTRUE(res$ok)) dropped <- c(dropped, "thinking")
   }
   # Live Search is ADDITIVE: if the request failed for ANY reason while it was
   # attached, drop it and retry once. Matching the error text was too narrow --
@@ -411,6 +423,9 @@ llm_count_tokens <- function(text) {
   body <- list(model = model, max_tokens = max_tokens, temperature = temperature,
                messages = lapply(convo, function(m) list(role = m$role, content = m$content)))
   if (nchar(trimws(sys_txt)) > 0) body$system <- sys_txt
+  # Effort (output_config.effort) from the registry, when it has a record and a level.
+  if (!is.null(prov$tme_fields$output_config)) body$output_config <- prov$tme_fields$output_config
+  dropped <- character(0)
 
   headers <- list(`x-api-key` = api_key, `anthropic-version` = "2023-06-01",
                   `Content-Type` = "application/json")
@@ -424,6 +439,10 @@ llm_count_tokens <- function(text) {
     body$temperature <- NULL
     res <- post(body)
   }
+  if (!isTRUE(res$ok) && !is.null(body$output_config) && grepl("output_config|effort", res$error %||% "")) {
+    sent <- body$output_config$effort; body$output_config <- NULL; res <- post(body)
+    if (isTRUE(res$ok)) dropped <- c(dropped, paste0("effort(", sent, ")"))
+  }
   if (!isTRUE(res$ok)) return(list(ok = FALSE, text = NULL, error = res$error))
   # content is an array of blocks; concatenate the text blocks.
   blocks <- tryCatch(res$raw$content, error = function(e) NULL)
@@ -435,7 +454,8 @@ llm_count_tokens <- function(text) {
     return(list(ok = FALSE, text = NULL, error = "Claude returned empty content.", usage = .usage_from(res$raw, "anthropic"), cut_off = cut))
   }
   usage <- .usage_from(res$raw, "anthropic")
-  list(ok = TRUE, text = txt, error = NULL, raw = res$raw, usage = usage, cut_off = cut)
+  list(ok = TRUE, text = txt, error = NULL, raw = res$raw, usage = usage, cut_off = cut,
+       dropped = if (length(dropped)) dropped else NULL)
 }
 
 # ---- Handler: Google Gemini -------------------------------------------------
@@ -486,7 +506,10 @@ API_HANDLERS <- list(
 # dispatch to the correct api_type handler.
 llm_chat <- function(cfg, provider_id, messages, api_key,
                      model = NULL, max_tokens = 1200, temperature = 0.7,
-                     reasoning_effort = NULL, use_cache = TRUE) {
+                     reasoning_effort = NULL, use_cache = TRUE, purpose = NULL) {
+  # `purpose` (Token Management Engine): "turn", "structured", "moderation",
+  # "synthesis", "adjudication"... decides the reasoning level sent when the
+  # caller gives none (R/tme_registry.R). NULL: a turn if a level is given, else structured.
   prov <- provider_by_id(cfg, provider_id)
   if (is.null(prov)) return(list(ok = FALSE, text = NULL, error = paste("Unknown provider:", provider_id)))
   model <- model %||% prov$default_model
@@ -502,15 +525,23 @@ llm_chat <- function(cfg, provider_id, messages, api_key,
   # If the prompt itself is bigger than the provider's context window, no output
   # size can rescue it -- fail early with an actionable message rather than a
   # cryptic provider 400 (and don't waste an API call).
-  prov_ctx <- suppressWarnings(as.numeric(prov$context_window %||% NA))
+  # The model's capability record (R/tme_registry.R), when there is one: its own
+  # context window and output cap, and the reasoning fields for this call.
+  cap <- if (exists("tme_capability", mode = "function")) tryCatch(tme_capability(cfg, provider_id, model), error = function(e) NULL)
+  if (isTRUE(cap$verified)) {
+    lvl <- tme_effort(cfg, cap, purpose %||% (if (length(reasoning_effort) && !is.na(reasoning_effort[1]) && nzchar(reasoning_effort[1])) "turn" else "structured"),
+                      requested = reasoning_effort)
+    prov$tme_cap <- cap; prov$tme_level <- lvl; prov$tme_fields <- tme_reasoning_fields(cap, lvl)
+  }
+  prov_ctx <- suppressWarnings(as.numeric(if (isTRUE(cap$verified) && !is.na(cap$context_window)) cap$context_window else prov$context_window %||% NA))
   if (!is.na(prov_ctx) && input_tok > prov_ctx - 128) {
     return(list(ok = FALSE, text = NULL, provider = provider_id, model = model, cached = FALSE,
                 error = paste0("Prompt (~", input_tok, " tokens) exceeds ", prov$label, "'s ",
                                prov_ctx, "-token context window. Use a larger-context provider, or ",
                                "shorten the topic / reduce rounds.")))
   }
-  max_tokens <- effective_output_tokens(cfg, provider_id, max_tokens, input_tok)
-  key <- .cache_key(provider_id, model, messages, max_tokens, temperature, reasoning_effort)
+  max_tokens <- effective_output_tokens(cfg, provider_id, max_tokens, input_tok, model = model)
+  key <- .cache_key(provider_id, model, messages, max_tokens, temperature, prov$tme_level %||% reasoning_effort)
   if (use_cache && exists(key, envir = .LLM_CACHE, inherits = FALSE)) {
     cached <- get(key, envir = .LLM_CACHE, inherits = FALSE)
     cached$cached <- TRUE
@@ -547,7 +578,7 @@ llm_chat <- function(cfg, provider_id, messages, api_key,
   # with a larger budget, instead of being handed to another provider (a debate
   # seat's failover, or llm_json's fallbacks). Both requests are in the ledger;
   # the reply's ledger_seq is the second's, so log_usage() claims both.
-  grown <- grown_output_tokens(cfg, provider_id, max_tokens, input_tok)
+  grown <- grown_output_tokens(cfg, provider_id, max_tokens, input_tok, model = model)
   if (isTRUE(res$cut_off) && grown > max_tokens) {
     first <- res
     res <- send(grown)
@@ -565,6 +596,7 @@ llm_chat <- function(cfg, provider_id, messages, api_key,
   # cost without having to re-derive which model actually ran.
   res$provider <- provider_id
   res$model <- model
+  res$effort_sent <- prov$tme_level %||% NA_character_   # what the registry sent (NA: nothing)
   if (use_cache && isTRUE(res$ok)) .cache_put(key, res)
   res
 }
@@ -584,12 +616,17 @@ llm_model_list <- function(cfg, provider_id) {
 #   - token_multiple : output must be a multiple of N (e.g. Celeris = 256)
 # `input_tokens` is the estimated size of the prompt; pass 0 when unknown (the
 # UI does this). Rounds DOWN to the multiple so the window is never exceeded.
-effective_output_tokens <- function(cfg, provider_id, requested, input_tokens = 0) {
+effective_output_tokens <- function(cfg, provider_id, requested, input_tokens = 0, model = NULL) {
   prov <- provider_by_id(cfg, provider_id)
   if (is.null(prov)) return(as.integer(requested))
   out  <- requested
   cap  <- suppressWarnings(as.numeric(prov$max_tokens %||% NA))
   ctx  <- suppressWarnings(as.numeric(prov$context_window %||% NA))
+  # A model's own limits (R/tme_registry.R) replace the provider's when it has a record.
+  if (!is.null(model) && exists("tme_capability", mode = "function")) {
+    mc <- tryCatch(tme_capability(cfg, provider_id, model), error = function(e) NULL)
+    if (isTRUE(mc$verified)) { if (!is.na(mc$max_output)) cap <- mc$max_output; if (!is.na(mc$context_window)) ctx <- mc$context_window }
+  }
   mult <- suppressWarnings(as.numeric(prov$token_multiple %||% NA))
   if (!is.na(cap)) out <- min(out, cap)
   # 768-token headroom absorbs role/formatting tokens and the input estimate's
@@ -612,10 +649,10 @@ provider_max_tokens <- function(cfg, provider_id, requested) {
 # the provider's own limits. Returns `budget` itself when it cannot usefully
 # grow (the provider's ceiling is already reached) -- then no retry is made.
 TOKEN_GROWTH_MAX <- 16384L
-grown_output_tokens <- function(cfg, provider_id, budget, input_tokens = 0) {
+grown_output_tokens <- function(cfg, provider_id, budget, input_tokens = 0, model = NULL) {
   budget <- as.integer(budget)
   want <- min(max(2L * budget, budget + 2048L), max(TOKEN_GROWTH_MAX, budget))
-  g <- effective_output_tokens(cfg, provider_id, want, input_tokens)
+  g <- effective_output_tokens(cfg, provider_id, want, input_tokens, model = model)
   if (g < budget + 512L) budget else g
 }
 
