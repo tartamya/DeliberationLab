@@ -1151,6 +1151,7 @@ ui <- page_navbar(
     layout_columns(
       col_widths = c(5, 7),
       card(card_header("Generate formatted output"), card_body(
+        uiOutput("export_gate_box"),
         selectInput("export_format", "Format", choices = vocab_choices(CONFIG$output_formats)),
         actionButton("gen_export", "Generate", class = "btn-primary"),
         br(), br(),
@@ -1804,7 +1805,9 @@ server <- function(input, output, session) {
   }
 
   observeEvent(input$run_planner, {
-    req(nzchar(input$topic))
+    if (isTRUE(rv$running)) return(step_block("A deliberation is running. Wait for it to finish, or stop it, before planning another."))
+    if (!nzchar(trimws(input$topic %||% ""))) return(step_block("The Planner needs a topic first.",
+      c("Planner tab: write the topic -- or send one from the Problem tab or the Topic Finder.")))
     key <- meta_key()
     # numericInput becomes NA when cleared; NA would break head()/messaging.
     n_hint <- if (is.null(input$planner_n_hint) || is.na(input$planner_n_hint)) NULL else input$planner_n_hint
@@ -1961,7 +1964,7 @@ server <- function(input, output, session) {
   observeEvent(input$tf_extract, {
     d <- tf$doc
     if (is.null(d) || !isTRUE(d$ok)) {
-      showNotification("Upload a readable PDF, DOCX or text file first.", type = "warning"); return()
+      return(step_block("Upload a document first.", c("Topic Finder: upload a readable PDF, Word or text file.")))
     }
     cc <- tf_call(); if (is.null(cc)) return()
     p <- cc$p
@@ -2089,7 +2092,7 @@ server <- function(input, output, session) {
 
   observeEvent(input$tf_restructure, {
     if (is.null(tf$issues) || nrow(tf$issues) == 0) {
-      showNotification("Extract issues first.", type = "warning"); return()
+      return(step_block("Extract the debatable issues first.", c("Topic Finder: upload a document, then Extract debatable issues.")))
     }
     cc <- tf_call(); if (is.null(cc)) return()
     s <- withProgress(message = "Suggesting a debate structure for each issue...", value = 0.5, tf_structure(cc))
@@ -2162,7 +2165,7 @@ server <- function(input, output, session) {
 
   observeEvent(input$tf_report_save, {
     rp <- tf_report()
-    if (is.null(rp)) { showNotification("Extract issues first.", type = "warning"); return() }
+    if (is.null(rp)) { return(step_block("Extract the debatable issues first.", c("Topic Finder: upload a document, then Extract debatable issues."))) }
     out <- withProgress(message = "Writing the PDF report...", value = 0.5,
       tryCatch(save_topic_report(REPORTS_DIR, rp$info, rp$html, rp$text, rp$n),
                error = function(e) { showNotification(paste("Could not save the report:", conditionMessage(e)),
@@ -2345,7 +2348,7 @@ server <- function(input, output, session) {
   observeEvent(input$wb_run, {
     if (wb_running()) { showNotification("A workbench run is already in progress.", type = "warning"); return() }
     m <- wb_map_obj()
-    if (is.null(m)) { showNotification("Choose a saved map first (Topic Finder -> Dependency map -> Save map).", type = "warning"); return() }
+    if (is.null(m)) { return(step_block("Choose a saved map first.", c("Topic Finder: extract issues, open the Dependency map and Save map.", "Workbench: choose that map."))) }
     if (!length(input$wb_providers)) { showNotification("Choose at least one debater provider.", type = "warning"); return() }
     if (!nzchar(input$wb_meta_provider %||% "")) { showNotification("Choose a moderator / synthesis provider.", type = "warning"); return() }
     mm <- input$wb_meta_model %||% ""
@@ -2475,7 +2478,7 @@ server <- function(input, output, session) {
   }
   observeEvent(input$wb_report_save, {
     rp <- wb_report()
-    if (is.null(rp)) { showNotification("No workbench run to report on.", type = "warning"); return() }
+    if (is.null(rp)) { return(step_block("There is no workbench run to report on yet.", c("Workbench: Run workbench."))) }
     folder <- new_report_bundle_dir(REPORTS_DIR, paste("workbench", rp$st$source %||% "map"))
     file <- file.path(folder, "workbench_report.pdf")
     method <- tryCatch(write_topic_report(file, rp$html, rp$text, rp$title),
@@ -2569,7 +2572,8 @@ server <- function(input, output, session) {
   })
 
   observeEvent(input$apply_plan_agents, {
-    req(rv$plan)
+    if (isTRUE(rv$running)) return(step_block("A deliberation is running. Wait for it to finish, or stop it, before changing its participants."))
+    if (is.null(rv$plan)) return(step_block("Run the Planner first: the participants are built from its plan.", c("Planner tab: write the topic, then Run Planner.")))
     provs <- input$active_providers
     # cfg_live(): seat from the live library so a role imported this session
     # arrives with its expertise, constraints and dials rather than as a bare
@@ -3846,6 +3850,41 @@ server <- function(input, output, session) {
   # Every "Run deliberation" click is logged (from either button). A rejected
   # click (no panel yet) is logged here; an accepted one is logged as the first
   # line of the fresh run log inside start_run() (which clears the log per run).
+  # ---- Steps that need an earlier one (the same treatment everywhere) --------
+  # A click before its step's prerequisite: a large message saying what to do
+  # first, read aloud, and a Run log line -- instead of a small toast or nothing.
+  DELIB_STEPS <- c("Planner tab: Run Planner.", "Planner tab: Build participants from plan.", "Run Deliberation.")
+  step_block <- function(why, steps = character(0), spoken = NULL) {
+    log_event("WARN", paste0("Not done -- ", why))
+    showModal(modalDialog(title = NULL, easyClose = TRUE, footer = modalButton("OK"),
+      tags$div(class = "gate-box gate-big", tags$p(class = "gate-title", icon("triangle-exclamation"), " ", why),
+               if (length(steps)) tags$div(tags$p(style = "margin:6px 0 2px 0;", "First:"), tags$ol(lapply(steps, tags$li))))))
+    announce(spoken %||% why)
+    invisible(NULL)
+  }
+  # Downloads cannot answer a click with a message, so they are off until there
+  # is something to download.
+  observe({
+    off <- function(ids, cond) session$sendCustomMessage("set_disabled", list(ids = as.list(ids), disabled = !isTRUE(cond)))
+    debate_ok <- length(rv$history) > 0 && !isTRUE(rv$running)
+    off(c("dl_debate_pdf", "dl_txt", "dl_md", "dl_json", "dl_csv"), debate_ok)
+    off("dl_formatted", nzchar(rv$formatted_output %||% ""))
+    off("dl_consensus_pdf", !is.null(rv$consensus))
+    off("dl_plan_pdf", !is.null(rv$plan))
+    off(c("dl_graphml", "dl_kg_csv"), NROW(rv$kg$nodes) > 0)
+    off(c("inv_pdf", "inv_md", "inv_csv"), inv_present(rv$inv) && length(rv$inv$ideas) > 0)
+    off("cae_csv", cae_present(rv$cae))
+    off(c("rca_csv", "rca_pdf"), length(rv$rca$effects %||% list()) > 0)
+    off("tf_report_dl", !is.null(tryCatch(tf_report(), error = function(e) NULL)))
+    off("wb_report_dl", !is.null(tryCatch(wb_report(), error = function(e) NULL)))
+  })
+  output$export_gate_box <- renderUI({
+    if (isTRUE(rv$running)) return(tags$div(class = "gate-box gate-run", icon("spinner"), " A deliberation is running: the exports are ready when it finishes."))
+    if (length(rv$history)) return(NULL)
+    tags$div(class = "gate-box gate-big", tags$p(class = "gate-title", icon("triangle-exclamation"), " Nothing to export yet."),
+             tags$p("Run the Planner, build the participants and run the deliberation first."))
+  })
+
   # ---- The step order: Planner -> Participants -> Deliberation -> Consensus ----
   # The deliberation starts only once the Planner has run and the participants
   # are built (the user's rule, 2026-12-26); the consensus only once a
@@ -4449,8 +4488,8 @@ server <- function(input, output, session) {
           " Running again replaces the current adjudication, including any overrides.")))
   })
   observeEvent(input$cae_run, {
-    if (isTRUE(rv$running)) { showNotification("Wait for the deliberation to finish.", type = "warning"); return() }
-    if (!length(rv$history)) { showNotification("No debate to adjudicate yet.", type = "warning"); return() }
+    if (isTRUE(rv$running)) { return(step_block("A deliberation is running. Wait for it to finish, or stop it, first.")) }
+    if (!length(rv$history)) { return(step_block("There is no debate to adjudicate yet.", DELIB_STEPS)) }
     prov <- input$cae_provider %||% ""
     if (!nzchar(prov)) { showNotification("Choose a judge provider that has a key.", type = "warning"); return() }
     panel <- cae_panel()
@@ -4737,7 +4776,7 @@ server <- function(input, output, session) {
   })
   observeEvent(input$cae_finish_btn, {
     cae <- rv$cae; req(cae_present(cae))
-    if (isTRUE(rv$running)) { showNotification("Wait for the deliberation to finish.", type = "warning"); return() }
+    if (isTRUE(rv$running)) { return(step_block("A deliberation is running. Wait for it to finish, or stop it, first.")) }
     prov <- input$cae_provider %||% ""
     if (!nzchar(prov)) { showNotification("Choose a judge provider that has a key.", type = "warning"); return() }
     fb <- Filter(function(f) !(f$provider %in% cae_panel()), meta_fallbacks(prov))
@@ -4889,9 +4928,9 @@ server <- function(input, output, session) {
   observeEvent(input$inv_docs_clear, rv$inv_docs <- list())
   observeEvent(input$inv_brief_btn, {
     p <- inv_cur_profile()
-    if (is.null(p)) { showNotification("Choose a kind of invention (or draft a custom profile) first.", type = "warning"); return() }
+    if (is.null(p)) { return(step_block("Choose a kind of invention first.", c("Invention tab: choose a kind, or draft a custom profile."))) }
     if (!nzchar(trimws(input$inv_problem %||% "")) && !length(rv$inv_docs)) {
-      showNotification("Write the problem or attach a document first.", type = "warning"); return() }
+      return(step_block("Write the problem or attach a document first.", c("Invention tab: describe the problem, or attach a document."))) }
     if (job_running("inv")) { showNotification("Wait for the running invention job, or cancel it.", type = "warning"); return() }
     j <- inv_judge(); if (is.null(j)) { showNotification("Choose a judge provider.", type = "warning"); return() }
     inv <- inv_ensure(); jb <- inv_judge_bg(j)
@@ -5023,12 +5062,12 @@ server <- function(input, output, session) {
   observeEvent(input$inv_run_confirm, { removeModal(); inv_start_run() })
   inv_start_run <- function() {
     p <- inv_cur_profile()
-    if (is.null(p)) { showNotification("Choose a kind of invention (or draft a custom profile) first.", type = "warning"); return() }
+    if (is.null(p)) { return(step_block("Choose a kind of invention first.", c("Invention tab: choose a kind, or draft a custom profile."))) }
     if (job_running("inv")) { showNotification("Wait for the running invention job, or cancel it.", type = "warning"); return() }
     sp <- inv_seats_now(); if (!length(sp)) { showNotification("Choose at least one provider for the seats.", type = "warning"); return() }
     j <- inv_judge(); if (is.null(j)) { showNotification("Choose a judge provider.", type = "warning"); return() }
     inv <- inv_brief_inputs(inv_ensure())
-    if (!inv_brief_ready(inv)) { showNotification("Write the problem or fill in the brief first.", type = "warning"); return() }
+    if (!inv_brief_ready(inv)) { return(step_block("Write the problem or fill in the brief first.", c("Invention tab: describe the problem, then Draft the brief."))) }
     rv$inv <- inv
     # Keys: one marker per provider, resolved in the job from its environment -- never written to disk.
     secrets <- character(0)
@@ -5136,7 +5175,7 @@ server <- function(input, output, session) {
   })
   observeEvent(input$inv_combine, {
     ids <- inv_selected_all(); inv <- rv$inv
-    if (!inv_present(inv) || !length(inv$ideas)) { showNotification("Run the idea generation first.", type = "warning"); return() }
+    if (!inv_present(inv) || !length(inv$ideas)) { return(step_block("Generate the ideas first.", c("Invention tab: Generate and check ideas."))) }
     if (length(ids) < 2 || length(ids) > INV_COMBINE_MAX) {
       showNotification(sprintf("Select 2 to %d ideas in the table (Ctrl-click or Shift-click); %d selected.", INV_COMBINE_MAX, length(ids)), type = "warning"); return() }
     if (job_running("inv")) { showNotification("Wait for the running invention job, or cancel it.", type = "warning"); return() }
@@ -5238,8 +5277,8 @@ server <- function(input, output, session) {
   })
   observeEvent(input$mth_run, {
     cae <- rv$cae
-    if (!cae_present(cae) || !length(cae$claims)) { showNotification("Adjudicate the debate first (above).", type = "warning"); return() }
-    if (isTRUE(rv$running)) { showNotification("Wait for the deliberation to finish.", type = "warning"); return() }
+    if (!cae_present(cae) || !length(cae$claims)) { return(step_block("Adjudicate the debate first.", c("Consensus tab, Claims page: Adjudicate the claims."))) }
+    if (isTRUE(rv$running)) { return(step_block("A deliberation is running. Wait for it to finish, or stop it, first.")) }
     prov <- input$mth_provider %||% ""
     if (!nzchar(prov)) { showNotification("Choose an auditor provider that has a key.", type = "warning"); return() }
     fb <- Filter(function(f) !(f$provider %in% cae_panel()), meta_fallbacks(prov))
@@ -5325,7 +5364,7 @@ server <- function(input, output, session) {
   output$run_integrity_card <- renderUI(integrity_html(ri()))
 
   observeEvent(input$copy_consensus, {
-    if (is.null(rv$consensus)) { showNotification("No consensus to copy yet.", type = "warning"); return() }
+    if (is.null(rv$consensus)) { return(step_block("There is no consensus to copy yet.", c(DELIB_STEPS, "Consensus tab: Generate Consensus."))) }
     session$sendCustomMessage("clipboard_copy",
                               consensus_to_text(rv$consensus, input$topic, plan = consensus_plan(),
                                                 quality = dq(), plan_inputs = plan_inputs(), cae = rv$cae))
@@ -5393,7 +5432,7 @@ server <- function(input, output, session) {
   # EXPORT
   # =========================================================================
   observeEvent(input$gen_export, {
-    req(length(rv$history) > 0)
+    if (!length(rv$history)) return(step_block("There is no debate to format yet.", DELIB_STEPS))
     withProgress(message = "Generating output...", value = 0.5, {
       res <- synthesize_format(cfg, input$export_format, input$topic, rv$history, rv$kg, rv$analytics,
                                rv$plan, rv$consensus, input$meta_provider, meta_key(), use_cache = input$use_cache,
@@ -5426,7 +5465,7 @@ server <- function(input, output, session) {
   incl_mod     <- function() isTRUE(input$include_moderator_in_transcript)
 
   observeEvent(input$copy_debate, {
-    if (length(rv$history) == 0) { showNotification("No debate to copy yet.", type = "warning"); return() }
+    if (length(rv$history) == 0) { return(step_block("There is no debate to copy yet.", DELIB_STEPS)) }
     session$sendCustomMessage("clipboard_copy",
                               paste0(export_markdown(input$topic, rv$history), mod_comments()))
     showNotification("Debate transcript copied to clipboard.", type = "message")
@@ -5731,8 +5770,8 @@ server <- function(input, output, session) {
          if (rca_present(rv$rca) && !is.null(rv$rca$finder$cost)) span(class = "text-muted", paste0(" Last run: ", rca_cost_line(rv$rca$finder$cost), ".")))
   })
   observeEvent(input$rca_find, {
-    if (isTRUE(rv$running)) { showNotification("Wait for the deliberation to finish.", type = "warning"); return() }
-    if (!length(rv$history)) { showNotification("No debate yet: run one, or load a saved debate.", type = "warning"); return() }
+    if (isTRUE(rv$running)) { return(step_block("A deliberation is running. Wait for it to finish, or stop it, first.")) }
+    if (!length(rv$history)) { return(step_block("There is no debate yet: run one, or load a saved debate.", DELIB_STEPS)) }
     prov <- input$rca_find_provider %||% ""
     if (!nzchar(prov)) { showNotification("Choose a provider that has a key.", type = "warning"); return() }
     sec <- bg_keys(resolve_api_key(cfg, prov, rv$ui_keys), meta_fallbacks(prov))
@@ -5808,7 +5847,7 @@ server <- function(input, output, session) {
   })
   observeEvent(input$rca_add, {
     if (rca_busy()) return()
-    if (!length(rv$history)) { showNotification("No debate yet: run one, or load a saved debate.", type = "warning"); return() }
+    if (!length(rv$history)) { return(step_block("There is no debate yet: run one, or load a saved debate.", DELIB_STEPS)) }
     rv$rca_edit <- ".new"
   })
   # Drawn when it opens (rv$rca_edit), not each time the store changes -- a job
@@ -5915,7 +5954,7 @@ server <- function(input, output, session) {
       if (any(ids %in% names(rv$rca$analyses))) p(class = "small text-muted", "Analysing again replaces the earlier analysis of those effects."))
   })
   observeEvent(input$rca_run, {
-    if (isTRUE(rv$running)) { showNotification("Wait for the deliberation to finish.", type = "warning"); return() }
+    if (isTRUE(rv$running)) { return(step_block("A deliberation is running. Wait for it to finish, or stop it, first.")) }
     ids <- utils::head(rca_selected(), RCA_MAX_SEND)
     if (!length(ids)) { showNotification("Tick at least one effect.", type = "warning"); return() }
     rl <- rca_roles_now()
@@ -5973,7 +6012,7 @@ server <- function(input, output, session) {
       div(class = "rca-result", HTML(rca_analysis_html(r$effects[[id]] %||% list(), a))))
   })
   observeEvent(input$rca_search_one, {
-    if (isTRUE(rv$running)) { showNotification("Wait for the deliberation to finish.", type = "warning"); return() }
+    if (isTRUE(rv$running)) { return(step_block("A deliberation is running. Wait for it to finish, or stop it, first.")) }
     id <- input$rca_view_id %||% ""
     if (!rca_present(rv$rca) || !isTRUE(rv$rca$analyses[[id]]$ok)) { showNotification("Analyse the effect first.", type = "warning"); return() }
     if (isTRUE(rv$rca$analyses[[id]]$stale)) {   # its causes were proposed for the old wording
@@ -6267,7 +6306,7 @@ server <- function(input, output, session) {
   }
   observeEvent(input$pst_run, {
     p <- prob_now(rv$prob)
-    if (!prob_analysed(p)) { showNotification("Analyse the problem first (step 1).", type = "warning"); return() }
+    if (!prob_analysed(p)) { return(step_block("Analyse the problem first.", c("Problem tab, step 1: Analyse the problem."))) }
     rl <- prob_roles()
     if (!nzchar(rl$drafter$provider)) { showNotification("Choose a drafter that has a key.", type = "warning"); return() }
     sec <- bg_keys_roles(rl)
@@ -6490,7 +6529,7 @@ server <- function(input, output, session) {
     p <- rv$prob; if (!prob_analysed(p)) return()
     st <- trimws(input$prob_statement_edit %||% p$analysis$statement %||% "")
     if (!nzchar(st)) { showNotification("The statement is empty.", type = "warning"); return() }
-    if (isTRUE(rv$running)) { showNotification("Wait for the deliberation to finish.", type = "warning"); return() }
+    if (isTRUE(rv$running)) { return(step_block("A deliberation is running. Wait for it to finish, or stop it, first.")) }
     p$analysis$statement <- st; p$analysis <- prob_check(p$analysis)
     pd <- prob_problem_details(p, input$problem_details %||% "")
     updateTextAreaInput(session, "topic", value = st)
@@ -6707,9 +6746,8 @@ server <- function(input, output, session) {
   # dated folder under reports/, and append a row to reports/index.csv. Every
   # artifact is best-effort (a failure on one file never aborts the rest).
   do_save_reports <- function() {
-    if (length(rv$history) == 0) {
-      showNotification("Run a deliberation before saving reports.", type = "warning"); return()
-    }
+    if (length(rv$history) == 0) return(step_block("There is nothing to save yet: run a deliberation first.", DELIB_STEPS))
+    if (isTRUE(rv$running)) return(step_block("A deliberation is running. Wait for it to finish, or stop it, first."))
     topic <- input$topic %||% ""
     meta  <- tryCatch(coord_meta(), error = function(e) "")
     folder <- tryCatch(new_report_bundle_dir(REPORTS_DIR, topic),

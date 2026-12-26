@@ -229,6 +229,41 @@ Forge, Adversarial Scrutiny.
   Six Thinking Hats run White, Black and Blue only. Use 6 rounds for all six
   hats.
 
+## The step order
+
+Each step waits for the one before it, and says so plainly (2026-12-26).
+
+* **The deliberation** starts only after the Planner has run and the
+  participants are built: on the Planner tab, Build participants from plan, or
+  compose them on the Participants tab (shuffle, add, or seat from the
+  library). The starter roster does not count, and a new plan needs its
+  participants built again. A banner above both Run buttons lists what is
+  missing. A click before then shows it in large type and reads it aloud
+  (Settings, "Announce completed stages aloud").
+* **Stop deliberation**, under both Run buttons, ends the run after the turn in
+  progress: each turn is now its own step, so Stop no longer waits for the end
+  of the round. The turns so far are kept. Stop is enabled only while a
+  deliberation runs, and Run is disabled while it runs.
+* **Generate Consensus** is enabled only once a deliberation exists and is not
+  running; the Consensus tab says why otherwise. A deliberation you stopped
+  part-way can still be synthesised.
+* **Elsewhere**, every action clicked before its prerequisite shows the same
+  large message, read aloud, saying what to do first. That covers:
+  * Run Planner with no topic, or during a deliberation;
+  * Build participants with no plan, or during a deliberation;
+  * claim adjudication, the methodology audit and Root Cause with no debate;
+  * Generate, Copy and Save all reports with nothing to work on;
+  * Topic Finder's Extract with no document, and its report with no issues;
+  * the Workbench with no saved map, and its report with no run;
+  * the Invention steps out of order;
+  * the Problem tab's structure step before the analysis;
+  * any of these while a deliberation is running.
+* **Downloads** cannot answer a click with a message, so they stay disabled
+  until there is something to download: the debate exports, the consensus PDF,
+  the plan PDF, the knowledge-graph files, the invention, claims, Root Cause,
+  Topic Finder and Workbench reports. The Export tab says when there is
+  nothing to export yet.
+
 ## Tokens and reasoning (Token Management Engine)
 
 The design is in `docs/TME_Phase2_Specification.md`; all six steps are built.

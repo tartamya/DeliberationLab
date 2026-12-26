@@ -121,3 +121,58 @@ test_that("the interface: banners above both Run buttons, a Stop under each, but
   css <- paste(readLines(file.path(APP, "www", "custom.css"), warn = FALSE), collapse = "\n")
   expect_match(css, ".gate-box.gate-big { font-size: 1.35rem;", fixed = TRUE)
 })
+
+# ---- the same gates elsewhere ------------------------------------------------------------------------
+test_that("every step clicked before its prerequisite says so, large and aloud, and does nothing else", {
+  e <- load_app_env(); log <- gate_stubs(e)
+  said <- character(0)
+  assign("speak_loudly", function(text, ...) { said <<- c(said, text); invisible(TRUE) }, envir = e)
+  withr::defer(rm("speak_loudly", envir = e))
+  shiny::testServer(e$server, {
+    setup_inputs(session)
+    blocked <- function(click, pattern) {
+      n <- length(rv$run_log); do.call(session$setInputs, click)
+      new <- vapply(utils::tail(rv$run_log, length(rv$run_log) - n), `[[`, "", "msg")
+      expect_true(any(grepl(paste0("^Not done -- ", pattern), new)), info = names(click))
+    }
+    session$setInputs(topic = "")
+    blocked(list(run_planner = 1), "The Planner needs a topic first")
+    expect_null(rv$plan)
+    blocked(list(apply_plan_agents = 1), "Run the Planner first")
+    blocked(list(cae_run = 1), "There is no debate to adjudicate yet")
+    blocked(list(rca_find = 1), "There is no debate yet")
+    blocked(list(gen_export = 1), "There is no debate to format yet")
+    blocked(list(copy_debate = 1), "There is no debate to copy yet")
+    blocked(list(copy_consensus = 1), "There is no consensus to copy yet")
+    blocked(list(btn_save_reports = 1), "There is nothing to save yet")
+    blocked(list(tf_extract = 1), "Upload a document first")
+    blocked(list(tf_report_save = 1), "Extract the debatable issues first")
+    blocked(list(wb_report_save = 1), "There is no workbench run to report on yet")
+    blocked(list(inv_combine = 1), "Generate the ideas first")
+    expect_true(any(grepl("The Planner needs a topic first", said, fixed = TRUE)))    # read aloud
+    expect_true(any(grepl("There is no debate to adjudicate yet", said, fixed = TRUE)))
+    expect_equal(log$turns, 0L); expect_equal(log$cons, 0L)
+    # a running deliberation blocks planning and changing its participants
+    session$setInputs(topic = "Water"); rv$running <- TRUE
+    blocked(list(run_planner = 2), "A deliberation is running")
+    rv$plan <- list(dimensions = list())
+    blocked(list(apply_plan_agents = 2), "A deliberation is running")
+    rv$running <- FALSE
+  })
+})
+
+test_that("the Export tab says there is nothing to export; downloads stay off until their content exists", {
+  e <- load_app_env()
+  shiny::testServer(e$server, {
+    session$setInputs(topic = "Water"); session$flushReact()
+    expect_match(paste(as.character(output$export_gate_box$html)), "Nothing to export yet", fixed = TRUE)
+    rv$history <- list(list(round = 1, agent = "A", text = "x")); session$flushReact()
+    expect_false(any(grepl("Nothing to export", as.character(output$export_gate_box$html), fixed = TRUE)))
+  })
+  src <- paste(readLines(file.path(APP, "app.R"), warn = FALSE), collapse = "\n")
+  for (s in c('off(c("dl_debate_pdf", "dl_txt", "dl_md", "dl_json", "dl_csv"), debate_ok)', 'off("dl_consensus_pdf", !is.null(rv$consensus))',
+              'off("dl_plan_pdf", !is.null(rv$plan))', 'off(c("dl_graphml", "dl_kg_csv"), NROW(rv$kg$nodes) > 0)',
+              'off(c("inv_pdf", "inv_md", "inv_csv")', 'off("tf_report_dl"', 'off("wb_report_dl"', 'uiOutput("export_gate_box")'))
+    expect_match(src, s, fixed = TRUE)
+  expect_false(grepl('showNotification("Wait for the deliberation to finish."', src, fixed = TRUE))   # all now the large message
+})
