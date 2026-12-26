@@ -40,6 +40,8 @@ moderator_call <- function(cfg, topic, round_texts, round_number, provider_id, a
   # as the main debate loop uses). The workbench passes the user's choice.
   mod_cfg <- cfg_find(cfg$moderators, moderator_name)
   style <- if (!is.null(mod_cfg)) mod_cfg$style_prompt else "You are a neutral moderator."
+  # Flaws in the reasoning, by the taxonomy's argument-stage types (R/argument_check.R, phase 4).
+  ap <- if (exists("arg_prompt", mode = "function")) arg_prompt(cfg) else list(block = "", field = "")
   prompt <- paste0(
     style, "\n",
     "You are moderating a multi-agent discussion on: \"", topic, "\".\n",
@@ -47,12 +49,13 @@ moderator_call <- function(cfg, topic, round_texts, round_number, provider_id, a
     "Below are this round's contributions (round ", round_number, ", mode: ", mode_name, ").\n\n",
     paste(vapply(names(round_texts), function(n) paste0(n, ": ", round_texts[[n]]), character(1)),
           collapse = "\n\n"),
+    ap$block,
     "\n\nRespond with ONLY a single JSON object (no prose, no markdown fences) with this schema:\n",
     '{"agreements": [string], "disagreements": [string], "evidence_used": [string], ',
     '"fallacies": [string], "new_hypotheses": [string], "uncertainty": string, ',
     '"group_confidence_pct": number, ',
     '"nodes": [{"id": string, "type": "Idea|Claim|Evidence|Question|Assumption|Counterargument", "label": string}], ',
-    '"edges": [{"from": string, "to": string, "relation": "Supports|Contradicts|DependsOn|Extends|Refines|Rejects"}]}'
+    '"edges": [{"from": string, "to": string, "relation": "Supports|Contradicts|DependsOn|Extends|Refines|Rejects"}]', ap$field, '}'
   )
   # 3500 gives the schema headroom once several agents are in a round.
   # 4000 tokens + a self-correcting retry (via llm_json): the nodes/edges JSON
@@ -73,7 +76,14 @@ moderator_call <- function(cfg, topic, round_texts, round_number, provider_id, a
                                  json_snippet(r$text)),
                   data = heuristic_round_summary(round_texts, reason = "unparseable reply")), meta))
   }
-  c(list(ok = TRUE, error = NULL, data = canonicalize_extraction(r$parsed)), meta)
+  d <- canonicalize_extraction(r$parsed)
+  # Keep only the reasoning flags that check out: a known argument-stage type, a
+  # speaker of this round, words that are in that speaker's turn.
+  if (exists("arg_clean", mode = "function")) {
+    ac <- arg_clean(d$argument_issues, cfg, round_texts, round_number)
+    d$argument_issues <- ac$issues; d$argument_issues_dropped <- ac$dropped
+  }
+  c(list(ok = TRUE, error = NULL, data = d), meta)
 }
 
 # The schema above asks for a Title-case vocabulary, and a dozen places downstream

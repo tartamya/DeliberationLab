@@ -248,6 +248,7 @@ the app once degraded *silently* in exactly that way:
 | Moderator extraction | rounds where the moderator's extraction failed (heuristic fallback) or came back empty |
 | Cost reliability | models with no pricing entry, billed at a placeholder rate |
 | Turn completion | turns that failed and stand as `[ERROR]` |
+| Reasoning flags | a moderator whose reasoning flags often do not check out (speaker or quote not in the round) |
 | Resolution | a verdict that does not fit the expected answer, or leaves success criteria or required outputs unchecked |
 
 Checks whose data a session doesn't contain report *not recorded* rather than
@@ -502,6 +503,24 @@ drafter revises it (3 calls, about $0.01-0.03). You get:
    reason, any warnings, and the criteria and outputs tables; Run Integrity
    repeats the warnings. The checks use what was sent with *Use for the
    debate*, so a later edit on the Problem tab does not change them.
+
+   **Flaws in the reasoning, during the debate (phase 4).** 26 of the
+   taxonomy's types show only once someone argues: false dichotomy, sunk cost,
+   circular reasoning, slippery slope, moving goalposts, motte-and-bailey,
+   cherry-picking and so on. Each round the moderator looks for these, naming
+   the type, the speaker and the exact words. Code keeps a flag only if the
+   type is one of the 26, the speaker spoke that round, and the quote is in
+   that speaker's turn; the rest are left out and counted. The checked flags
+   appear on the Moderator tab and in the transcript reports. Next round the
+   flagged speaker is told, and asked to repair the argument, narrow the claim
+   or say why the flag is mistaken (*Tell a participant, next round, when the
+   moderator flags a flaw in their reasoning*, under the critical rules on the
+   Planner tab; on by default -- this changes how the debate runs). With claim
+   adjudication on, a flag that matches one of the speaker's claims goes into
+   that claim's dossier for the judge, as a flag to weigh, not a ruling. The
+   Debate Quality scorecard counts, per round, the free-text fallacies or the
+   checked flags, whichever are more. Run Integrity warns when as many flags
+   were left out as kept: the moderator may be inventing flaws.
 4. **Precise problem statement** -- beside your original; flagged if it is long
    or proposes a solution. *Use for the debate* writes it into the Planner's
    topic, and the scope, assumptions and success criteria into its problem
@@ -845,6 +864,7 @@ R/
   problem_engine.R      Problem tab: drafter / challenger / reviser, quote and measurability rules, tables, report
   problem_structure.R   Problem tab, Structure step: taxonomy types, quote checks, methods, framings
   resolution_check.R    Consensus: how far the question was resolved; checks against the Problem tab's criteria and approach
+  argument_check.R      Moderator: the taxonomy's argument-stage flaws, quote-checked; feedback to the speaker and the claim judge
   rca_engine.R          Root Cause tab: find effects, analyst / challenger / judge, fixed status rules, report
   memory.R              Agent memory + session save/load (keys never persisted)
   ui_helpers.R          bslib theme + small UI building blocks

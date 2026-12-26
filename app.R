@@ -55,7 +55,7 @@ for (f in c("config_loader.R", "llm_api.R", "prompt_templates.R", "planner.R",
             "synthesis_engine.R", "integrity.R", "memory.R", "ui_helpers.R", "reports.R",
             "topic_finder.R", "issue_map.R", "workbench.R",
             "claim_registry.R", "evidence_grader.R", "claim_adjudicator.R", "methodology_auditor.R", "invention_engine.R", "bg_jobs.R",
-            "speech.R", "ui_prefs.R", "usage_ledger.R", "timings.R", "desktop.R", "rca_engine.R", "problem_engine.R", "problem_structure.R", "resolution_check.R", "settings_snapshot.R", "billing.R", "provider_credits.R")) {
+            "speech.R", "ui_prefs.R", "usage_ledger.R", "timings.R", "desktop.R", "rca_engine.R", "problem_engine.R", "problem_structure.R", "resolution_check.R", "argument_check.R", "settings_snapshot.R", "billing.R", "provider_credits.R")) {
   # local = TRUE sources into THIS (the app's) environment. Under runApp the
   # app body runs in its own env, not globalenv -- so sourcing modules/secrets
   # here (rather than into globalenv with local = FALSE) is what lets
@@ -699,6 +699,8 @@ ui <- page_navbar(
           # keeps it whatever this says, and one with rules unticked gets none.
           checkboxInput("apply_rules_debate", "During deliberation (default for participants)", value = FALSE),
           checkboxInput("apply_rules_consensus", "At consensus (final verdict)", value = TRUE),
+          # The moderator's reasoning flags (R/argument_check.R, phase 4) go back to the speaker.
+          checkboxInput("arg_feedback", "Tell a participant, next round, when the moderator flags a flaw in their reasoning", value = TRUE),
           helpText("The deliberation setting is the default. On the Participants tab each ",
                    "participant can override this ruleset or opt out of rules entirely."),
           textAreaInput("critical_rules", "Critical rules (the ruleset applied above)",
@@ -3549,6 +3551,9 @@ server <- function(input, output, session) {
             # challenges to make and objections to answer, plus its concessions.
             cae_block <- if (cae_on) cae_turn_block(rv$cae, a$name, r) else ""
             if (nzchar(cae_block)) phase <- paste0(phase, "\n\n", cae_block)
+            # The moderator's checked reasoning flags on this seat's last turn (phase 4).
+            arg_block <- if (!identical(input$arg_feedback, FALSE)) arg_turn_block(rv$history, a$name, r) else ""
+            if (nzchar(arg_block)) phase <- paste0(phase, "\n\n", arg_block)
             # Try the turn; on error, remember the bad slot, reallocate to a fresh
             # one (local-first for local agents), and retry until one works or the
             # pool is exhausted (then the [ERROR:] placeholder stands, as before).
@@ -3636,6 +3641,8 @@ server <- function(input, output, session) {
                         "): the reply used its whole ", turn$budget_raised[[1]], "-token budget -- sent again with ",
                         turn$budget_raised[[2]], if (isTRUE(turn$ok)) "." else ", which did not help either."))
             if (cae_on) turn$cae_tasks <- cae_task_labels(rv$cae, a$name, r)
+            if (nzchar(arg_block)) turn$arg_feedback <- unique(vapply(Filter(function(x) identical(x$agent, a$name) && identical(x$round, as.integer(r) - 1L),
+                                                                      arg_issues(rv$history)), `[[`, "", "name"))
             rv$history <- c(rv$history, list(turn))
             rv$agents <- update_agent_memory(rv$agents, turn)
             round_texts[[a$name]] <- turn$text
@@ -3659,6 +3666,10 @@ server <- function(input, output, session) {
           }
           rv$kg <- kg_add_round(rv$kg, mod$data$nodes %||% list(), mod$data$edges %||% list(), r)
           rv$history[[length(rv$history)]]$moderator <- mod$data
+          if (length(mod$data$argument_issues) || (mod$data$argument_issues_dropped %||% 0) > 0)
+            log_event("INFO", paste0("Round ", r, " reasoning flags: ", length(mod$data$argument_issues), " kept",
+                                     if ((mod$data$argument_issues_dropped %||% 0) > 0) paste0(", ", mod$data$argument_issues_dropped, " left out (did not check out)") else "",
+                                     if (length(mod$data$argument_issues)) paste0(": ", paste(vapply(mod$data$argument_issues, function(x) paste0(x$name, " (", x$agent, ")"), ""), collapse = "; ")) else "", "."))
           rv$analytics <- analytics_append(rv$analytics, rv$history, topic)
           if (cae_on) {
             progress$set(value = r, detail = paste("Round", r, "-- recording claims and assigning challenges"))
@@ -3668,6 +3679,7 @@ server <- function(input, output, session) {
             for (u in rv$cae$usage[seq_len(length(rv$cae$usage) - use_before) + use_before])
               log_usage(u$call_type, u$provider, u$model, u$usage, u$cached, round = r)
             for (n in rv$cae$notes[seq_len(length(rv$cae$notes) - notes_before) + notes_before]) log_event("WARN", paste0("Claim adjudication: ", n))
+            rv$cae$argument_flags <- arg_issues(rv$history)   # the moderator's reasoning flags, for the judge's final pass
           }
           progress$set(value = r, detail = paste("Round", r, "of", n_rounds))
           if (r < n_rounds) announce(sprintf("Round %d of %d complete.", r, n_rounds))   # the last round: "Deliberation complete"
@@ -3730,7 +3742,9 @@ server <- function(input, output, session) {
                  paste0("Round ", h$round, " -- ", h$agent, " (", h$provider, ")"),
                  if (!is.na(conf)) tags$span(class = "conf-badge", paste0("conf ", conf, "%")),
                  if (length(h$cae_tasks)) tags$span(class = "small text-muted", style = "margin-left:6px;",
-                                                     paste0("assigned: ", paste(h$cae_tasks, collapse = "; ")))),
+                                                     paste0("assigned: ", paste(h$cae_tasks, collapse = "; "))),
+                 if (length(h$arg_feedback)) tags$span(class = "small text-muted", style = "margin-left:6px;",
+                                                        paste0("asked to repair: ", paste(h$arg_feedback, collapse = "; ")))),
         tags$div(class = "turn-body", h$text), chips)
     }))
   })
@@ -3747,6 +3761,7 @@ server <- function(input, output, session) {
         labelled_list("Disagreements", m$disagreements),
         labelled_list("New hypotheses", m$new_hypotheses),
         labelled_list("Fallacies", m$fallacies),
+        if (length(m$argument_issues)) labelled_list("Reasoning flags (checked against the transcript)", arg_round_lines(m)),
         tags$p(tags$b("Uncertainty: "), m$uncertainty %||% ""))
     })
     tags$div(Filter(Negate(is.null), cards))
@@ -6345,6 +6360,7 @@ server <- function(input, output, session) {
       topic = input$topic, problem_details = input$problem_details,
       critical_rules = input$critical_rules,
       apply_rules_debate = input$apply_rules_debate, apply_rules_consensus = input$apply_rules_consensus,
+      arg_feedback = input$arg_feedback,
       plan = rv$plan, agents = rv$agents, history = rv$history,
       kg = rv$kg, analytics = rv$analytics, consensus = rv$consensus,
       usage_log = rv$usage_log, debate_id = rv$debate_id, formatted_output = rv$formatted_output,
@@ -6556,6 +6572,7 @@ server <- function(input, output, session) {
       updateCheckboxInput(session, "apply_rules_debate", value = isTRUE(state$apply_rules_debate))
     if (!is.null(state$apply_rules_consensus))
       updateCheckboxInput(session, "apply_rules_consensus", value = isTRUE(state$apply_rules_consensus))
+    if (!is.null(state$arg_feedback)) updateCheckboxInput(session, "arg_feedback", value = isTRUE(state$arg_feedback))
     # ---- restore configuration (update the actual UI controls) ----
     cf <- state$config %||% list()
     # The active set the loaded debate needs = its saved active_providers PLUS

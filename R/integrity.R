@@ -313,6 +313,19 @@
                    length(a$relied), if (is.na(a$unresolved_disclosure)) "n/a" else paste0(a$unresolved_disclosure, "%")))
 }
 
+# The moderator's reasoning flags (R/argument_check.R): how many were kept, and
+# how many it raised that did not check out (wrong speaker, words not in the turn).
+.check_argument_flags <- function(history) {
+  mods <- Filter(Negate(is.null), lapply(history %||% list(), function(h) h$moderator))
+  if (!length(mods) || !any(vapply(mods, function(m) !is.null(m$argument_issues_dropped), NA))) return(NULL)
+  kept <- sum(vapply(mods, function(m) length(m$argument_issues %||% list()), 0))
+  drop <- sum(vapply(mods, function(m) as.numeric(m$argument_issues_dropped %||% 0), 0))
+  st <- if (drop > 0 && drop >= kept) "warn" else "ok"
+  .finding("Reasoning flags", st, sprintf("%d kept%s%s", kept,
+    if (drop) sprintf("; %d raised by the moderator did not check out (speaker or quote not in the round) and were left out", drop) else "",
+    if (st == "warn") " -- the moderator may be inventing flaws; read its flags with care" else ""))
+}
+
 # How far the question was resolved (R/resolution_check.R): the checks' warnings.
 .check_resolution <- function(consensus) {
   a <- consensus$resolution_audit
@@ -340,6 +353,7 @@ run_integrity <- function(history, agents = list(), cfg = NULL, kg = NULL,
     .check_errors(history),
     .check_sources(cae),
     .check_premature_consensus(consensus, cae),
+    .check_argument_flags(history),
     .check_resolution(consensus))
   f <- Filter(Negate(is.null), f)
   st <- vapply(f, function(x) x$status, character(1))

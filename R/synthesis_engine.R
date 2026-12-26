@@ -533,6 +533,7 @@ moderator_comments_text <- function(history) {
            "  Disagreements: ", j(m$disagreements), "\n",
            "  New hypotheses: ", j(m$new_hypotheses), "\n",
            "  Fallacies: ", j(m$fallacies), "\n",
+           if (length(m$argument_issues)) paste0("  Reasoning flags (checked): ", j(arg_round_lines(m)), "\n") else "",
            "  Uncertainty: ", m$uncertainty %||% "")
   }, character(1))
   paste0("\n", strrep("=", 60), "\nMODERATOR COMMENTS\n\n", paste(blocks, collapse = "\n\n"), "\n")
@@ -551,6 +552,7 @@ moderator_comments_html <- function(history) {
       htmltools::tags$p(htmltools::tags$b("Group confidence: "), paste0(m$group_confidence_pct %||% "NA", "%")),
       lbl("Agreements", m$agreements), lbl("Disagreements", m$disagreements),
       lbl("New hypotheses", m$new_hypotheses), lbl("Fallacies", m$fallacies),
+      if (length(m$argument_issues)) lbl("Reasoning flags (checked)", arg_round_lines(m)),
       htmltools::tags$p(htmltools::tags$b("Uncertainty: "), m$uncertainty %||% ""))
   })
   # `newpage` class forces the moderator section onto a fresh page.

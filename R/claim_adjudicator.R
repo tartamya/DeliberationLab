@@ -296,6 +296,8 @@ determine_resolution_status <- function(claim, gates, assessment, challenges, re
                               if (identical(t$task_type, "COUNTERARGUMENT")) "challenge" else
                                 paste("answer", paste(t$challenge_ids %||% t$challenge_id, collapse = ", ")),
                               t$assigned_agent, t$round_assigned, t$outcome %||% tolower(t$status)))
+  # The moderator's reasoning flags on this claim's argument (R/argument_check.R, phase 4).
+  if (exists("arg_dossier_lines", mode = "function")) lines <- c(lines, arg_dossier_lines(cae$argument_flags, c))
   for (e in c(c$supporting_evidence_ids, c$opposing_evidence_ids)) {
     ev <- cae$evidence[[e]]
     dir <- if (e %in% c$supporting_evidence_ids) "SUPPORTS" else "OPPOSES"
@@ -707,6 +709,7 @@ adjudicate_debate <- function(state, cfg, provider_id, api_key, model = NULL, le
     cae$notes <- c(cae$notes, paste0("The judge (", provider_id, ") also sat on the panel -- its verdicts are not independent."))
   cae <- extract_debate_claims(cae, cfg, hist, state$agents, state$topic %||% "", state$problem_details %||% "",
                                provider_id, api_key, model, fallbacks, language, progress)
+  if (exists("arg_issues", mode = "function")) cae$argument_flags <- arg_issues(hist)   # the moderator's reasoning flags, for the judge
   failed <- attr(cae, "failed_rounds") %||% integer(0)
   if (!length(cae$claims)) {
     cae$ok <- FALSE

@@ -233,7 +233,12 @@ debate_quality <- function(history, kg) {
   e_dev    <- erel("Extends") + erel("Refines")
 
   tot   <- function(field) sum(vapply(mods, function(m) length(unlist(m[[field]])), numeric(1)))
-  n_disagree <- tot("disagreements"); n_fallacy <- tot("fallacies"); n_newhyp <- tot("new_hypotheses")
+  n_disagree <- tot("disagreements"); n_newhyp <- tot("new_hypotheses")
+  # Fallacies: per round, the free-text list or the checked reasoning flags
+  # (R/argument_check.R), whichever is longer -- models given the typed field
+  # often leave the free-text one empty, and counting only that would score a
+  # flawed round as flawless. Not the sum: the two usually name the same flaws.
+  n_fallacy <- sum(vapply(mods, function(m) max(length(unlist(m$fallacies)), length(m$argument_issues %||% list())), numeric(1)))
   # Robust scalar-numeric: moderators may emit confidence as 70, "70" or "70%".
   num1 <- function(x) suppressWarnings(as.numeric(gsub("[^0-9.]", "", as.character((x %||% NA)[1]))))
   confs <- vapply(mods, function(m) num1(m$group_confidence_pct), numeric(1))
