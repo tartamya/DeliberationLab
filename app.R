@@ -55,7 +55,7 @@ for (f in c("config_loader.R", "llm_api.R", "prompt_templates.R", "planner.R",
             "synthesis_engine.R", "integrity.R", "memory.R", "ui_helpers.R", "reports.R",
             "topic_finder.R", "issue_map.R", "workbench.R",
             "claim_registry.R", "evidence_grader.R", "claim_adjudicator.R", "methodology_auditor.R", "invention_engine.R", "bg_jobs.R",
-            "speech.R", "ui_prefs.R", "usage_ledger.R", "timings.R", "desktop.R", "rca_engine.R", "problem_engine.R", "problem_structure.R", "resolution_check.R", "argument_check.R", "tme_registry.R", "tme_recovery.R", "tme_estimate.R", "tme_quality.R", "tme_budget.R", "tme_dashboard.R", "tme_compress.R", "argument_map.R", "settings_snapshot.R", "billing.R", "provider_credits.R")) {
+            "speech.R", "ui_prefs.R", "usage_ledger.R", "timings.R", "desktop.R", "rca_engine.R", "problem_engine.R", "problem_structure.R", "resolution_check.R", "argument_check.R", "tme_registry.R", "tme_recovery.R", "tme_estimate.R", "tme_quality.R", "tme_budget.R", "tme_dashboard.R", "tme_compress.R", "argument_map.R", "project_status.R", "settings_snapshot.R", "billing.R", "provider_credits.R")) {
   # local = TRUE sources into THIS (the app's) environment. Under runApp the
   # app body runs in its own env, not globalenv -- so sourcing modules/secrets
   # here (rather than into globalenv with local = FALSE) is what lets
@@ -354,6 +354,13 @@ ui <- page_navbar(
         card_header("Status"),
         card_body(uiOutput("home_status"))
       )
+    ),
+    # Where the current project stands, step by step (R/project_status.R; the
+    # user's request, 2026-12-27). A saved debate selected below is loaded as the
+    # current one, so this shows the selected project.
+    card(
+      card_header(icon("list-check"), " Project status"),
+      card_body(fillable = FALSE, tags$style(HTML(PS_CSS)), uiOutput("project_status"))
     ),
     # Saved debates lives here rather than in Settings: loading a past debate is
     # a starting action, not a configuration one. fillable=FALSE so a long
@@ -1777,6 +1784,25 @@ server <- function(input, output, session) {
     )
   })
 
+  # ---- Project status (Home; R/project_status.R) ----------------------------
+  project_status_now <- reactive({
+    ts <- rv$topic_source; topic <- trimws(input$topic %||% "")
+    src <- if (is.list(ts) && identical(ts$text, topic)) ts$source %||% "" else ""   # a topic edited since is the user's own
+    project_status(list(
+      topic = topic, topic_source = src, tf_issues = NROW(tf$issues), tf_doc = tf$doc_name %||% "",
+      prob = rv$prob, inv = rv$inv, plan = rv$plan, plan_topic = rv$plan$topic_planned %||% "",
+      agents = rv$agents, roster_ready = rv$roster_ready, active_dimensions = input$active_dimensions,
+      mode = input$mode, moderator = input$moderator, objective = input$objective, n_rounds = input$n_rounds,
+      history = rv$history, running = rv$running, kg = rv$kg, cae = rv$cae, consensus = rv$consensus, rca = rv$rca,
+      saved_as = rv$saved_as, saved_at = rv$saved_at, reports_at = rv$reports_at))
+  })
+  output$project_status <- renderUI({
+    nm <- rv$saved_as %||% ""
+    if (!nzchar(nm)) nm <- trimws(input$debate_title %||% "")
+    HTML(project_status_html(project_status_now(), nm, go_input = "ps_go"))
+  })
+  observeEvent(input$ps_go, { if (nzchar(input$ps_go %||% "") && input$ps_go != "Home") go_tab(input$ps_go) })
+
   output$token_warning <- renderUI({
     if (is.null(input$max_tokens)) return(NULL)
     thinking <- Filter(function(p) isTRUE(provider_by_id(cfg, p)$thinking), input$active_providers)
@@ -1875,6 +1901,7 @@ server <- function(input, output, session) {
       out$plan$mode_rationale <- paste("Fixed by the narrative target you set: the myth-engineering",
                                        "loop only operates in this mode.")
     }
+    if (!is.null(out$plan)) out$plan$topic_planned <- trimws(input$topic %||% "")   # the Home status flags a plan whose topic has changed since
     rv$plan <- plan_tidy(out$plan)
     rv$plan_msg <- out$error
     # A new plan needs its participants: the roster built for an earlier plan
@@ -2255,6 +2282,7 @@ server <- function(input, output, session) {
     }
     row <- b[sel, , drop = FALSE]
     updateTextAreaInput(session, "topic", value = row$topic)
+    rv$topic_source <- list(source = "topic_finder", text = trimws(row$topic))
     updateTextAreaInput(session, "problem_details", value = topic_problem_details(row))
     # Apply the suggested structure. Re-validated against the CURRENT config,
     # since a bank may outlive a mode or moderator that has since been removed.
@@ -6667,6 +6695,7 @@ server <- function(input, output, session) {
     pd <- prob_problem_details(p, input$problem_details %||% "")
     updateTextAreaInput(session, "topic", value = st)
     updateTextAreaInput(session, "problem_details", value = pd)
+    rv$topic_source <- list(source = "problem", text = trimws(st))
     p$used_statement <- st; p$used_at <- Sys.time()
     p <- prob_mark_used(p, "debate", st)
     p$used$debate$resolution <- resolution_context(p, cfg)   # what the consensus is checked against (phase 3)
@@ -6863,6 +6892,7 @@ server <- function(input, output, session) {
       rca = rv$rca,   # the Root Cause tab: effects and their analyses (NULL if none)
       prob = prob_now(rv$prob), # the Problem tab: the problem definition (NULL if none), with answers typed in Clarify
       billing_requested_by = input$bill_requested_by %||% "",   # the client this debate's reports are for
+      topic_source = rv$topic_source,   # where the topic came from (Home > Project status)
       # ---- full configuration ----
       config = list(
         active_providers = input$active_providers, meta_provider = input$meta_provider,
@@ -6962,6 +6992,7 @@ server <- function(input, output, session) {
     cost   <- if (is.null(udf)) NA_real_ else sum(udf$cost, na.rm = TRUE)
     now    <- format(Sys.time(), "%Y-%m-%d %H:%M:%S")
 
+    rv$reports_at <- Sys.time()
     write_report_manifest(folder, list(
       topic = topic, saved_at = now, coordinator = input$coordinator %||% "",
       mode = input$mode, moderator = input$moderator, agents = length(rv$agents),
@@ -7004,6 +7035,7 @@ server <- function(input, output, session) {
     }
     state <- session_state()
     save_session(state, name)
+    rv$saved_as <- name; rv$saved_at <- Sys.time()
     sessions_refresh(sessions_refresh() + 1)
     showNotification(paste0("Saved debate '", name, "'."), type = "message")
   }
@@ -7063,6 +7095,8 @@ server <- function(input, output, session) {
     rv$inv_brief_rev <- rv$inv_brief_rev + 1
     updateTextAreaInput(session, "topic", value = state$topic %||% "")
     updateTextAreaInput(session, "problem_details", value = state$problem_details %||% "")
+    rv$topic_source <- state$topic_source
+    rv$saved_as <- m$name[sel]; rv$saved_at <- state$saved_at %||% file.mtime(m$file[sel]); rv$reports_at <- NULL
     if (!is.null(state$critical_rules))
       updateTextAreaInput(session, "critical_rules", value = state$critical_rules)
     if (!is.null(state$apply_rules_debate))

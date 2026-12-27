@@ -288,6 +288,25 @@ from the knowledge graph, and make no AI call (`R/argument_map.R`).
   the matrix. Without a claim register neither appears, and the page says how to get one
   (turn on claim adjudication, or adjudicate on the Claims page).
 
+## Project status (Home tab)
+
+The Home tab's **Project status** card shows where the current project stands, one
+line per step in the app's order, in the style "Planner .......... done", with a line
+of detail under each (`R/project_status.R`). Selecting a saved debate in the table
+below loads it as the current project, so the card then shows that project.
+
+- **Steps:** problem definition, topic finding, invention (optional); debate topic,
+  Planner, participants, dimensions, debate setup, deliberation, consensus (required);
+  claim adjudication, knowledge graph, argument map and position matrix, root cause
+  analysis, saved debate, report bundle.
+- **States:** done, in progress, not done yet, out of date (done, then changed: a
+  problem definition edited after it was sent, or a plan whose topic has changed since
+  the Planner ran), not used (an optional step left out), not available.
+- **Header:** the project's name, a progress bar, how many required steps are done and
+  the next one. Click a step's name to open its tab.
+- **Where the topic came from** (problem definition or Topic Finder) is saved with the
+  debate; for older saves it is inferred from the problem definition.
+
 ## What the problem definition does downstream
 
 **From the Topic Finder to the Problem tab.** "Define this problem" (under the
