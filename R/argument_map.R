@@ -42,6 +42,12 @@ AMAP_RESPONSE_STANCE <- c(DEFEND = "defended", REVISE = "revised", PARTIAL_CONCE
 AMAP_TREE_LINKS <- c("SUPPORTS", "CONTRADICTS")
 AMAP_EVIDENCE_PER_CLAIM <- 3L
 
+# The map's question: the first non-empty of the candidates (the topic box may
+# be empty -- it has no default -- while the register still holds the topic).
+.amap_question <- function(...) {
+  for (x in list(...)) { x <- gsub("[[:space:]]+", " ", trimws(paste(x %||% "", collapse = " "))); if (nzchar(x)) return(x) }
+  "The question"
+}
 .amap_short <- function(x, n = 90) { x <- gsub("[[:space:]]+", " ", trimws(x %||% "")); if (nchar(x) > n) paste0(substr(x, 1, n - 1), "\u2026") else x }
 .amap_fill <- function(n) {
   st <- unname(CAE_STATUS_COLOURS[ifelse(n$status %in% names(CAE_STATUS_COLOURS), n$status, "PROPOSED")])
@@ -75,7 +81,7 @@ amap_build <- function(cae, topic = NULL) {
     if (!(r$relationship %in% AMAP_TREE_LINKS) || !is.na(parent[[f]]) || f %in% ancestors(t)) next
     parent[[f]] <- t; side[[f]] <- if (r$relationship == "SUPPORTS") "for" else "against"; used[k] <- TRUE
   }
-  q <- .amap_short(topic %||% cae$topic %||% "The question", 200)
+  qfull <- .amap_question(topic, cae$topic); q <- .amap_short(qfull, 200)
   nodes <- list(data.frame(id = "Q", kind = "question", parent = NA_character_, side = NA_character_, label = .amap_short(q, 80),
                            text = q, agent = "", round = NA_integer_, status = "", answered = NA, detail = "", stringsAsFactors = FALSE))
   for (id in ids) {
@@ -118,7 +124,7 @@ amap_build <- function(cae, topic = NULL) {
     data.frame(from = rel[[k]]$source_claim_id, to = rel[[k]]$target_claim_id, kind = tolower(gsub("_", " ", rel[[k]]$relationship)), cross = TRUE, stringsAsFactors = FALSE)))
   if (length(cross)) ed <- rbind(ed, do.call(rbind, cross))
   extra_ev <- sum(pmax(0L, unlist(ev_count) - AMAP_EVIDENCE_PER_CLAIM))
-  list(nodes = nodes, edges = ed,
+  list(nodes = nodes, edges = ed, question = qfull,   # the full question (the card shows it shortened; Copy copies this)
        counts = list(claims = length(ids), positions = sum(nodes$kind == "position"), arguments = sum(nodes$kind == "argument"),
                      objections = sum(nodes$kind == "objection"), unanswered = sum(nodes$kind == "objection" & !nodes$answered %in% TRUE),
                      evidence = sum(nodes$kind == "evidence"), evidence_not_drawn = extra_ev, cross_links = sum(ed$cross)))
@@ -465,7 +471,7 @@ amap_kg_build <- function(kg, topic = NULL) {
     attach(k, cx, other, "context")
   }
   # 4. anything left: under the question
-  q <- .amap_short(topic %||% "The question", 200)
+  qfull <- .amap_question(topic); q <- .amap_short(qfull, 200)
   fill <- function(id) if (cls[[id]] == "context") AMAP_KG_FILL[["context"]] else if (type[[id]] == "Counterargument") AMAP_KG_FILL[["counter"]] else if (cls[[id]] == "claim") AMAP_KG_FILL[["claim"]] else ""
   rows <- lapply(ids, function(id) {
     r <- nd[nd$id == id, ]
@@ -492,7 +498,7 @@ amap_kg_build <- function(kg, topic = NULL) {
                                ifelse(te$side %in% "against", "attacks", ifelse(te$side %in% "context", "context", "supports")))),
                       cross = FALSE, stringsAsFactors = FALSE)
   if (any(!used)) edges <- rbind(edges, data.frame(from = ed$from[!used], to = ed$to[!used], kind = vapply(ed$relation[!used], .amap_kg_rel, ""), cross = TRUE, stringsAsFactors = FALSE))
-  list(nodes = nodes, edges = edges, source = "kg",
+  list(nodes = nodes, edges = edges, source = "kg", question = qfull,
        counts = list(claims = sum(nodes$kind %in% c("position", "argument") & cls[nodes$id] %in% "claim"),
                      positions = sum(nodes$kind == "position"), arguments = sum(nodes$kind == "argument" & !nodes$side %in% "context"),
                      context = sum(nodes$side %in% "context"), objections = 0L, unanswered = 0L, evidence = sum(nodes$kind == "evidence"),

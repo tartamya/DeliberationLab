@@ -279,6 +279,9 @@ HTML cards, no graph library.
   connector) and "Attacks." (orange, dashed connector), the objections (a dashed box while
   "Not answered yet"; the answer once given), and the evidence cited (green, up to 3 per
   claim). Click a card to select it; hover it for the full wording. A legend strip sits below.
+- **Copy**: a selected card shows a *Copy* button that puts its full text on the clipboard,
+  to paste wherever it is needed (the Problem tab, the Root Cause tab's effects, a note).
+  On both maps in the app; not in the downloads or the PDF.
 - **Large maps** (past 15 claims): only the positions show, each with "N arguments, M not
   answered"; click one to open its branch (one at a time), its most contested arguments
   first, then "Show N more"; a search box and the filters All / Contested / Not answered.
@@ -959,6 +962,14 @@ afterwards, the Problem tab, the Planner and the Invention tab say so.
 After a deliberation, the Root Cause tab lists the debate's **effects** and
 analyses the ones you tick for their causes. Load a saved debate first
 (Sessions) to use one from before.
+
+**Topic / question for this analysis.** The tab keeps its own copy of the
+Topic / question. The copy is filled in whenever root cause work starts:
+*Find effects*, *Add an effect* or *Add the Problem tab's symptoms*. You can edit it to frame the analysis
+differently. Your own wording is kept when work starts again elsewhere, and
+*Use it here* copies the Planner's topic back in. The copy frames every AI call
+and heads the RCA report. It is saved with the debate. If the box is empty, the
+Topic / question itself is used.
 
 1. **Find effects** — one call (default: the Planner / Moderator / Synthesis
    provider) reads the consensus, the adjudicated claims and the transcript,

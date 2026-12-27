@@ -58,13 +58,18 @@ amap_seat_colours <- function(agents) {
 }
 
 # One card.
-.amc_card <- function(m, r, colours, counts, collapsed = FALSE) {
+.amc_card <- function(m, r, colours, counts, collapsed = FALSE, actions = FALSE) {
   kg <- identical(m$source, "kg")
   kind <- r$kind; side <- r$side %||% NA
   cls <- switch(kind, question = "am-q", position = "am-pos",
                 argument = if (identical(side, "against")) "am-att" else if (identical(side, "context")) "am-ctx" else "am-sup",
                 objection = if (isTRUE(r$answered)) "am-att" else "am-att am-open", evidence = "am-ev", "am-pos")
-  if (kind == "question") return(paste0("<div class='am-card am-q'>", .amc_esc(r$text), "</div>"))
+  # the selected card's bar: copy its full text (the app's screen only; the
+  # user's request, 2026-12-27: Copy alone, no hand-off buttons)
+  acts <- if (isTRUE(actions)) paste0("<div class='am-acts'>",
+    "<button type='button' onclick='amapCopy(this, event)' title='Copy the full text'>Copy</button></div>") else ""
+  if (kind == "question") return(if (!isTRUE(actions)) paste0("<div class='am-card am-q'>", .amc_esc(r$text), "</div>")
+                                 else paste0("<div class='am-card am-q' title='", .amc_esc(m$question %||% r$text), "' onclick='amapSelect(this)'>", .amc_esc(r$text), acts, "</div>"))
   lead <- switch(kind, argument = if (identical(side, "against")) "Attacks." else if (identical(side, "context")) paste0(.amc_cap(.amap_kg_rel(r$ktype %||% "Context")), if (!is.na(r$relation %||% NA)) paste0(" (", r$relation, ")") else "", ".") else "Supports.",
                  objection = "Objection.", evidence = if (identical(side, "against")) "Evidence against." else "Evidence.", "")
   who <- if (nzchar(r$agent)) paste0("<span class='am-dot' style='background:", colours[[r$agent]] %||% "#5F6B76", ";'></span><b>", .amc_esc(r$agent), "</b>")
@@ -83,7 +88,7 @@ amap_seat_colours <- function(agents) {
                                                        if (cnt$open) paste0(", ", cnt$open, " not answered") else "", "</div>") else ""
   also <- if (kind == "position" && nzchar(r$detail) && !kg) paste0("<div class='am-small'>", .amc_esc(.amc_cap(r$detail)), "</div>") else ""
   paste0("<div class='am-card ", cls, "' title='", .amc_esc(r$text), "' onclick='amapSelect(this)'>", head,
-         "<div class='am-text'>", .amc_esc(r$text), "</div>", st, also, more, "</div>")
+         "<div class='am-text'>", .amc_esc(r$text), "</div>", st, also, more, acts, "</div>")
 }
 
 #' The map as cards.
@@ -91,8 +96,10 @@ amap_seat_colours <- function(agents) {
 #' @param mode "screen" (collapsible past AMAP_COLLAPSE_AT claims) or "page" (static, all open: the PDF)
 #' @param id the container's id (unique on the page)
 #' @param first how many arguments an open branch shows before "Show N more"
-amap_cards_html <- function(m, mode = c("screen", "page"), id = "amap", first = 3L) {
+#' @param actions the selected card offers Copy (the app)
+amap_cards_html <- function(m, mode = c("screen", "page"), id = "amap", first = 3L, actions = FALSE) {
   mode <- match.arg(mode)
+  actions <- isTRUE(actions) && mode == "screen"
   if (is.null(m)) return("")
   n <- m$nodes; counts <- .amc_counts(m)
   colours <- amap_seat_colours(n$agent[order(n$round)])
@@ -121,11 +128,11 @@ amap_cards_html <- function(m, mode = c("screen", "page"), id = "amap", first = 
       paste0("<div class='am-kids'>", paste(items, collapse = ""), extra, "</div>")
     } else ""
     paste0("<div class='am-node ", link, if (large && r$kind == "position") " am-closed" else "", "'", attrs, ">",
-           .amc_card(m, r, colours, counts, collapsed = large), kid_html, "</div>")
+           .amc_card(m, r, colours, counts, collapsed = large, actions = actions), kid_html, "</div>")
   }
   root <- n[n$id == "Q", ]
   tops <- order_kids(kids[["Q"]] %||% character(0), "Q")
-  body <- paste0("<div class='am-tree'><div class='am-node am-root'>", .amc_card(m, root, colours, counts),
+  body <- paste0("<div class='am-tree'><div class='am-node am-root'>", .amc_card(m, root, colours, counts, actions = actions),   # the question can be copied too
                  "<div class='am-kids'>", paste(vapply(tops, node, "", depth = 1L), collapse = ""), "</div></div></div>")
   # page: the tree's width (question 190px, then 250px cards and 28px connectors a
   # level) scaled to a landscape A4 page's ~1040px
@@ -239,6 +246,10 @@ AMAP_CARDS_CSS <- "
 .am-large .am-pos{cursor:pointer}
 .am-large .am-closed>.am-kids{display:none}
 .am-hide{display:none!important}
+.am-acts{display:none;gap:6px;margin-top:7px;flex-wrap:wrap}
+.am-sel .am-acts{display:flex}
+.am-acts button{border:1px solid #9DB3CC;background:#fff;color:#1F3A5F;border-radius:6px;padding:2px 8px;font-size:12px;font-weight:600;cursor:pointer}
+.am-acts button:hover{background:#EEF4FB}
 .am-page .am-card{break-inside:avoid;page-break-inside:avoid}
 .am-page{-webkit-print-color-adjust:exact;print-color-adjust:exact}
 @page amap { size: A4 landscape; margin: 10mm; }
@@ -269,6 +280,20 @@ window.amapSelect = function(card){
   }
 };
 window.amapMore = function(btn){ btn.closest('.am-kids').classList.add('am-showall'); };
+// The selected card's bar: copy its full text.
+window.amapCopy = function(btn, ev){
+  if(ev) ev.stopPropagation();
+  var t = btn.closest('.am-card').getAttribute('title') || '';
+  var say = function(w, ms){ btn.textContent = w; clearTimeout(btn._amT); btn._amT = setTimeout(function(){ btn.textContent = 'Copy'; }, ms); };
+  var done = function(){ say('Copied', 1200); };
+  var old = function(){   // a page that is not a secure context, or a refused clipboard
+    var a = document.createElement('textarea'); a.value = t; a.style.position = 'fixed'; a.style.opacity = '0'; document.body.appendChild(a);
+    a.select(); var ok = false; try{ ok = document.execCommand('copy'); }catch(e){} document.body.removeChild(a);
+    if(ok) done(); else say('Copy failed', 1500);
+  };
+  if(navigator.clipboard && window.isSecureContext){ navigator.clipboard.writeText(t).then(done, old); return; }
+  old();
+};
 window.amapApply = function(wrap){
   var q = (wrap.querySelector('.am-find') || {value: ''}).value.toLowerCase().trim();
   var on = wrap.querySelector('.am-filter.am-on'); var f = on ? on.getAttribute('data-f') : 'all';
@@ -291,6 +316,7 @@ window.amapFilter = function(btn){
 #' (the same click-to-open branches, search and filters) for the HTML.
 amap_document_html <- function(m, topic = "", subtitle = "", interactive = FALSE) {
   if (is.null(m)) return("")
+  if (!nzchar(trimws(topic %||% ""))) topic <- m$question %||% ""   # the topic box may be empty: the map's own question
   css <- paste0("@page { size: A4 landscape; margin: 10mm; }\n",
     "body{margin:", if (interactive) "24px" else "0", ";background:#fff;color:#16213E;",
     "font-family:system-ui,-apple-system,'Segoe UI',Roboto,'Helvetica Neue','Noto Sans','Liberation Sans',Arial,sans-serif}\n",

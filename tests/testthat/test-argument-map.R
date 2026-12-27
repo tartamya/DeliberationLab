@@ -260,3 +260,34 @@ test_that("the app shows the cards on Consensus > Argument map and the Knowledge
     expect_match(paste(as.character(output$amap_matrix_view$html)), "am-mx-table", fixed = TRUE)
   })
 })
+
+# ---- the selected card's Copy button ------------------------------------------------------
+test_that("the selected card offers Copy, and only Copy, on the app's screen only", {
+  m <- amap_build(am_cae(), "Water?")
+  h <- amap_cards_html(m, "screen", id = "t6", actions = TRUE)
+  expect_match(h, "amapCopy(this, event)", fixed = TRUE)
+  expect_equal(lengths(regmatches(h, gregexpr("class='am-acts'", h, fixed = TRUE))),
+               lengths(regmatches(h, gregexpr("<div class='am-card ", h, fixed = TRUE))))         # one bar per card
+  expect_match(amap_cards_html(m, id = "t5", actions = TRUE), "class='am-acts'", fixed = TRUE)     # mode left at its default
+  expect_false(grepl("amapSend", h, fixed = TRUE)); expect_false(grepl("To Root Cause", h, fixed = TRUE))   # Copy alone (2026-12-27)
+  expect_false(grepl("amapSend", AMAP_CARDS_JS, fixed = TRUE))
+  expect_match(AMAP_CARDS_JS, "btn.textContent = 'Copy'; }", fixed = TRUE)   # two quick clicks cannot leave it reading "Copied"
+  expect_false(grepl("class='am-acts'", amap_cards_html(m, "screen", id = "t7"), fixed = TRUE))             # off unless asked
+  expect_false(grepl("class='am-acts'", amap_cards_html(m, "page", id = "t8", actions = TRUE), fixed = TRUE))   # never on paper
+  expect_false(grepl("class='am-acts'", amap_document_html(m, "Water?", interactive = TRUE), fixed = TRUE))    # nor in a download
+})
+
+test_that("the question card can be copied too, with the full question; an empty topic box falls back to the register's", {
+  long <- paste(rep("Should the city meter household water in every ward?", 6), collapse = " ")   # past 200 characters
+  m <- amap_build(am_cae(), long)
+  expect_equal(m$question, long)
+  h <- amap_cards_html(m, "screen", id = "t9", actions = TRUE)
+  q <- regmatches(h, regexpr("<div class='am-card am-q'[^>]*>", h))
+  expect_match(q, paste0("title='", long, "'"), fixed = TRUE); expect_match(q, "amapSelect(this)", fixed = TRUE)
+  expect_false(grepl("amapSelect", regmatches(amap_cards_html(m, "page", id = "t10"), regexpr("<div class='am-card am-q'[^>]*>", amap_cards_html(m, "page", id = "t10"))), fixed = TRUE))
+  m2 <- amap_build(am_cae(), "")                                                   # the topic box emptied after the debate
+  expect_equal(m2$nodes$text[m2$nodes$id == "Q"], "Should the city meter household water?")
+  k <- amap_kg_build(am_kg(), "  ")
+  expect_equal(k$nodes$text[k$nodes$id == "Q"], "The question")
+  expect_match(amap_document_html(m2, ""), "Should the city meter household water?", fixed = TRUE)
+})

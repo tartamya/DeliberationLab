@@ -696,8 +696,10 @@ ui <- page_navbar(
       card(
         card_header("Topic"),
         card_body(
-          textAreaInput("topic", "Topic / question", rows = 2, width = "100%",
-                        value = "Are statins overprescribed for primary prevention?"),
+          # No default topic (the user's request, 2026-12-27): the box starts
+          # empty; the placeholder is an example, not a value.
+          textAreaInput("topic", "Topic / question", rows = 2, width = "100%", value = "",
+                        placeholder = "Type the question to debate, e.g. Should the city meter household water?"),
           uiOutput("topic_from_problem"),
           uiOutput("pst_planner_note"),   # the Problem tab's approach and its settings (R/problem_structure.R, phase 2)
           textAreaInput("problem_details", "Problem details / background (optional)", rows = 8, width = "100%",
@@ -1145,6 +1147,11 @@ ui <- page_navbar(
         "disagreements -- and analyses the ones you tick for their root causes: an analyst proposes causes under fixed ",
         "headings, a challenger attacks them, a judge weighs each against the evidence, and fixed rules set each cause's ",
         "status. A cause resting only on the panel's opinion stays 'possible' at best. To use a saved debate, load it first (Sessions)."),
+      # The analysis's own copy of the Topic / question (the user's request, 2026-12-27).
+      div(class = "rca-topic",
+          textAreaInput("rca_topic", "Topic / question for this analysis", rows = 2, width = "100%",
+                        placeholder = "Copied from the Topic / question (Planner tab) when root cause work starts; you can also type it."),
+          uiOutput("rca_topic_note")),
       h5("1. Find effects"),
       layout_columns(col_widths = c(3, 3, 6),
         selectInput("rca_find_provider", "Reader", choices = NULL),
@@ -1808,7 +1815,8 @@ server <- function(input, output, session) {
     project_status(list(
       topic = topic, topic_source = src, tf_issues = NROW(tf$issues), tf_doc = tf$doc_name %||% "",
       prob = rv$prob, inv = rv$inv, plan = rv$plan, plan_topic = rv$plan$topic_planned %||% "",
-      agents = rv$agents, roster_ready = rv$roster_ready, roster_stale = rv$roster_stale, active_dimensions = input$active_dimensions,
+      agents = rv$agents, roster_ready = rv$roster_ready, roster_stale = rv$roster_stale,
+      active_dimensions = dims_active(),
       mode = input$mode, moderator = input$moderator, objective = input$objective, n_rounds = input$n_rounds,
       history = rv$history, running = rv$running, kg = rv$kg, cae = rv$cae, consensus = rv$consensus, rca = rv$rca,
       saved_as = rv$saved_as, saved_at = rv$saved_at, reports_at = rv$reports_at))
@@ -3309,28 +3317,55 @@ server <- function(input, output, session) {
   # DIMENSIONS
   # =========================================================================
   output$dimensions_view <- renderUI({
-    dims <- if (!is.null(rv$plan)) rv$plan$dimensions else
-      lapply(cfg$dimensions, function(d) list(name = d$name, importance = d$importance, why = d$description))
-    if (length(dims) == 0) return(p("No dimensions."))
-    default_sel <- vapply(dims, function(d) d$name, character(1))
+    # The Planner chooses the dimensions for the topic from the library in
+    # config/domains.json. Before it runs there are none: the library is not
+    # shown as if it were this debate's (the user's request, 2026-12-27).
+    if (is.null(rv$plan)) return(tags$div(class = "gate-box", tags$p(class = "gate-title", icon("circle-info"), " No dimensions yet."),
+      tags$p("Run the Planner (Planner tab): it chooses the dimensions for your topic, and you can untick any of them here.")))
+    dims <- rv$plan$dimensions
+    if (length(dims) == 0) return(p("The plan has no dimensions."))
+    default_sel <- dims_names(rv$plan)
+    sel <- isolate(dims_active()); if (is.null(sel)) sel <- default_sel   # redrawn for the same plan, or restored: the ticks stay
+    # The new boxes report only if their value differs from the input's: if it
+    # is the same, the input is already right for them.
+    same <- setequal(as.character(isolate(input$active_dimensions) %||% character(0)), sel)
+    dims_state$seen_for <- if (same) default_sel else NULL
+    dims_state$shown_for <- default_sel; dims_state$restore <- NULL
     tagList(
-      checkboxGroupInput("active_dimensions", NULL, choices = default_sel, selected = default_sel),
+      checkboxGroupInput("active_dimensions", NULL, choices = default_sel, selected = sel),
       hr(),
       lapply(dims, function(d) info_card(d$name, tags$p(em(d$why)),
                                          tags$span(class = "phase-tag", sprintf("importance %.2f", d$importance %||% NA))))
     )
   })
+  # The dimensions ticked for the CURRENT plan: NULL = all of them (the tab never
+  # drawn for this plan), character(0) = all unticked. input$active_dimensions
+  # counts only when its tick-boxes were drawn for this plan: after the Planner
+  # runs again they hold the old plan's names until the tab is opened (a
+  # debate then used the old plan's dimensions). A loaded debate's ticks wait
+  # in dims_state$restore until the tab draws them or the user changes a tick.
+  # The tick-boxes count once they have reported for this plan (seen_for):
+  # just after a redraw the input still holds the old boxes' value until the
+  # browser sends the new one. Shiny sends NULL, not character(0), when every
+  # box is unticked: from boxes that have reported, NULL means none.
+  dims_names <- function(plan) vapply(plan$dimensions %||% list(), function(d) as.character(d$name %||% ""), "")
+  dims_state <- reactiveValues(shown_for = NULL, seen_for = NULL, restore = NULL)
+  dims_active <- function() {
+    if (is.null(rv$plan)) return(NULL)
+    nm <- dims_names(rv$plan)
+    r <- dims_state$restore
+    if (!is.null(r) && identical(r$names, nm)) return(if (is.null(r$sel)) NULL else intersect(as.character(r$sel), nm))
+    if (!identical(dims_state$shown_for, nm) || !identical(dims_state$seen_for, nm)) return(NULL)
+    sel <- input$active_dimensions
+    if (is.null(sel)) character(0) else intersect(as.character(sel), nm)
+  }
+  observeEvent(input$active_dimensions, {   # the boxes on screen reported (or the user changed a tick)
+    dims_state$restore <- NULL; dims_state$seen_for <- dims_state$shown_for
+  }, ignoreNULL = FALSE, ignoreInit = TRUE)
   dimensions_txt <- reactive({
-    # input$active_dimensions only exists once the Dimensions tab has rendered
-    # its checkbox group. Until then it is NULL -- fall back to the plan's
-    # dimensions so a debate still gets dimension guidance without requiring a
-    # visit to that tab. (Deselecting all -> character(0), which we honor as "".)
-    if (!is.null(input$active_dimensions)) return(paste(input$active_dimensions, collapse = ", "))
-    if (!is.null(rv$plan) && length(rv$plan$dimensions)) {
-      return(paste(vapply(rv$plan$dimensions, function(d) as.character(d$name %||% ""), character(1)),
-                   collapse = ", "))
-    }
-    ""
+    if (is.null(rv$plan)) return("")   # no plan, no dimensions (an old tick-box value does not count)
+    d <- dims_active(); if (is.null(d)) d <- dims_names(rv$plan)
+    paste(d, collapse = ", ")
   })
 
   # =========================================================================
@@ -3580,6 +3615,7 @@ server <- function(input, output, session) {
     rv$cae <- NULL   # claim adjudication belongs to the previous debate
     rv$rca <- NULL; rv$rca_edit <- NULL                   # ... and so do its effects and root causes
     rv$rca_sel_ids <- character(0); rv$rca_focus <- NULL  # (EFF-01 of the next debate is another effect)
+    rca_topic_set(input$topic)                            # the Root Cause tab's topic: this debate's
     if (job_running("rca")) job_cancel("rca")
     if (job_running("cae")) job_cancel("cae")             # ... and so does any judging still running
     rv$mth_attachments <- list()
@@ -4193,7 +4229,7 @@ server <- function(input, output, session) {
     tagList(p(tags$b("Argument map: "), amap_summary_line(m)),
             if (identical(m$source, "kg")) p(class = "text-muted small", "Drawn from the knowledge graph, because the debate has no claim register. Turn on claim adjudication for speakers, objections, verdicts and the position matrix."))
   })
-  output$amap_cards <- renderUI({ m <- amap_now(); req(m); HTML(amap_cards_html(m, "screen", id = "amap-consensus")) })
+  output$amap_cards <- renderUI({ m <- amap_now(); req(m); HTML(amap_cards_html(m, "screen", id = "amap-consensus", actions = TRUE)) })
   output$amap_matrix_view <- renderUI({
     if (!amap_present(rv$cae)) return(p(class = "text-muted", "The position matrix needs the claim register: it records who said what. The knowledge graph does not."))
     HTML(amap_matrix_cards_html(amap_matrix(rv$cae)))
@@ -4205,7 +4241,7 @@ server <- function(input, output, session) {
     if (is.null(m)) return(p(class = "text-muted", "No claims in the knowledge graph yet: the moderator adds them after each round."))
     p(tags$b("Argument map: "), amap_summary_line(m))
   })
-  output$kg_amap_cards <- renderUI({ m <- kg_amap_now(); req(m); HTML(amap_cards_html(m, "screen", id = "amap-kg")) })
+  output$kg_amap_cards <- renderUI({ m <- kg_amap_now(); req(m); HTML(amap_cards_html(m, "screen", id = "amap-kg", actions = TRUE)) })
   # The Knowledge Graph tab's map to download: a PDF (landscape pages, as on
   # screen) and an interactive HTML page. No usage or cost in either.
   kg_amap_sub <- function() paste0("From the knowledge graph of the current debate, ", format(Sys.time(), "%d %b %Y, %H:%M"), ".")
@@ -5952,7 +5988,42 @@ server <- function(input, output, session) {
   })
   rca_find_model <- model_picker("rca_find_provider", "rca_find_model")
   # What the jobs read: the debate as it stands.
-  rca_state_now <- function() list(topic = input$topic %||% "", problem_details = input$problem_details %||% "",
+  # The Root Cause tab's own copy of the Topic / question (the user's request,
+  # 2026-12-27). It is copied in whenever root cause work starts -- Find effects,
+  # Add an effect, the Problem tab's symptoms -- unless the
+  # user has typed their own wording there, which is kept until they press
+  # "Use it here". It frames the AI calls and heads the report; empty means the
+  # Topic / question itself.
+  rca_topic_now <- function() { t <- trimws(rv$rca_topic %||% ""); if (nzchar(t)) t else trimws(input$topic %||% "") }
+  rca_topic_set <- function(t, manual = FALSE) {
+    t <- trimws(t %||% ""); rv$rca_topic <- t; rv$rca_topic_manual <- isTRUE(manual)
+    if (!identical(trimws(isolate(input$rca_topic) %||% ""), t)) updateTextAreaInput(session, "rca_topic", value = t)
+    if (rca_present(isolate(rv$rca)) && !identical(isolate(rv$rca)$topic, rca_topic_now())) rv$rca$topic <- rca_topic_now()
+  }
+  rca_invoked <- function() {   # root cause work starting: copy the Topic / question in
+    if (!isTRUE(rv$rca_topic_manual) || !nzchar(trimws(rv$rca_topic %||% ""))) rca_topic_set(input$topic)
+    rca_topic_now()
+  }
+  rca_with_topic <- function(r) { if (rca_present(r)) r$topic <- rca_topic_now(); r }
+  observeEvent(input$rca_topic, {
+    v <- trimws(input$rca_topic %||% "")
+    if (identical(v, trimws(rv$rca_topic %||% ""))) return()   # our own update coming back
+    rv$rca_topic <- v
+    rv$rca_topic_manual <- nzchar(v) && !identical(v, trimws(input$topic %||% ""))
+  }, ignoreInit = TRUE)
+  observeEvent(input$rca_topic_copy, rca_topic_set(input$topic))
+  output$rca_topic_note <- renderUI({
+    mine <- trimws(rv$rca_topic %||% ""); main <- trimws(input$topic %||% "")
+    note <- function(cls, ...) p(class = paste("small", cls), style = "margin:-6px 0 10px 0;", ...)
+    if (!nzchar(mine) && !nzchar(main)) return(note("text-muted", "No topic yet: type it here, or set the Topic / question on the Planner tab."))
+    if (!nzchar(mine)) return(note("text-muted", "Empty, so the Topic / question (Planner tab) is used. ", actionLink("rca_topic_copy", "Copy it here")))
+    if (identical(mine, main)) return(note("text-muted", icon("link"), " Same as the Topic / question (Planner tab)."))
+    note("text-warning", if (isTRUE(rv$rca_topic_manual)) "Your own wording: kept when root cause work starts elsewhere. "
+                         else "Differs from the Topic / question (Planner tab). ",
+         if (nzchar(main)) tagList(paste0("The Planner's topic is \u201c", main, "\u201d. "), actionLink("rca_topic_copy", "Use it here"))
+         else "The Topic / question on the Planner tab is empty.")
+  })
+  rca_state_now <- function() list(topic = rca_topic_now(), problem_details = input$problem_details %||% "",
                                    debate_id = rv$debate_id %||% "", history = rv$history, consensus = rv$consensus,
                                    cae = if (cae_present(rv$cae)) rv$cae else NULL)
   rca_tb <- reactive(rca_effects_table(if (rca_present(rv$rca)) rv$rca else rca_new(), rv$cae))
@@ -5996,7 +6067,8 @@ server <- function(input, output, session) {
     prov <- input$rca_find_provider %||% ""
     if (!nzchar(prov)) { showNotification("Choose a provider that has a key.", type = "warning"); return() }
     sec <- bg_keys(resolve_api_key(cfg, prov, rv$ui_keys), meta_fallbacks(prov))
-    r <- rv$rca; if (rca_present(r)) { r$usage <- list(); r$notes <- character(0) }
+    rca_invoked()
+    r <- rca_with_topic(rv$rca); if (rca_present(r)) { r$usage <- list(); r$notes <- character(0) }
     args <- list(state = rca_state_now(), cfg = cfg, provider = prov, api_key = sec$api_key, model = rca_find_model(),
                  fallbacks = sec$fallbacks, language = input$language %||% "", rca = r)
     token <- rv$debate_token; cae_then <- rv$cae
@@ -6069,6 +6141,7 @@ server <- function(input, output, session) {
   observeEvent(input$rca_add, {
     if (rca_busy()) return()
     if (!length(rv$history)) { return(step_block("There is no debate yet: run one, or load a saved debate.", DELIB_STEPS)) }
+    rca_invoked()
     rv$rca_edit <- ".new"
   })
   # Drawn when it opens (rv$rca_edit), not each time the store changes -- a job
@@ -6106,7 +6179,7 @@ server <- function(input, output, session) {
     st <- trimws(input$rca_ed_statement %||% "")
     if (!nzchar(st)) { showNotification("Write the effect first.", type = "warning"); return() }
     facts <- strsplit(input$rca_ed_facts %||% "", "\n", fixed = TRUE)[[1]]
-    r <- if (rca_present(rv$rca)) rv$rca else rca_new(input$topic %||% "", rv$debate_id %||% "")
+    r <- rca_with_topic(if (rca_present(rv$rca)) rv$rca else rca_new("", rv$debate_id %||% ""))
     if (identical(id, ".new")) {
       r <- rca_add_effect(r, rca_effect(st, input$rca_ed_kind, input$rca_ed_severity, facts = facts, origin = "added"))
       rv$rca_edit <- attr(r, "id"); attr(r, "id") <- NULL
@@ -6182,7 +6255,7 @@ server <- function(input, output, session) {
     if (!all(nzchar(unlist(rl)))) { showNotification("Choose a provider for each role.", type = "warning"); return() }
     search <- isTRUE(input$rca_search) && rca_searcher_ok()
     sec <- bg_keys_roles(rca_job_roles(rl, search))
-    r <- rv$rca; r$usage <- list(); r$notes <- character(0)
+    r <- rca_with_topic(rv$rca); r$usage <- list(); r$notes <- character(0)
     args <- list(rca = r, state = rca_state_now(), cfg = cfg, roles = sec$roles, ids = ids, language = input$language %||% "",
                  search = search, mailto = input$cae_crossref_email %||% "")
     token <- rv$debate_token; cae_then <- rv$cae
@@ -6242,7 +6315,7 @@ server <- function(input, output, session) {
     rl <- rca_roles_now()
     if (!nzchar(rl$judge)) { showNotification("Choose a judge provider.", type = "warning"); return() }
     sec <- bg_keys_roles(rca_job_roles(rl, TRUE))
-    r <- rv$rca; r$usage <- list(); r$notes <- character(0)
+    r <- rca_with_topic(rv$rca); r$usage <- list(); r$notes <- character(0)
     args <- list(rca = r, state = rca_state_now(), cfg = cfg, roles = sec$roles, ids = id, language = input$language %||% "",
                  mailto = input$cae_crossref_email %||% "")
     token <- rv$debate_token; cae_then <- rv$cae
@@ -6254,9 +6327,9 @@ server <- function(input, output, session) {
     filename = function() out_filename("Root cause", "pdf"),
     content = function(file) {
       ensure_writable(file)
-      r <- rv$rca
+      r <- rca_with_topic(rv$rca)
       pdf_or_text(file, function() billed_html(rca_report_html(r), "rootcause"), function() billed_text(rca_report_text(r), "rootcause"), title = "Root cause analysis",
-                  subtitle = input$topic %||% "", plain = isTRUE(rv$running) || !rca_present(r) || !length(r$analyses))
+                  subtitle = rca_topic_now(), plain = isTRUE(rv$running) || !rca_present(r) || !length(r$analyses))
     })
 
   # ---- Problem tab (R/problem_engine.R) ---------------------------------------
@@ -6753,7 +6826,8 @@ server <- function(input, output, session) {
   observeEvent(input$rca_add_symptoms, {
     if (rca_busy()) return()
     p <- rv$prob; if (!prob_analysed(p)) return()
-    r <- if (rca_present(rv$rca)) rv$rca else rca_new(input$topic %||% "", rv$debate_id %||% "")
+    rca_invoked()
+    r <- rca_with_topic(if (rca_present(rv$rca)) rv$rca else rca_new("", rv$debate_id %||% ""))
     add <- prob_symptom_effects(p, r$effects)
     for (e in add) { r <- rca_add_effect(r, e); attr(r, "id") <- NULL }
     rv$rca <- r; rv$prob <- prob_mark_used(p, "rootcause")
@@ -6969,7 +7043,7 @@ server <- function(input, output, session) {
       tme_plan = rv$tme_plan, tme_alerts = rv$tme_alerts,   # the debate's token budget and its warnings (Tokens tab)
       cae = rv$cae,   # claim adjudication (NULL if never adjudicated)
       inv = rv$inv,   # the invention run (NULL if none); documents are not saved
-      rca = rv$rca,   # the Root Cause tab: effects and their analyses (NULL if none)
+      rca = rca_with_topic(rv$rca),   # the Root Cause tab: effects and their analyses, with its topic (NULL if none)
       prob = prob_now(rv$prob), # the Problem tab: the problem definition (NULL if none), with answers typed in Clarify
       billing_requested_by = input$bill_requested_by %||% "",   # the client this debate's reports are for
       topic_source = rv$topic_source,   # where the topic came from (Home > Project status)
@@ -6980,7 +7054,7 @@ server <- function(input, output, session) {
         n_rounds = input$n_rounds, max_tokens = input$max_tokens, temperature = input$temperature,
         reasoning_effort_idx = input$reasoning_effort_idx, language = input$language,
         auto_stop = input$auto_stop, use_cache = input$use_cache,
-        active_dimensions = input$active_dimensions, models = models,
+        active_dimensions = dims_active(), models = models,
         coordinator = input$coordinator, include_plan_in_consensus = input$include_plan_in_consensus,
         include_moderator_in_transcript = input$include_moderator_in_transcript,
         narrative_type = input$narrative_type, narrative_type_custom = input$narrative_type_custom,
@@ -7047,8 +7121,9 @@ server <- function(input, output, session) {
     # -- the Root Cause tab's analyses, if any --
     if (rca_present(rv$rca) && length(rv$rca$analyses)) {
       put("root_cause.pdf", {
-        pdf_or_text(fp("root_cause.pdf"), function() billed_html(rca_report_html(rv$rca), "rootcause"), function() billed_text(rca_report_text(rv$rca), "rootcause"),
-                    title = "Root cause analysis", subtitle = topic, plain = isTRUE(rv$running))
+        r <- rca_with_topic(rv$rca)   # headed by the Root Cause tab's own topic, as its download is
+        pdf_or_text(fp("root_cause.pdf"), function() billed_html(rca_report_html(r), "rootcause"), function() billed_text(rca_report_text(r), "rootcause"),
+                    title = "Root cause analysis", subtitle = rca_topic_now(), plain = isTRUE(rv$running))
       })
     }
     # -- the Problem tab's definition, if any --
@@ -7155,6 +7230,9 @@ server <- function(input, output, session) {
     if (job_running("rca")) job_cancel("rca")
     rv$rca <- if (rca_present(state$rca)) state$rca else NULL
     rv$rca_edit <- NULL; rv$rca_sel_ids <- character(0); rv$rca_focus <- NULL
+    rt <- trimws(if (rca_present(state$rca)) .cae_str(state$rca$topic) else "")   # its own topic, else the debate's
+    if (!nzchar(rt)) rt <- trimws(state$topic %||% "")
+    rca_topic_set(rt, manual = !identical(rt, trimws(state$topic %||% "")))
     if (nzchar(state$billing_requested_by %||% "")) updateTextAreaInput(session, "bill_requested_by", value = state$billing_requested_by)
     # The Problem tab's definition (none in sessions saved before it).
     if (job_running("prob")) job_cancel("prob")
@@ -7222,7 +7300,10 @@ server <- function(input, output, session) {
         updateSelectInput(session, "cae_live_model", selected = cf$cae_live_model); cae_pending$model <- NULL
       }
     }
-    if (!is.null(cf$active_dimensions)) updateCheckboxGroupInput(session, "active_dimensions", selected = cf$active_dimensions)
+    # The saved ticks belong to the saved plan: they wait until the Dimensions tab draws its tick-boxes.
+    dims_state$restore <- list(names = dims_names(rv$plan), sel = cf$active_dimensions)
+    if (!is.null(cf$active_dimensions) && identical(isolate(dims_state$shown_for), dims_names(rv$plan)))
+      updateCheckboxGroupInput(session, "active_dimensions", selected = cf$active_dimensions)
     for (id in names(cf$models %||% list())) {
       v <- cf$models[[id]]
       if (!is.null(v) && nzchar(v)) updateSelectInput(session, paste0("model_", id), selected = v)
