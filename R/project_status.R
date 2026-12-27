@@ -92,7 +92,10 @@ project_status <- function(s) {
   if (isTRUE(s$roster_ready) && length(ag)) {
     who <- vapply(ag, function(a) paste0(a$name %||% "?", " (", a$role %||% a$role_name %||% "", if (nzchar(a$provider %||% "")) paste0(", ", a$provider) else "", ")"), "")
     add("panel", "Participants / panel", "Participants", TRUE, "done", paste0(.ps_n(length(ag), "participant"), ": ", paste(sub(" \\(, ", " (", who), collapse = "; ")))
-  } else if (length(ag)) add("panel", "Participants / panel", "Participants", TRUE, "in progress", paste0(.ps_n(length(ag), "participant"), " composed; build the panel from the plan or confirm it."))
+  } else if (length(ag)) add("panel", "Participants / panel", "Participants", TRUE, if (isTRUE(s$roster_stale)) "out of date" else "not done yet",
+          paste0(.ps_n(length(ag), "participant"),
+          if (isTRUE(s$roster_stale)) " on screen, but the Planner ran again after they were built: build them from the new plan, or keep them (Run Deliberation offers both)."
+          else " shown: the starter panel, which does not count. Build the participants from the plan (Planner tab), or compose them on the Participants tab."))
   else add("panel", "Participants / panel", "Participants", TRUE, "not done yet",
            if (is.null(pl)) "Run the Planner first, then build the participants from the plan." else "Build the participants from the plan (Planner tab), or compose them on the Participants tab.")
 

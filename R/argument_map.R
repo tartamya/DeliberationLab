@@ -31,7 +31,8 @@ CAE_STATUS_COLOURS <- c(SUPPORTED = "#2E7D32", CONTRADICTED = "#C62828", CONTEST
                         UNRESOLVED = "#5F6B76", MODIFIED = "#1565C0", WITHDRAWN = "#5F6B76",
                         SUPERSEDED = "#5F6B76", PROPOSED = "#5F6B76", CHALLENGE_REQUIRED = "#5F6B76",
                         UNDER_REVIEW = "#5F6B76")
-AMAP_EDGE <- c(supports = "#1F5FA8", attacks = "#D9822B", answers = "#5F6B76", cites = "#2E7D32", position = "#16213E", cross = "#9AA5B1")
+AMAP_EDGE <- c(supports = "#1F5FA8", attacks = "#D9822B", answers = "#5F6B76", cites = "#2E7D32", position = "#16213E", cross = "#9AA5B1",
+               context = "#7A8794")   # context: an assumption, question or method under the point it serves (maps from the knowledge graph)
 # Stances in the matrix: what each means, and its group (for the colour).
 AMAP_STANCES <- c(asserted = "for", restated = "for", defended = "for", `cited for` = "for", `no objection` = "for",
                   challenged = "against", `cited against` = "against",
@@ -42,6 +43,13 @@ AMAP_TREE_LINKS <- c("SUPPORTS", "CONTRADICTS")
 AMAP_EVIDENCE_PER_CLAIM <- 3L
 
 .amap_short <- function(x, n = 90) { x <- gsub("[[:space:]]+", " ", trimws(x %||% "")); if (nchar(x) > n) paste0(substr(x, 1, n - 1), "\u2026") else x }
+.amap_fill <- function(n) {
+  st <- unname(CAE_STATUS_COLOURS[ifelse(n$status %in% names(CAE_STATUS_COLOURS), n$status, "PROPOSED")])
+  if ("fill" %in% names(n)) ifelse(!is.na(n$fill) & nzchar(n$fill), n$fill, st) else st
+}
+# The point's state for a label: its claim status, or (maps from the knowledge
+# graph, which has no statuses) its node type.
+.amap_state <- function(r) if (nzchar(r$status %||% "") || !("ktype" %in% names(r))) .amap_status_text(r$status) else .amap_kg_rel(r$ktype)
 .amap_status_text <- function(s) if (is.na(s %||% NA) || !nzchar(s %||% "") || s == "PROPOSED") "not yet judged" else tolower(gsub("_", " ", s))
 
 #' Does the debate have a claim register to draw from?
@@ -120,6 +128,12 @@ amap_build <- function(cae, topic = NULL) {
 amap_summary_line <- function(m) {
   if (is.null(m)) return("No claim register: no argument map.")
   k <- m$counts
+  if (identical(m$source, "kg"))
+    return(sprintf("From the knowledge graph: %d position%s, %d argument%s for or against, %d linked point%s (assumptions, questions, methods), %d piece%s of evidence, %d cross-link%s%s. The graph records no speakers, so there is no position matrix.",
+                   k$positions, if (k$positions == 1) "" else "s", k$arguments, if (k$arguments == 1) "" else "s",
+                   k$context, if (k$context == 1) "" else "s", k$evidence, if (k$evidence == 1) "" else "s",
+                   k$cross_links, if (k$cross_links == 1) "" else "s",
+                   if (k$merged) sprintf("; %d repeated node%s merged", k$merged, if (k$merged == 1) "" else "s") else ""))
   sprintf("%d position%s, %d argument%s, %d objection%s (%d not answered), %d piece%s of evidence%s, %d cross-link%s.",
           k$positions, if (k$positions == 1) "" else "s", k$arguments, if (k$arguments == 1) "" else "s",
           k$objections, if (k$objections == 1) "" else "s", k$unanswered, k$evidence, if (k$evidence == 1) "" else "s",
@@ -150,14 +164,13 @@ amap_visnetwork <- function(m, detail = NULL) {
     m$edges <- m$edges[m$edges$from %in% n$id & m$edges$to %in% n$id, ]
   }
   wrap <- function(x, w) unname(mapply(function(s, k) paste(strwrap(s, k), collapse = "\n"), x, w))   # one width per label
-  col <- ifelse(n$kind == "question", "#16213E", ifelse(n$kind %in% c("position", "argument"),
-                unname(CAE_STATUS_COLOURS[ifelse(n$status %in% names(CAE_STATUS_COLOURS), n$status, "PROPOSED")]),
+  col <- ifelse(n$kind == "question", "#16213E", ifelse(n$kind %in% c("position", "argument"), .amap_fill(n),
                 ifelse(n$kind == "objection", ifelse(n$answered %in% TRUE, "#F3C79C", "#FFFFFF"), "#DDEFE0")))
   esc <- function(x) htmltools::htmlEscape(x %||% "")
   nodes <- data.frame(id = n$id, label = wrap(n$label, ifelse(n$kind == "question", 40, 26)),
     title = paste0("<b>", esc(n$id), "</b> -- ", n$kind, ifelse(nzchar(n$agent), paste0(", by ", esc(n$agent)), ""),
                    ifelse(is.na(n$round), "", paste0(", round ", n$round)), "<br>", esc(n$text),
-                   ifelse(n$kind %in% c("position", "argument"), paste0("<br><i>", vapply(n$status, .amap_status_text, ""), "</i>"), ""),
+                   ifelse(n$kind %in% c("position", "argument"), paste0("<br><i>", vapply(seq_len(nrow(n)), function(i) .amap_state(n[i, ]), ""), "</i>"), ""),
                    ifelse(nzchar(n$detail), paste0("<br>", esc(n$detail)), "")),
     shape = ifelse(n$kind == "question", "box", ifelse(n$kind == "evidence", "ellipse", "box")),
     # an objection not answered yet: white, with a red border
@@ -199,8 +212,10 @@ amap_png <- function(m, file, max_claims = 45L, width = 2200, height = 1250) {
       o <- obj[obj$parent == n$id[i], ]; open <- sum(!o$answered %in% TRUE)
       paste0(sub("^CLM-0*", "C", n$id[i]), if (nrow(o)) paste0("\n", open, "/", nrow(o), " obj") else "")
     }, "")
-    col <- ifelse(n$kind == "question", "#16213E", unname(CAE_STATUS_COLOURS[ifelse(n$status %in% names(CAE_STATUS_COLOURS), n$status, "PROPOSED")]))
+    col <- ifelse(n$kind == "question", "#16213E", .amap_fill(n))
     ek <- tree$kind
+    kg <- identical(m$source, "kg")
+    if (kg) lab <- ifelse(n$kind == "question", "Question", n$id)   # K1, K2 ..., as the outline shows them
     busiest <- max(table(round(lay[, 2], 6)))                                 # the widest row sets the box width
     bw <- max(4.5, min(11, 150 / busiest))
     grDevices::png(file, width = width, height = height, res = 150)
@@ -211,7 +226,11 @@ amap_png <- function(m, file, max_claims = 45L, width = 2200, height = 1250) {
         vertex.frame.color = ifelse(vapply(n$id, function(id) any(!obj$answered[obj$parent == id] %in% TRUE), NA), "#C62828", "#16213E"),
         vertex.label = lab, vertex.label.cex = if (bw < 7) 0.6 else 0.72, vertex.label.family = "sans", vertex.label.font = 2, vertex.label.color = "white",
         edge.arrow.size = 0, edge.color = unname(AMAP_EDGE[ek]), edge.lty = ifelse(ek == "attacks", 2, 1), edge.width = 1.8)
-      graphics::legend("topleft", bty = "n", cex = 0.75,
+      if (kg) graphics::legend("topleft", bty = "n", cex = 0.75,
+        legend = c("supports", "contradicts", "context (assumption, question, method)", "claim / hypothesis / idea", "counterargument"),
+        col = c(AMAP_EDGE[["supports"]], AMAP_EDGE[["attacks"]], AMAP_EDGE[["context"]], AMAP_KG_FILL[["claim"]], AMAP_KG_FILL[["counter"]]),
+        lty = c(1, 2, 1, NA, NA), pch = c(NA, NA, NA, 15, 15), lwd = 2)
+      else graphics::legend("topleft", bty = "n", cex = 0.75,
         legend = c("argument for (supports)", "argument against (attacks)", "red border: an objection not answered"),
         col = c(AMAP_EDGE[["supports"]], AMAP_EDGE[["attacks"]], "#C62828"), lty = c(1, 2, NA), pch = c(NA, NA, 0), lwd = 2)
     }, finally = grDevices::dev.off())
@@ -229,7 +248,7 @@ amap_depth <- function(m) {
 # The tree, depth first: a list of list(node, depth).
 .amap_walk <- function(m) {
   n <- m$nodes; kids <- split(n$id[!is.na(n$parent)], n$parent[!is.na(n$parent)])
-  order_kids <- function(v) { k <- n[match(v, n$id), ]; v[order(match(k$kind, c("argument", "objection", "evidence", "position")), k$round, k$id)] }
+  order_kids <- function(v) { k <- n[match(v, n$id), ]; v[order(match(k$kind, c("position", "argument", "objection", "evidence")), k$round, k$id)] }
   out <- list(); visit <- function(id, d) { out[[length(out) + 1L]] <<- list(id = id, depth = d)
     for (c in order_kids(kids[[id]] %||% character(0))) visit(c, d + 1L) }
   visit("Q", 0L); out
@@ -238,10 +257,11 @@ amap_depth <- function(m) {
   who <- if (nzchar(r$agent)) paste0(" -- ", r$agent, if (!is.na(r$round)) paste0(", round ", r$round) else "") else ""
   switch(r$kind,
     question = paste0("Question: ", r$text),
-    position = paste0("Position ", r$id, " [", .amap_status_text(r$status), "]: ", r$text, who, if (nzchar(r$detail)) paste0("; ", r$detail) else ""),
-    argument = paste0(if (identical(r$side, "against")) "Against" else "For", " (", r$id, ", ", .amap_status_text(r$status), "): ", r$text, who),
+    position = paste0("Position ", r$id, " [", .amap_state(r), "]: ", r$text, who, if (nzchar(r$detail)) paste0("; ", r$detail) else ""),
+    argument = paste0(switch(r$side %||% "for", against = "Against", context = paste0(r$ktype %||% "Context", " (", r$relation %||% "linked", ")"), "For"),
+                      " (", r$id, ", ", .amap_state(r), "): ", r$text, who),
     objection = paste0("Objection", if (nzchar(r$status)) paste0(" (", r$status, ")") else "", ": ", r$text, who, " -- ", r$detail),
-    evidence = paste0("Evidence ", if (identical(r$side, "against")) "against" else "for", ": ", r$text, who, " [", r$status, "]"),
+    evidence = paste0("Evidence ", if (identical(r$side, "against")) "against" else "for", ": ", r$text, who, if (nzchar(r$status %||% "")) paste0(" [", r$status, "]") else ""),
     r$text)
 }
 
@@ -258,10 +278,10 @@ amap_outline_text <- function(m) {
 amap_outline_html <- function(m) {
   if (is.null(m)) return("")
   n <- m$nodes; kids <- split(n$id[!is.na(n$parent)], n$parent[!is.na(n$parent)])
-  order_kids <- function(v) { k <- n[match(v, n$id), ]; v[order(match(k$kind, c("argument", "objection", "evidence", "position")), k$round, k$id)] }
+  order_kids <- function(v) { k <- n[match(v, n$id), ]; v[order(match(k$kind, c("position", "argument", "objection", "evidence")), k$round, k$id)] }
   item <- function(id) {
     r <- n[n$id == id, ]; ch <- order_kids(kids[[id]] %||% character(0))
-    col <- if (r$kind %in% c("position", "argument")) CAE_STATUS_COLOURS[[if (r$status %in% names(CAE_STATUS_COLOURS)) r$status else "PROPOSED"]] else
+    col <- if (r$kind %in% c("position", "argument")) .amap_fill(r) else
            if (r$kind == "objection") (if (isTRUE(r$answered)) "#B26A00" else "#C62828") else "#333"
     paste0("<li><span style='color:", col, ";'>", html_esc(.amap_line(r)), "</span>",
            if (length(ch)) paste0("<ul>", paste(vapply(ch, item, ""), collapse = ""), "</ul>") else "", "</li>")
@@ -309,7 +329,8 @@ amap_matrix <- function(cae) {
                                                                        if (nzchar(e$note)) paste0(": ", e$note) else ""), ""), collapse = " | ")
   }
   list(claims = data.frame(id = ids, text = vapply(cl, function(c) c$current_text %||% "", ""),
-                           status = vapply(cl, function(c) c$resolution_status %||% "", ""), stringsAsFactors = FALSE),
+                           status = vapply(cl, function(c) c$resolution_status %||% "", ""),
+                           proposer = vapply(cl, function(c) .cae_str(c$proposer_agent), ""), stringsAsFactors = FALSE),
        agents = agents, cells = cells, details = details)
 }
 
@@ -350,23 +371,150 @@ amap_matrix_text <- function(mx) {
 
 #' The argument map (picture and outline) and the position matrix, as HTML for
 #' the Consensus PDF ("" without a claim register).
-amap_report_html <- function(cae, topic = NULL, picture = TRUE) {
+amap_report_html <- function(cae, topic = NULL, picture = TRUE, kg = NULL) {
+  if (!amap_present(cae)) return(.amap_kg_report_html(kg, topic, picture))
   m <- amap_build(cae, topic); if (is.null(m)) return("")
   mx <- amap_matrix(cae)
-  png <- if (isTRUE(picture)) tryCatch(amap_png(m, tempfile(fileext = ".png")), error = function(e) NULL) else NULL
-  img <- if (!is.null(png)) { b64 <- jsonlite::base64_enc(readBin(png, "raw", file.info(png)$size)); unlink(png)
-    paste0("<p><img alt='Argument map' style='max-width:100%;' src='data:image/png;base64,", b64, "'/></p>",
-           "<p class='doc-meta'>C = claim; \"2/3 obj\" = 2 of its 3 objections not answered; colours are the claims' statuses ",
-           "(green supported, red contradicted, amber contested, blue modified, grey not settled). The outline below has the wording, the objections and the evidence.</p>") } else ""
+  # the design note's look (R/amap_cards.R): cards as an indented list, every
+  # branch open, and the matrix as its table; the CSS travels with them
+  if (exists("amap_cards_html", mode = "function"))
+    return(paste0("<style>", AMAP_CARDS_CSS, "</style>",   # the screen's cards on a landscape page of their own
+           "<div class='amap-landscape'><h2>Argument map</h2>",
+           "<p class='doc-meta'>From the claim register: ", html_esc(amap_summary_line(m)), "</p>", amap_cards_html(m, "page", id = "amap-doc"),
+           "<h2 class='am-mx-h'>Position matrix</h2>", amap_matrix_cards_html(mx), "</div>"))
   paste0("<div class='info-card can-break' style='border-left-color:#1F5FA8;'><h5>Argument map</h5>",
-         "<p class='doc-meta'>From the claim register: ", html_esc(amap_summary_line(m)), "</p>", img, amap_outline_html(m), "</div>",
+         "<p class='doc-meta'>From the claim register: ", html_esc(amap_summary_line(m)), "</p>", amap_outline_html(m), "</div>",
          "<div class='info-card can-break' style='border-left-color:#1F5FA8;'><h5>Position matrix</h5>", amap_matrix_html(mx), "</div>")
 }
 
 #' The same for the Consensus text.
-amap_report_text <- function(cae, topic = NULL) {
+amap_report_text <- function(cae, topic = NULL, kg = NULL) {
+  if (!amap_present(cae)) {
+    m <- amap_kg_build(kg, topic); if (is.null(m)) return("")
+    return(paste0("## Argument map (from the knowledge graph)\n", amap_summary_line(m), "\n\n", paste(amap_outline_text(m), collapse = "\n"), "\n"))
+  }
   m <- amap_build(cae, topic); if (is.null(m)) return("")
   paste0("## Argument map\n", amap_summary_line(m), "\n\n", paste(amap_outline_text(m), collapse = "\n"),
          "\n\n## Position matrix\n(the participant's latest stance on each claim; \"not asked\" is never agreement)\n",
          paste(amap_matrix_text(amap_matrix(cae)), collapse = "\n"), "\n")
+}
+
+# ---- from the knowledge graph ------------------------------------------------------------
+# The moderator's knowledge graph (rv$kg: nodes id/label/type/round, edges
+# from/to/relation/round) laid out as an argument map -- for debates without a
+# claim register (the user's request, 2026-12-27). Shown on the Knowledge Graph
+# tab, and on Consensus > Argument map and in the Consensus document when there
+# is no register. The graph records no speakers and no verdicts, so there is no
+# position matrix and nodes are coloured by type; each round makes new nodes, so
+# nodes with the same wording are merged into the first.
+AMAP_KG_CLAIM <- c("Claim", "Hypothesis", "Idea", "Proposal", "Position", "Recommendation", "Solution", "Counterargument")
+AMAP_KG_EVIDENCE <- c("Evidence", "Data", "Source", "Study")
+AMAP_KG_FOR <- c("Supports", "Confirms", "Strengthens")
+AMAP_KG_AGAINST <- c("Contradicts", "Rejects", "Refutes", "Attacks", "Weakens", "Challenges")
+AMAP_KG_FILL <- c(claim = "#2F4A6D", counter = "#B26A00", context = "#7A8794")
+
+.amap_kg_norm <- function(x) trimws(gsub("[^a-z0-9]+", " ", tolower(x %||% "")))
+.amap_kg_rel <- function(r) tolower(gsub("([a-z])([A-Z])", "\\1 \\2", r %||% "linked"))   # "DependsOn" -> "depends on", "OutOfScope" -> "out of scope"
+
+#' Does the knowledge graph have anything to map (a claim-like node)?
+amap_kg_present <- function(kg) is.list(kg) && is.data.frame(kg$nodes) && nrow(kg$nodes) > 0 && any(kg$nodes$type %in% AMAP_KG_CLAIM)
+
+#' The argument map from the knowledge graph, in amap_build()'s shape (plus
+#' source = "kg" and the columns ktype, relation and fill); NULL when the graph
+#' has no claim-like node.
+amap_kg_build <- function(kg, topic = NULL) {
+  if (!amap_kg_present(kg)) return(NULL)
+  nd <- kg$nodes; ed <- if (is.data.frame(kg$edges)) kg$edges else data.frame(from = character(), to = character(), relation = character(), round = integer())
+  nd$label <- as.character(nd$label); nd$type <- as.character(nd$type %||% "Idea")
+  if (!"round" %in% names(nd)) nd$round <- NA_integer_
+  # merge repeated wording into the first node with it
+  key <- .amap_kg_norm(nd$label); first <- nd$id[match(key, key)]
+  canon <- stats::setNames(first, nd$id); merged <- sum(nd$id != first)
+  nd <- nd[nd$id == first & nzchar(key), ]
+  ed$from <- unname(canon[as.character(ed$from)]); ed$to <- unname(canon[as.character(ed$to)])
+  ed <- ed[!is.na(ed$from) & !is.na(ed$to) & ed$from != ed$to & ed$from %in% nd$id & ed$to %in% nd$id, ]
+  ed <- ed[!duplicated(paste(ed$from, ed$to, ed$relation)), ]
+  if ("round" %in% names(ed)) ed <- ed[order(ed$round), ]
+  ids <- nd$id; type <- stats::setNames(nd$type, ids)
+  cls <- ifelse(nd$type %in% AMAP_KG_EVIDENCE, "evidence", ifelse(nd$type %in% AMAP_KG_CLAIM, "claim", "context"))
+  cls <- stats::setNames(cls, ids)
+  parent <- stats::setNames(rep(NA_character_, length(ids)), ids); side <- parent; rel <- parent
+  anc <- function(id) { out <- character(0); while (!is.na(parent[[id]]) && !(id %in% out)) { out <- c(out, id); id <- parent[[id]] }; c(out, id) }
+  used <- logical(nrow(ed))
+  attach <- function(k, child, to, sd) { parent[[child]] <<- to; side[[child]] <<- sd; rel[[child]] <<- .amap_kg_rel(ed$relation[k]); used[k] <<- TRUE }
+  # 1. claims under the claim they support or contradict
+  for (k in seq_len(nrow(ed))) {
+    f <- ed$from[k]; t <- ed$to[k]; r <- ed$relation[k]
+    if (cls[[f]] != "claim" || cls[[t]] != "claim" || !is.na(parent[[f]]) || f %in% anc(t)) next
+    if (r %in% AMAP_KG_FOR) attach(k, f, t, "for") else if (r %in% AMAP_KG_AGAINST) attach(k, f, t, "against")
+  }
+  # 2. evidence under the point it bears on (either direction)
+  for (k in seq_len(nrow(ed))) {
+    f <- ed$from[k]; t <- ed$to[k]
+    ev <- if (cls[[f]] == "evidence" && cls[[t]] != "evidence") f else if (cls[[t]] == "evidence" && cls[[f]] != "evidence") t else NA
+    if (is.na(ev) || !is.na(parent[[ev]])) next
+    attach(k, ev, if (ev == f) t else f, if (ed$relation[k] %in% AMAP_KG_AGAINST) "against" else "for")
+  }
+  # 3. assumptions, questions, methods ... under the point they serve
+  for (k in seq_len(nrow(ed))) {
+    f <- ed$from[k]; t <- ed$to[k]
+    cx <- if (cls[[f]] == "context" && cls[[t]] != "context") f else if (cls[[t]] == "context" && cls[[f]] != "context") t else NA
+    if (is.na(cx) || !is.na(parent[[cx]])) next
+    other <- if (cx == f) t else f
+    if (cx %in% anc(other)) next
+    attach(k, cx, other, "context")
+  }
+  # 4. anything left: under the question
+  q <- .amap_short(topic %||% "The question", 200)
+  fill <- function(id) if (cls[[id]] == "context") AMAP_KG_FILL[["context"]] else if (type[[id]] == "Counterargument") AMAP_KG_FILL[["counter"]] else if (cls[[id]] == "claim") AMAP_KG_FILL[["claim"]] else ""
+  rows <- lapply(ids, function(id) {
+    r <- nd[nd$id == id, ]
+    kind <- if (cls[[id]] == "evidence") "evidence" else if (is.na(parent[[id]])) "position" else "argument"
+    data.frame(id = id, kind = kind, parent = if (is.na(parent[[id]])) "Q" else parent[[id]], side = side[[id]],
+               label = paste0(type[[id]], ": ", .amap_short(r$label, 70)), text = r$label, agent = "",
+               round = suppressWarnings(as.integer(r$round)), status = "", answered = NA, detail = "",
+               ktype = type[[id]], relation = rel[[id]] %||% NA_character_, fill = fill(id), stringsAsFactors = FALSE)
+  })
+  nodes <- rbind(data.frame(id = "Q", kind = "question", parent = NA_character_, side = NA_character_, label = .amap_short(q, 80), text = q,
+                            agent = "", round = NA_integer_, status = "", answered = NA, detail = "", ktype = "", relation = NA_character_, fill = "",
+                            stringsAsFactors = FALSE), do.call(rbind, rows))
+  # short ids (K1, K2 ... in round order): the graph's own ids are long and fill the
+  # boxes; each point's graph id stays in its detail line
+  o <- nodes$id[-1][order(nodes$round[-1], match(nodes$id[-1], ids))]
+  kid <- stats::setNames(c("Q", paste0("K", seq_along(o))), c("Q", o))
+  nodes$detail <- ifelse(nodes$id == "Q", "", paste0("graph node ", nodes$id))
+  nodes$id <- unname(kid[nodes$id]); nodes$parent <- unname(kid[nodes$parent])
+  nodes$label <- ifelse(nodes$id == "Q", nodes$label, paste0(nodes$id, " ", nodes$label))
+  ed$from <- unname(kid[ed$from]); ed$to <- unname(kid[ed$to])
+  te <- nodes[!is.na(nodes$parent), ]
+  edges <- data.frame(from = te$id, to = te$parent,
+                      kind = ifelse(te$kind == "position", "position", ifelse(te$kind == "evidence", "cites",
+                               ifelse(te$side %in% "against", "attacks", ifelse(te$side %in% "context", "context", "supports")))),
+                      cross = FALSE, stringsAsFactors = FALSE)
+  if (any(!used)) edges <- rbind(edges, data.frame(from = ed$from[!used], to = ed$to[!used], kind = vapply(ed$relation[!used], .amap_kg_rel, ""), cross = TRUE, stringsAsFactors = FALSE))
+  list(nodes = nodes, edges = edges, source = "kg",
+       counts = list(claims = sum(nodes$kind %in% c("position", "argument") & cls[nodes$id] %in% "claim"),
+                     positions = sum(nodes$kind == "position"), arguments = sum(nodes$kind == "argument" & !nodes$side %in% "context"),
+                     context = sum(nodes$side %in% "context"), objections = 0L, unanswered = 0L, evidence = sum(nodes$kind == "evidence"),
+                     evidence_not_drawn = 0L, cross_links = sum(edges$cross), merged = merged))
+}
+
+#' The map to show: from the claim register when there is one, else from the
+#' knowledge graph (NULL when neither has anything).
+amap_for <- function(cae, kg, topic = NULL) if (amap_present(cae)) amap_build(cae, topic) else amap_kg_build(kg, topic)
+
+.amap_kg_report_html <- function(kg, topic, picture = TRUE) {
+  m <- amap_kg_build(kg, topic); if (is.null(m)) return("")
+  if (exists("amap_cards_html", mode = "function"))
+    return(paste0("<style>", AMAP_CARDS_CSS, "</style>",
+           "<div class='amap-landscape'><h2>Argument map (from the knowledge graph)</h2>",
+           "<p class='doc-meta'>", html_esc(amap_summary_line(m)), " Turn on claim adjudication for speakers, objections, verdicts and the position matrix.</p>",
+           amap_cards_html(m, "page", id = "amap-doc"), "</div>"))
+  png <- if (isTRUE(picture)) tryCatch(amap_png(m, tempfile(fileext = ".png")), error = function(e) NULL) else NULL
+  img <- if (!is.null(png)) { b64 <- jsonlite::base64_enc(readBin(png, "raw", file.info(png)$size)); unlink(png)
+    paste0("<p><img alt='Argument map' style='max-width:100%;' src='data:image/png;base64,", b64, "'/></p>",
+           "<p class='doc-meta'>Labels are the points' ids, as in the outline below; colours are their types.</p>") } else ""
+  paste0("<div class='info-card can-break' style='border-left-color:#1F5FA8;'><h5>Argument map (from the knowledge graph)</h5>",
+         "<p class='doc-meta'>", html_esc(amap_summary_line(m)), " Turn on claim adjudication for speakers, objections, verdicts and the position matrix.</p>",
+         img, amap_outline_html(m), "</div>")
 }

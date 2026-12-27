@@ -267,26 +267,62 @@ table, which serve different screens.
 ## Argument map and position matrix (Consensus tab)
 
 From the design note *Interactive deliberation* (docs/), build step 3: view only, for
-automatic debates. Both are drawn from the **claim register** (claim adjudication), never
-from the knowledge graph, and make no AI call (`R/argument_map.R`).
+automatic debates. Both are drawn from the **claim register** (claim adjudication) and make
+no AI call (`R/argument_map.R`); without a register the map comes from the knowledge graph
+(below). They are drawn in the design note's look, screens 2, 3 and 5 (`R/amap_cards.R`):
+HTML cards, no graph library.
 
-- **Argument map** (Consensus > Argument map): a tree, left to right. The question; the
-  *positions* (claims that support or contradict no other claim); under each claim the
-  arguments *for* (solid blue) and *against* (dashed orange), the objections raised (red
-  border while not answered; the answer is in the tooltip) and the evidence cited (up to 3
-  per claim, the rest counted). Other links between claims (refines, qualifies, depends on,
-  supersedes, gives context) are dotted cross-links. Claims are coloured by their status.
-  Past 15 claims the map shows only the claims, each labelled with its open/total
-  objections; a tick-box brings the objections and evidence back.
-- **Position matrix**: claims as rows, participants as columns; each cell is the
-  participant's latest stance (asserted, restated, defended, revised, conceded, withdrew,
-  challenged, cited evidence for or against, found no objection), with every earlier one
-  in the tooltip. **An empty cell is "not asked", never agreement.** Automatic debates keep
-  one confidence per turn: there is no confidence per claim.
-- **Consensus document**: the PDF carries a picture of the map (claims only), the full map
-  as an indented outline, and the matrix as a table; the text/copy carries the outline and
-  the matrix. Without a claim register neither appears, and the page says how to get one
+- **Argument map** (Consensus > Argument map): a card tree, left to right. A dark question
+  box; white *position* cards (claims that support or contradict no other claim), each with
+  the speaker (a coloured dot) and round on top, the wording, and the status (Supported,
+  Contested ...); under each, tinted cards for the arguments, "Supports." (blue, solid
+  connector) and "Attacks." (orange, dashed connector), the objections (a dashed box while
+  "Not answered yet"; the answer once given), and the evidence cited (green, up to 3 per
+  claim). Click a card to select it; hover it for the full wording. A legend strip sits below.
+- **Large maps** (past 15 claims): only the positions show, each with "N arguments, M not
+  answered"; click one to open its branch (one at a time), its most contested arguments
+  first, then "Show N more"; a search box and the filters All / Contested / Not answered.
+  This runs in the browser, with no call to the server.
+- **Position matrix** (screen 3): claims as rows, participants as columns (a coloured top
+  edge each); each cell is the participant's latest stance in the note's words, tinted:
+  *Made this claim*, *Agrees* (restated, defended, cited evidence for, found no objection),
+  *Disagrees* (challenged, cited evidence against), *Partly agrees* (revised, conceded),
+  *Withdrew*; the detailed stance and its history are in the tooltip. **"Not asked" (a
+  dashed box) is never agreement.** Automatic debates keep one confidence per turn, so no
+  "% sure" per claim (that comes with Interactive mode).
+- **Consensus document**: the PDF carries the map exactly as on screen -- the same cards,
+  connectors, colours, font and legend -- on landscape pages of its own, with every branch open
+  (paper cannot be clicked), the full wording on each card (nor hovered), and a deep tree scaled
+  to the page's width; the matrix follows on its own landscape page. The text/copy carries an
+  outline and the matrix. Without a claim register neither appears, and the page says how to get one
   (turn on claim adjudication, or adjudicate on the Claims page).
+
+### Argument map from the knowledge graph
+
+Debates without a claim register still get an argument map, drawn from the
+moderator's knowledge graph (`amap_kg_build` in `R/argument_map.R`):
+
+- **Knowledge Graph tab > Argument map**: the same graph as a tree. Claims, hypotheses and
+  ideas go under the claim they support or contradict; counterarguments are amber;
+  assumptions, questions and methods sit under the point they serve (grey); evidence
+  under what it bears on; other links are dotted cross-links. Nodes with the same wording
+  (each round makes new ones) are merged, and points get short ids (K1, K2 ...).
+- **Consensus > Argument map** and the **Consensus document** use the claim register when
+  there is one, and otherwise this map, saying so.
+- The graph records no speakers and no verdicts, so there is **no position matrix** and
+  no statuses without claim adjudication.
+- **Downloads** (Knowledge Graph tab, Export): *Argument map (PDF)*, the cards on landscape
+  pages as on screen, every branch open; *Argument map (HTML)*, a page that opens in any
+  browser and works as on screen (open branches, search, filters). Off until the graph has
+  claims; no usage or cost in either.
+
+### The debate topic on every tab
+
+A coloured band under the navigation bar shows the current debate topic on every tab
+(`output$topic_banner`, styled in `www/custom.css` as `.topic-banner`): it follows the
+Planner's topic, including a loaded debate or a topic sent from the Problem, Topic Finder or
+Invention tab. Past two lines the full topic is in the tooltip; with no topic, the band says
+where to set one.
 
 ## Project status (Home tab)
 

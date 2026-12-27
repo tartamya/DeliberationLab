@@ -61,7 +61,8 @@ test_that("a new plan needs its participants built again; composing them by hand
     setup_inputs(session)
     rv$plan <- list(dimensions = list()); rv$agents <- three(); rv$roster_ready <- TRUE
     src <- paste(readLines(file.path(APP, "app.R"), warn = FALSE), collapse = "\n")
-    expect_match(src, "if (!is.null(rv$plan)) rv$roster_ready <- FALSE", fixed = TRUE)   # after Run Planner
+    expect_match(src, "rv$roster_stale <- isTRUE(rv$roster_ready) && length(rv$agents) > 0", fixed = TRUE)   # after Run Planner: remembered ...
+    expect_match(src, "      rv$roster_ready <- FALSE\n    }", fixed = TRUE)                                         # ... then un-readied
     expect_gte(lengths(regmatches(src, gregexpr("rv$roster_ready <- TRUE", src, fixed = TRUE))), 3)  # shuffle, seat from library, add agent
     expect_match(src, "rv$roster_ready <- !is.null(rv$plan) && length(rv$agents) > 0", fixed = TRUE)  # a loaded debate had both steps
   })
@@ -182,4 +183,27 @@ test_that("the Export tab says there is nothing to export; downloads stay off un
               'off(c("inv_pdf", "inv_md", "inv_csv")', 'off("tf_report_dl"', 'off("wb_report_dl"', 'uiOutput("export_gate_box")'))
     expect_match(src, s, fixed = TRUE)
   expect_false(grepl('showNotification("Wait for the deliberation to finish."', src, fixed = TRUE))   # all now the large message
+})
+
+test_that("participants built before the Planner ran again: the gate says why, and they can be kept (the user's report, 2026-12-27)", {
+  e <- load_app_env(); log <- gate_stubs(e)
+  shiny::testServer(e$server, {
+    setup_inputs(session)
+    rv$plan <- list(dimensions = list(list(name = "Cost", importance = 0.8, why = "")), experts = list())
+    rv$agents <- three(); rv$roster_ready <- FALSE; rv$roster_stale <- TRUE   # as after a second Planner run
+    session$flushReact()
+    session$setInputs(run_discussion = 1)
+    h <- paste(as.character(output$run_gate$html))
+    expect_match(h, "the Planner ran again after these 3 participants were built", fixed = TRUE)
+    expect_match(h, "Keep these 3 participants", fixed = TRUE)
+    expect_false(rv$running); expect_equal(log$turns, 0L)
+    session$setInputs(keep_roster = 1)
+    expect_true(rv$roster_ready)
+    expect_true(any(grepl("Kept the 3 participants built before the Planner ran again", msgs(rv), fixed = TRUE)))
+    session$setInputs(run_discussion = 2)
+    for (i in 1:30) { later::run_now(0.05); session$flushReact() }
+    expect_true(log$turns > 0)                                              # the deliberation runs
+  })
+  st <- project_status(list(topic = "t", plan = list(dimensions = list()), agents = three(), roster_ready = FALSE, roster_stale = TRUE))
+  expect_match(st$detail[st$key == "panel"], "the Planner ran again after they were built", fixed = TRUE)
 })

@@ -55,7 +55,7 @@ for (f in c("config_loader.R", "llm_api.R", "prompt_templates.R", "planner.R",
             "synthesis_engine.R", "integrity.R", "memory.R", "ui_helpers.R", "reports.R",
             "topic_finder.R", "issue_map.R", "workbench.R",
             "claim_registry.R", "evidence_grader.R", "claim_adjudicator.R", "methodology_auditor.R", "invention_engine.R", "bg_jobs.R",
-            "speech.R", "ui_prefs.R", "usage_ledger.R", "timings.R", "desktop.R", "rca_engine.R", "problem_engine.R", "problem_structure.R", "resolution_check.R", "argument_check.R", "tme_registry.R", "tme_recovery.R", "tme_estimate.R", "tme_quality.R", "tme_budget.R", "tme_dashboard.R", "tme_compress.R", "argument_map.R", "project_status.R", "settings_snapshot.R", "billing.R", "provider_credits.R")) {
+            "speech.R", "ui_prefs.R", "usage_ledger.R", "timings.R", "desktop.R", "rca_engine.R", "problem_engine.R", "problem_structure.R", "resolution_check.R", "argument_check.R", "tme_registry.R", "tme_recovery.R", "tme_estimate.R", "tme_quality.R", "tme_budget.R", "tme_dashboard.R", "tme_compress.R", "argument_map.R", "amap_cards.R", "project_status.R", "settings_snapshot.R", "billing.R", "provider_credits.R")) {
   # local = TRUE sources into THIS (the app's) environment. Under runApp the
   # app body runs in its own env, not globalenv -- so sourcing modules/secrets
   # here (rather than into globalenv with local = FALSE) is what lets
@@ -210,7 +210,9 @@ ui <- page_navbar(
   title = "Deliberation Lab",
   id = "navbar",
   theme = app_theme(),
-  header = tags$head(
+  header = tagList(tags$head(
+    # The argument map's cards and their few lines of JavaScript (R/amap_cards.R).
+    tags$style(HTML(AMAP_CARDS_CSS)), tags$script(HTML(AMAP_CARDS_JS)),
     # Version the stylesheet with its own modification time. Browsers cache
     # www/custom.css aggressively, so a CSS edit appeared not to have taken
     # effect until the user happened to hard-refresh -- which is not something
@@ -258,6 +260,9 @@ ui <- page_navbar(
       "})();"
     ))
   ),
+    # The current debate topic, at the top of every tab (the user's request,
+    # 2026-12-27; www/custom.css .topic-banner).
+    uiOutput("topic_banner")),
   fillable = FALSE,
 
   # ---- Persistent sidebar: core run controls, shared by every tab ---------
@@ -1024,10 +1029,23 @@ ui <- page_navbar(
     "Knowledge Graph", icon = icon("diagram-project"),
     layout_columns(
       col_widths = c(9, 3),
-      card(card_header("Claim / evidence graph"), card_body(visNetworkOutput("kg_plot", height = "560px"))),
-      card(card_header("Export"), card_body(
+      # Two views of the moderator's graph: as drawn, and as an argument map
+      # (R/argument_map.R, amap_kg_build; the user's request, 2026-12-27).
+      navset_card_underline(id = "kg_views",
+        nav_panel("Graph", visNetworkOutput("kg_plot", height = "560px")),
+        nav_panel("Argument map",
+          p(class = "text-muted small", "The same graph as a tree: the question, the positions, the arguments for (solid blue) and against (dashed orange), ",
+            "assumptions, questions and methods under the point they serve (grey), and the evidence; other links are dotted. Repeated wording is merged. ",
+            "The graph records no speakers or verdicts: with claim adjudication on, Consensus > Argument map has both, and the position matrix."),
+          uiOutput("kg_amap_summary"),
+          uiOutput("kg_amap_cards"))),
+      card(card_header("Export"), card_body(fillable = FALSE,   # buttons stacked, not stretched to the card's height
         downloadButton("dl_graphml", "GraphML"), br(), br(),
-        downloadButton("dl_kg_csv", "Nodes+Edges CSV")))
+        downloadButton("dl_kg_csv", "Nodes+Edges CSV"), br(), br(),
+        # the Argument map view, as on screen (R/amap_cards.R)
+        downloadButton("dl_kg_amap_pdf", "Argument map (PDF)"), br(), br(),
+        downloadButton("dl_kg_amap_html", "Argument map (HTML)"),
+        helpText("The PDF has the map's cards on landscape pages, every branch open; the HTML page opens in a browser and works as on screen.")))
     ),
     card(card_header("Idea evolution"), card_body(fillable = FALSE, DTOutput("idea_evolution_table")))
   ),
@@ -1064,12 +1082,11 @@ ui <- page_navbar(
       # deliberation", step 3: view only), drawn from the claim register.
       nav_panel("Argument map", div(class = "claims-page",
         p(class = "text-muted small",
-          "Drawn from the claim register: turn on claim adjudication during the debate (sidebar), or adjudicate it on the Claims page. ",
-          "The map runs from the question to the positions, then to the arguments for and against, the objections (red border while not answered) ",
-          "and the evidence cited; dotted links are other relations between claims. Hover a node for its wording. Both also go into the Consensus PDF."),
+          "Drawn from the claim register (turn on claim adjudication during the debate, or adjudicate it on the Claims page) or, without one, from the knowledge graph. ",
+          "The map runs from the question to the positions, then to the arguments for and against, the objections (a dashed box while not answered) ",
+          "and the evidence cited. Past 15 claims, click a position to open its branch. Hover a card for its full wording. Both also go into the Consensus PDF."),
         uiOutput("amap_summary"),
-        checkboxInput("amap_detail", "Show the objections and the evidence on a large map (more than 15 claims)", FALSE),
-        visNetworkOutput("amap_network", height = "620px"),
+        uiOutput("amap_cards"),
         tags$h6(style = "margin-top:14px;", "Position matrix"),
         uiOutput("amap_matrix_view"))),
       nav_panel("Claims", div(class = "claims-page",
@@ -1791,7 +1808,7 @@ server <- function(input, output, session) {
     project_status(list(
       topic = topic, topic_source = src, tf_issues = NROW(tf$issues), tf_doc = tf$doc_name %||% "",
       prob = rv$prob, inv = rv$inv, plan = rv$plan, plan_topic = rv$plan$topic_planned %||% "",
-      agents = rv$agents, roster_ready = rv$roster_ready, active_dimensions = input$active_dimensions,
+      agents = rv$agents, roster_ready = rv$roster_ready, roster_stale = rv$roster_stale, active_dimensions = input$active_dimensions,
       mode = input$mode, moderator = input$moderator, objective = input$objective, n_rounds = input$n_rounds,
       history = rv$history, running = rv$running, kg = rv$kg, cae = rv$cae, consensus = rv$consensus, rca = rv$rca,
       saved_as = rv$saved_as, saved_at = rv$saved_at, reports_at = rv$reports_at))
@@ -1906,7 +1923,10 @@ server <- function(input, output, session) {
     rv$plan_msg <- out$error
     # A new plan needs its participants: the roster built for an earlier plan
     # (or the starter roster) no longer counts until it is built or edited.
-    if (!is.null(rv$plan)) rv$roster_ready <- FALSE
+    if (!is.null(rv$plan)) {
+      rv$roster_stale <- isTRUE(rv$roster_ready) && length(rv$agents) > 0   # built for the plan just replaced (the gate says so)
+      rv$roster_ready <- FALSE
+    }
     if (!is.null(out$error)) log_event("WARN", paste("Planner:", out$error))
     if (is.null(out$error) && !is.null(out$provider) && !identical(out$provider, input$meta_provider))
       log_event("WARN", paste0("Planner failed over from '", input$meta_provider, "' to '",
@@ -3984,6 +4004,7 @@ server <- function(input, output, session) {
     off("dl_consensus_pdf", !is.null(rv$consensus))
     off("dl_plan_pdf", !is.null(rv$plan))
     off(c("dl_graphml", "dl_kg_csv"), NROW(rv$kg$nodes) > 0)
+    off(c("dl_kg_amap_pdf", "dl_kg_amap_html"), amap_kg_present(rv$kg))
     off(c("inv_pdf", "inv_md", "inv_csv"), inv_present(rv$inv) && length(rv$inv$ideas) > 0)
     off("cae_csv", cae_present(rv$cae))
     off(c("rca_csv", "rca_pdf"), length(rv$rca$effects %||% list()) > 0)
@@ -4005,17 +4026,40 @@ server <- function(input, output, session) {
   delib_gate <- reactive({
     plan_ok <- !is.null(rv$plan)
     roster_ok <- isTRUE(rv$roster_ready) && length(rv$agents) > 0
-    list(ok = plan_ok && roster_ok, plan = plan_ok, roster = roster_ok,
+    # Participants on screen, but the Planner ran again after they were built
+    # (a new plan un-readies them): say so, and let the user keep them (the
+    # user's report, 2026-12-27: "Participants are created but deliberation
+    # doesn't run").
+    stale <- plan_ok && !roster_ok && length(rv$agents) > 0 && isTRUE(rv$roster_stale)
+    starter <- !roster_ok && length(rv$agents) > 0 && !stale              # the starter panel shown at start-up never counts
+    list(ok = plan_ok && roster_ok, plan = plan_ok, roster = roster_ok, stale = stale,
          missing = c(if (!plan_ok) "Step 1 -- run the Planner (Planner tab, Run Planner)",
-                     if (!roster_ok) "Step 2 -- build the participants (Planner tab, Build participants from plan; or compose them on the Participants tab)"),
-         spoken = c(if (!plan_ok) "First run the Planner.", if (!roster_ok) (if (plan_ok) "Build the participants from the plan." else "Then build the participants.")))
+                     if (stale) paste0("Step 2 -- the Planner ran again after these ", length(rv$agents), " participants were built, so they may not fit the new plan. ",
+                                       "Build them from the new plan (Planner tab, Build participants from plan), or keep them as they are.")
+                     else if (!roster_ok) paste0("Step 2 -- build the participants (Planner tab, Build participants from plan; or compose them on the Participants tab)",
+                                                 if (starter) paste0(". The ", length(rv$agents), " participants now shown are the starter panel, which does not count") else "")),
+         spoken = c(if (!plan_ok) "First run the Planner.",
+                    if (stale) "The Planner ran again after the participants were built. Build them from the new plan, or keep them."
+                    else if (!roster_ok) (if (plan_ok) "Build the participants from the plan." else "Then build the participants.")))
   })
   gate_box <- function(g, big = FALSE) {
     if (isTRUE(g$ok)) return(tags$div(class = "gate-box gate-ok", icon("circle-check"), " Ready: plan and ", length(rv$agents), " participants are set."))
     tags$div(class = paste("gate-box", if (big) "gate-big"),
              tags$p(class = "gate-title", icon("triangle-exclamation"), " The deliberation cannot start yet."),
-             tags$ol(lapply(g$missing, tags$li)))
+             tags$ol(lapply(g$missing, tags$li)),
+             # a link, not a button: this box can show in the sidebar and a dialog at once
+             if (isTRUE(g$stale)) tags$p(style = "margin:6px 0 0 0;",
+               tags$a(href = "#", class = "btn btn-sm btn-outline-primary",
+                      onclick = "Shiny.setInputValue('keep_roster', Date.now(), {priority: 'event'}); return false;",
+                      icon("users"), paste0(" Keep these ", length(rv$agents), " participants"))))
   }
+  observeEvent(input$keep_roster, {
+    if (isTRUE(rv$running) || is.null(rv$plan) || !length(rv$agents)) return()
+    rv$roster_ready <- TRUE; rv$roster_stale <- FALSE; rv$gate_flash_until <- NULL
+    removeModal()
+    log_event("INFO", paste0("Kept the ", length(rv$agents), " participants built before the Planner ran again."))
+    showNotification(paste0("Kept the ", length(rv$agents), " participants. Click Run Deliberation."), type = "message")
+  })
   consensus_gate <- reactive({
     if (isTRUE(rv$running)) list(ok = FALSE, why = "The deliberation is still running. The consensus can be generated when it finishes, or after you stop it.")
     else if (!length(rv$history)) list(ok = FALSE, why = "No deliberation has run yet. Run the Planner, build the participants and run the deliberation first.")
@@ -4141,15 +4185,51 @@ server <- function(input, output, session) {
     tryCatch(usage_read(), error = function(e) usage_read(tempfile()))
   })
   # ---- Argument map and position matrix (Consensus tab; R/argument_map.R) ----
-  amap_now <- reactive(tryCatch(amap_build(rv$cae, input$topic), error = function(e) NULL))
+  amap_now <- reactive(tryCatch(amap_for(rv$cae, rv$kg, input$topic), error = function(e) NULL))   # the register's map, else the knowledge graph's
   output$amap_summary <- renderUI({
     m <- amap_now()
-    if (is.null(m)) return(tags$div(class = "gate-box", tags$p(class = "gate-title", icon("circle-info"), " No claim register yet."),
-      tags$p("Run the deliberation with claim adjudication on (sidebar: Claim adjudication), or adjudicate the debate on the Claims page; the map and the matrix are drawn from it.")))
+    if (is.null(m)) return(tags$div(class = "gate-box", tags$p(class = "gate-title", icon("circle-info"), " Nothing to map yet."),
+      tags$p("The map is drawn from the claim register (claim adjudication: sidebar, or the Claims page) or, without one, from the knowledge graph the moderator builds each round. Run the deliberation first.")))
+    tagList(p(tags$b("Argument map: "), amap_summary_line(m)),
+            if (identical(m$source, "kg")) p(class = "text-muted small", "Drawn from the knowledge graph, because the debate has no claim register. Turn on claim adjudication for speakers, objections, verdicts and the position matrix."))
+  })
+  output$amap_cards <- renderUI({ m <- amap_now(); req(m); HTML(amap_cards_html(m, "screen", id = "amap-consensus")) })
+  output$amap_matrix_view <- renderUI({
+    if (!amap_present(rv$cae)) return(p(class = "text-muted", "The position matrix needs the claim register: it records who said what. The knowledge graph does not."))
+    HTML(amap_matrix_cards_html(amap_matrix(rv$cae)))
+  })
+  # The Knowledge Graph tab's second view: the same graph as an argument map.
+  kg_amap_now <- reactive(tryCatch(amap_kg_build(rv$kg, input$topic), error = function(e) NULL))
+  output$kg_amap_summary <- renderUI({
+    m <- kg_amap_now()
+    if (is.null(m)) return(p(class = "text-muted", "No claims in the knowledge graph yet: the moderator adds them after each round."))
     p(tags$b("Argument map: "), amap_summary_line(m))
   })
-  output$amap_network <- renderVisNetwork({ m <- amap_now(); req(m); amap_visnetwork(m, detail = if (isTRUE(input$amap_detail)) TRUE else NULL) })
-  output$amap_matrix_view <- renderUI({ req(amap_present(rv$cae)); HTML(amap_matrix_html(amap_matrix(rv$cae))) })
+  output$kg_amap_cards <- renderUI({ m <- kg_amap_now(); req(m); HTML(amap_cards_html(m, "screen", id = "amap-kg")) })
+  # The Knowledge Graph tab's map to download: a PDF (landscape pages, as on
+  # screen) and an interactive HTML page. No usage or cost in either.
+  kg_amap_sub <- function() paste0("From the knowledge graph of the current debate, ", format(Sys.time(), "%d %b %Y, %H:%M"), ".")
+  output$dl_kg_amap_pdf <- downloadHandler(
+    filename = function() out_filename("ArgumentMap", "pdf"),
+    content = function(file) {
+      ensure_writable(file); m <- kg_amap_now(); sub <- kg_amap_sub()
+      pdf_or_text(file, function() amap_document_html(m, input$topic %||% "", sub),
+                  function() paste(c(amap_summary_line(m), "", amap_outline_text(m)), collapse = "\n"),
+                  title = paste("Argument map:", input$topic %||% ""), subtitle = sub, plain = isTRUE(rv$running))
+    })
+  output$dl_kg_amap_html <- downloadHandler(
+    filename = function() out_filename("ArgumentMap", "html"),
+    content = function(file) {
+      ensure_writable(file)
+      writeLines(enc2utf8(amap_document_html(kg_amap_now(), input$topic %||% "", kg_amap_sub(), interactive = TRUE)), file, useBytes = TRUE)
+    })
+  # The topic banner at the top of every tab.
+  output$topic_banner <- renderUI({
+    t <- trimws(input$topic %||% "")
+    if (!nzchar(t)) return(tags$div(class = "topic-banner topic-banner-empty", icon("circle-info"),
+      " No debate topic yet: write one on the Planner tab, or send one from the Problem, Topic Finder or Invention tab."))
+    tags$div(class = "topic-banner", title = t, tags$span(class = "tb-label", "Debate topic"), tags$span(class = "tb-text", t))
+  })
 
   # ---- Tokens (Token Management Engine, step 3) ------------------------------
   # The mode (saved for next time), the optional warning limits, the debate's
@@ -5508,7 +5588,7 @@ server <- function(input, output, session) {
     if (is.null(rv$consensus)) { return(step_block("There is no consensus to copy yet.", c(DELIB_STEPS, "Consensus tab: Generate Consensus."))) }
     session$sendCustomMessage("clipboard_copy",
                               consensus_to_text(rv$consensus, input$topic, plan = consensus_plan(),
-                                                quality = dq(), plan_inputs = plan_inputs(), cae = rv$cae))
+                                                quality = dq(), plan_inputs = plan_inputs(), cae = rv$cae, kg = rv$kg))
     showNotification("Consensus copied to clipboard.", type = "message")
   })
   output$dl_consensus_pdf <- downloadHandler(
@@ -5533,9 +5613,9 @@ server <- function(input, output, session) {
       pdf_or_text(file,
         function() billed_html(consensus_html(input$topic, rv$consensus, meta = meta, plan = plan, kg_png = kg_png, quality = quality,
                                   synthesiser = identical(rv$plan$panel %||% "", "five_role"),
-                                  plan_inputs = if (is.null(plan)) NULL else plan_inputs(), cae = rv$cae), "consensus"),
+                                  plan_inputs = if (is.null(plan)) NULL else plan_inputs(), cae = rv$cae, kg = rv$kg), "consensus"),
         function() billed_text(consensus_to_text(rv$consensus, input$topic, plan = plan, quality = quality,
-                                     plan_inputs = if (is.null(plan)) NULL else plan_inputs(), cae = rv$cae), "consensus"),
+                                     plan_inputs = if (is.null(plan)) NULL else plan_inputs(), cae = rv$cae, kg = rv$kg), "consensus"),
         title = paste("Consensus:", input$topic), subtitle = meta, plain = isTRUE(rv$running))
       if (!is.null(kg_png)) unlink(kg_png)
     })
@@ -6957,10 +7037,10 @@ server <- function(input, output, session) {
     # -- consensus (if present) --
     if (!is.null(rv$consensus)) {
       cp <- tryCatch(consensus_plan(), error = function(e) NULL)
-      put("consensus.txt", writeLines(billed_text(consensus_to_text(rv$consensus, topic, plan = cp, cae = rv$cae), "consensus"), fp("consensus.txt"), useBytes = TRUE))
+      put("consensus.txt", writeLines(billed_text(consensus_to_text(rv$consensus, topic, plan = cp, cae = rv$cae, kg = rv$kg), "consensus"), fp("consensus.txt"), useBytes = TRUE))
       put("consensus.pdf", {
-        pdf_or_text(fp("consensus.pdf"), function() billed_html(consensus_html(topic, rv$consensus, meta = meta, plan = cp, cae = rv$cae), "consensus"),
-                    function() billed_text(consensus_to_text(rv$consensus, topic, plan = cp, cae = rv$cae), "consensus"),
+        pdf_or_text(fp("consensus.pdf"), function() billed_html(consensus_html(topic, rv$consensus, meta = meta, plan = cp, cae = rv$cae, kg = rv$kg), "consensus"),
+                    function() billed_text(consensus_to_text(rv$consensus, topic, plan = cp, cae = rv$cae, kg = rv$kg), "consensus"),
                     title = paste("Consensus:", topic), subtitle = meta, plain = isTRUE(rv$running))
       })
     }

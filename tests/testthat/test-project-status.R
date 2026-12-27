@@ -43,7 +43,8 @@ test_that("a finished debate: rounds, turns, panel, consensus; running and stopp
   expect_match(ps_detail(project_status(modifyList(s, list(n_rounds = 4))), "debate"), "2 rounds of 4 (stopped early)", fixed = TRUE)
   run <- project_status(modifyList(s, list(running = TRUE, consensus = list())))
   expect_equal(ps_state(run, "debate"), "in progress"); expect_match(ps_detail(run, "debate"), "^Running: round 2 of 2, 4 turns")
-  expect_equal(ps_state(project_status(modifyList(s, list(roster_ready = FALSE))), "panel"), "in progress")
+  expect_equal(ps_state(project_status(modifyList(s, list(roster_ready = FALSE))), "panel"), "not done yet")                 # the starter panel
+  expect_equal(ps_state(project_status(modifyList(s, list(roster_ready = FALSE, roster_stale = TRUE))), "panel"), "out of date")   # built for an earlier plan
 })
 
 test_that("the optional steps: problem (drafted, analysed, sent, changed), Topic Finder, claims and the argument map", {

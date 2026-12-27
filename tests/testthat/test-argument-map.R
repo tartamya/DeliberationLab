@@ -108,7 +108,7 @@ test_that("the interactive map: rows fixed by depth, links drawn from the parent
 test_that("the Consensus document carries the map and the matrix (PDF and text); none without a register", {
   cae <- am_cae()
   h <- amap_report_html(cae, picture = FALSE)
-  expect_match(h, "<h5>Argument map</h5>", fixed = TRUE); expect_match(h, "<h5>Position matrix</h5>", fixed = TRUE)
+  expect_match(h, "<h2>Argument map</h2>", fixed = TRUE); expect_match(h, "Position matrix</h2>", fixed = TRUE)
   t <- amap_report_text(cae)
   expect_match(t, "## Argument map", fixed = TRUE); expect_match(t, "## Position matrix", fixed = TRUE)
   con <- list(consensus = "Stage it.", minority_report = "m", recommendations = list("r"))
@@ -124,11 +124,139 @@ test_that("the Consensus tab has the page; it says what to do without a register
   e <- load_app_env()
   shiny::testServer(e$server, {
     session$setInputs(topic = "Water"); session$flushReact()
-    expect_match(paste(as.character(output$amap_summary$html)), "No claim register yet", fixed = TRUE)
+    expect_match(paste(as.character(output$amap_summary$html)), "Nothing to map yet", fixed = TRUE)
     rv$cae <- am_cae(); session$flushReact()
     expect_match(paste(as.character(output$amap_summary$html)), "2 positions, 2 arguments", fixed = TRUE)
     expect_match(paste(as.character(output$amap_matrix_view$html)), "conceded", fixed = TRUE)
   })
   src <- paste(readLines(file.path(APP, "app.R"), warn = FALSE), collapse = "\n")
-  expect_match(src, 'nav_panel("Argument map"', fixed = TRUE); expect_match(src, 'visNetworkOutput("amap_network"', fixed = TRUE)
+  expect_match(src, 'nav_panel("Argument map"', fixed = TRUE); expect_match(src, 'uiOutput("amap_cards"', fixed = TRUE)
+})
+
+# ---- the map from the knowledge graph (no claim register) ------------------------------
+am_kg <- function() list(
+  nodes = data.frame(id = c("r1_a", "r1_b", "r1_c", "r1_e", "r1_x", "r2_a", "r2_d"),
+                     label = c("Metering cuts demand", "Leakage is the larger loss", "The fall came with a mains upgrade",
+                               "Pune metering study 2023", "Households can read meters", "Metering cuts demand!", "Meters fail in hard water"),
+                     type = c("Claim", "Claim", "Counterargument", "Evidence", "Assumption", "Claim", "Hypothesis"),
+                     round = c(1, 1, 1, 1, 1, 2, 2), stringsAsFactors = FALSE),
+  edges = data.frame(from = c("r1_c", "r1_e", "r1_x", "r1_b", "r2_d", "r2_a", "r1_a"),
+                     to   = c("r1_a", "r1_a", "r1_a", "r1_a", "r1_b", "r1_b", "r2_d"),
+                     relation = c("Contradicts", "Supports", "DependsOn", "Refines", "Supports", "Contradicts", "Supports"),
+                     round = c(1, 1, 1, 1, 2, 2, 2), stringsAsFactors = FALSE))
+
+test_that("the knowledge graph as an argument map: repeats merged, for and against, context, evidence, cross-links, no loop", {
+  m <- amap_kg_build(am_kg(), "Should the city meter water?")
+  expect_identical(m$source, "kg")
+  n <- m$nodes; gid <- function(g) n$id[grepl(paste0("graph node ", g, "$"), n$detail)]
+  expect_equal(m$counts$merged, 1L)                                                   # "Metering cuts demand!" is r1_a again
+  expect_length(gid("r2_a"), 0)
+  # through the merged r2_a, "metering cuts demand" contradicts "leakage is the larger loss": it goes under it
+  expect_equal(n$kind[n$id == gid("r1_b")], "position")
+  expect_equal(n$parent[n$id == gid("r1_a")], gid("r1_b")); expect_equal(n$side[n$id == gid("r1_a")], "against")
+  expect_equal(n$parent[n$id == gid("r2_d")], gid("r1_b")); expect_equal(n$side[n$id == gid("r2_d")], "for")
+  expect_equal(n$parent[n$id == gid("r1_c")], gid("r1_a")); expect_equal(n$side[n$id == gid("r1_c")], "against")
+  expect_equal(n$kind[n$id == gid("r1_e")], "evidence"); expect_equal(n$parent[n$id == gid("r1_e")], gid("r1_a"))
+  expect_equal(n$side[n$id == gid("r1_x")], "context"); expect_equal(n$relation[n$id == gid("r1_x")], "depends on")
+  # r1_a already has its place, so "r1_a supports r2_d" and "r1_b refines r1_a" stay cross-links (dotted)
+  ce <- m$edges[m$edges$cross, ]
+  expect_true(any(ce$from == gid("r1_a") & ce$to == gid("r2_d") & ce$kind == "supports"))
+  expect_true(any(ce$from == gid("r1_b") & ce$to == gid("r1_a") & ce$kind == "refines"))
+  expect_true(all(!is.na(amap_depth(m))) && max(amap_depth(m)) < 10)
+  expect_true(all(grepl("^K[0-9]+$", n$id[n$id != "Q"])))                             # short ids
+  expect_match(amap_summary_line(m), "^From the knowledge graph: .*no position matrix\\.$")
+  o <- amap_outline_text(m)
+  expect_true(any(grepl("Against \\(K[0-9]+, counterargument\\): The fall came with a mains upgrade", o)))
+  expect_true(any(grepl("Assumption \\(depends on\\) \\(K[0-9]+, assumption\\): Households can read meters", o)))
+  expect_false(any(grepl("\\[\\]", o)))                                               # no empty status brackets
+  w <- amap_visnetwork(m); expect_equal(nrow(w$x$nodes), nrow(n))
+  expect_null(amap_kg_build(list(nodes = data.frame(id = "a", label = "x", type = "Evidence", round = 1), edges = NULL)))   # nothing claim-like
+  expect_null(amap_kg_build(NULL))
+})
+
+test_that("without a register, the Consensus document carries the graph's map (no matrix); with one, the register's", {
+  con <- list(consensus = "Stage it.", minority_report = "m", recommendations = list("r"))
+  h <- consensus_html("Water", con, cae = NULL, kg = am_kg())
+  expect_match(h, "Argument map (from the knowledge graph)", fixed = TRUE); expect_false(grepl("Position matrix", h, fixed = TRUE))
+  expect_match(consensus_to_text(con, "Water", cae = NULL, kg = am_kg()), "## Argument map (from the knowledge graph)", fixed = TRUE)
+  h2 <- consensus_html("Water", con, cae = am_cae(), kg = am_kg())
+  expect_match(h2, "Position matrix", fixed = TRUE); expect_false(grepl("from the knowledge graph", h2, fixed = TRUE))
+  expect_identical(amap_for(NULL, am_kg())$source, "kg"); expect_null(amap_for(NULL, NULL))
+})
+
+test_that("the Knowledge Graph tab shows the map; Consensus > Argument map falls back to it (testServer)", {
+  e <- load_app_env()
+  shiny::testServer(e$server, {
+    session$setInputs(topic = "Water"); rv$kg <- am_kg(); session$flushReact()
+    expect_match(paste(as.character(output$kg_amap_summary$html)), "From the knowledge graph", fixed = TRUE)
+    expect_match(paste(as.character(output$amap_summary$html)), "Drawn from the knowledge graph", fixed = TRUE)
+    expect_match(paste(as.character(output$amap_matrix_view$html)), "needs the claim register", fixed = TRUE)
+  })
+  src <- paste(readLines(file.path(APP, "app.R"), warn = FALSE), collapse = "\n")
+  expect_match(src, 'nav_panel("Argument map",\n          p(class = "text-muted small", "The same graph as a tree', fixed = TRUE)
+})
+
+# ---- the design note's look: cards (R/amap_cards.R) --------------------------------------
+test_that("the cards: question box, speaker and round, Supports./Attacks., a dashed box for an objection not answered", {
+  m <- amap_build(am_cae(), "Should the city meter water?")
+  h <- amap_cards_html(m, "screen", id = "t1")
+  expect_match(h, "class='am-card am-q'>Should the city meter water?", fixed = TRUE)
+  expect_match(h, "<b>Economist</b>, round 1", fixed = TRUE)
+  expect_match(h, "<span class='am-lead'>Attacks.</span>", fixed = TRUE)
+  expect_match(h, "<span class='am-lead'>Supports.</span>", fixed = TRUE)
+  expect_match(h, "am-att am-open", fixed = TRUE); expect_match(h, "Not answered yet", fixed = TRUE)
+  expect_match(h, ">Contested</div>", fixed = TRUE)
+  expect_false(grepl("am-large", h, fixed = TRUE)); expect_false(grepl("am-tools", h, fixed = TRUE))   # 4 claims: all open, no filters
+  expect_match(h, "background:#257de0;", fixed = TRUE)                                  # the first speaker's dot
+  p <- amap_cards_html(m, "page", id = "t2")                                          # the PDF: the same tree, static
+  expect_match(p, "am-wrap am-page", fixed = TRUE); expect_match(p, "class='am-tree'", fixed = TRUE)
+  expect_false(grepl("am-tools|amapMore|am-closed|zoom", p))                            # a shallow tree needs no scaling
+  deep <- cae_new("D8", topic = "t")
+  for (i in 1:7) deep <- register_claim(deep, new_claim(paste("Link", i), "X", 1))
+  for (i in 2:7) deep <- add_claim_relation(deep, sprintf("CLM-%06d", i), sprintf("CLM-%06d", i - 1L), "SUPPORTS")
+  expect_match(amap_cards_html(amap_build(deep), "page", id = "t5"), "style='zoom:0.", fixed = TRUE)   # scaled to the page's width
+  expect_identical(amap_cards_html(NULL), "")
+})
+
+test_that("a large map (past 15 claims): positions closed with counts, filters, the most contested first, Show N more", {
+  cae <- cae_new("D9", topic = "t")
+  for (i in 1:(AMAP_COLLAPSE_AT + 1)) cae <- register_claim(cae, new_claim(paste("Claim number", i), "X", 1))
+  for (j in 2:6) cae <- add_claim_relation(cae, sprintf("CLM-%06d", j), "CLM-000001", if (j == 4) "CONTRADICTS" else "SUPPORTS")
+  cae$claims[["CLM-000005"]]$resolution_status <- "CONTESTED"
+  h <- amap_cards_html(amap_build(cae), "screen", id = "t3")
+  expect_match(h, "am-wrap am-screen am-large", fixed = TRUE)
+  expect_match(h, "am-node am-l-pos am-closed' data-pos='1'", fixed = TRUE)
+  expect_match(h, "5 arguments", fixed = TRUE)
+  expect_match(h, "Find a claim", fixed = TRUE); expect_match(h, ">Contested ", fixed = TRUE); expect_match(h, ">Not answered ", fixed = TRUE)
+  expect_match(h, "Show 2 more", fixed = TRUE)                                          # 5 arguments, 3 shown
+  first <- regmatches(h, regexpr("CLM-00000[2-6]", h))
+  expect_equal(first, "CLM-000005")                                                    # the contested argument comes first
+})
+
+test_that("cards from the knowledge graph: the point's type in place of a speaker; the note's matrix", {
+  h <- amap_cards_html(amap_kg_build(am_kg(), "Water?"), "screen", id = "t4")
+  expect_match(h, "<b>Counterargument</b>, round 1", fixed = TRUE)
+  expect_match(h, "<span class='am-lead'>Assumption (depends on).</span>", fixed = TRUE)
+  expect_match(h, "Assumption, question, method", fixed = TRUE)                         # the legend
+  mx <- amap_matrix(am_cae())
+  t <- amap_matrix_cards_html(mx)
+  expect_match(t, "<b>Made this claim</b><div class='am-small'>made this claim, then conceded</div>", fixed = TRUE)   # the Economist
+  expect_match(t, "<b>Disagrees</b><div class='am-small'>challenged</div>", fixed = TRUE)
+  expect_match(t, "am-notasked'>Not asked", fixed = TRUE)
+  expect_match(t, sprintf("%d of %d positions not asked yet", sum(!nzchar(mx$cells)), length(mx$cells)), fixed = TRUE)
+  expect_match(t, "never agreement", fixed = TRUE)
+  doc <- consensus_html("Water", list(consensus = "c", minority_report = "m", recommendations = list("r")), cae = am_cae())
+  expect_match(doc, "<div class='amap-landscape'><h2>Argument map</h2>", fixed = TRUE)   # a landscape page of its own
+  expect_match(doc, "am-wrap am-page", fixed = TRUE); expect_match(doc, "am-mx-table", fixed = TRUE)
+  expect_match(doc, "@page amap { size: A4 landscape", fixed = TRUE)
+})
+
+test_that("the app shows the cards on Consensus > Argument map and the Knowledge Graph tab (testServer)", {
+  e <- load_app_env()
+  shiny::testServer(e$server, {
+    session$setInputs(topic = "Water"); rv$cae <- am_cae(); rv$kg <- am_kg(); session$flushReact()
+    expect_match(paste(as.character(output$amap_cards$html)), "id='amap-consensus'", fixed = TRUE)
+    expect_match(paste(as.character(output$kg_amap_cards$html)), "id='amap-kg'", fixed = TRUE)
+    expect_match(paste(as.character(output$amap_matrix_view$html)), "am-mx-table", fixed = TRUE)
+  })
 })

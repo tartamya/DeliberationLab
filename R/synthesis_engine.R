@@ -236,7 +236,7 @@ quality_html <- function(q) {
               q$n_rounds, if (q$n_rounds != 1) "s" else "")))
 }
 
-consensus_to_text <- function(con, topic = "", plan = NULL, quality = NULL, plan_inputs = NULL, cae = NULL) {
+consensus_to_text <- function(con, topic = "", plan = NULL, quality = NULL, plan_inputs = NULL, cae = NULL, kg = NULL) {
   if (is.null(con)) return("(no consensus generated yet)")
   bullets <- function(x) { x <- unlist(x); if (length(x) == 0) "  (none)" else paste0("  - ", x, collapse = "\n") }
   dm <- con$decision_matrix
@@ -262,7 +262,7 @@ consensus_to_text <- function(con, topic = "", plan = NULL, quality = NULL, plan
     "\n\n## Future Experiments\n", bullets(con$future_experiments),
     "\n\n## Decision Matrix\n", dm_txt, "\n",
     if (cae_for_synthesis(cae)) paste0("\n", cae_claims_text(cae, con$claim_audit), "\n") else "",
-    if (exists("amap_report_text", mode = "function")) { a <- tryCatch(amap_report_text(cae, topic), error = function(e) ""); if (nzchar(a)) paste0("\n", a) else "" } else ""
+    if (exists("amap_report_text", mode = "function")) { a <- tryCatch(amap_report_text(cae, topic, kg = kg), error = function(e) ""); if (nzchar(a)) paste0("\n", a) else "" } else ""
   )
   # Combined report: plan FIRST, then the consensus.
   if (!is.null(plan)) paste0(plan_to_text(plan, topic, plan_inputs), "\n", strrep("=", 60),
@@ -598,7 +598,7 @@ debate_html <- function(topic, history, meta = NULL, moderator = FALSE) {
 # Full HTML document for the consensus report (mirrors consensus_view). `meta`
 # = coordinator line under the heading; `plan` (optional) appends the plan.
 consensus_html <- function(topic, con, meta = NULL, plan = NULL, kg_png = NULL, quality = NULL,
-                           synthesiser = FALSE, plan_inputs = NULL, cae = NULL) {
+                           synthesiser = FALSE, plan_inputs = NULL, cae = NULL, kg = NULL) {   # kg: the argument map's fallback without a claim register
   if (is.null(con)) return(.html_doc(paste0("Consensus: ", topic), "<p>No consensus generated.</p>", meta = meta))
   card <- function(title, ..., accent = "#2C5F8A")
     htmltools::tags$div(class = "info-card", style = paste0("border-left-color:", accent, ";"),
@@ -632,7 +632,7 @@ consensus_html <- function(topic, con, meta = NULL, plan = NULL, kg_png = NULL, 
     if (!is.null(dm_ui)) card("Decision matrix", dm_ui),
     cae_claims_html(cae, con$claim_audit),
     # the argument map and the position matrix, from the claim register (R/argument_map.R)
-    if (exists("amap_report_html", mode = "function")) htmltools::HTML(tryCatch(amap_report_html(cae, topic), error = function(e) ""))
+    if (exists("amap_report_html", mode = "function")) htmltools::HTML(tryCatch(amap_report_html(cae, topic, kg = kg), error = function(e) ""))
   )
   consensus_cards <- as.character(body)
   # Optional final LANDSCAPE page with a static knowledge-graph image, embedded
