@@ -55,7 +55,7 @@ test_that("thinking models are read from providers.json", {
 
 test_that("meta pickers label thinking models and preselect a fast one", {
   mc <- meta_model_choices(CFG, "mistral")
-  expect_equal(mc$selected, "mistral-medium-3.5")                 # not the thinking default
+  expect_equal(mc$selected, "mistral-small-latest")   # current, priced, does not think (2026-12-27)                 # not the thinking default
   expect_false(model_thinks(CFG, "mistral", mc$selected))
   lab <- names(mc$choices)[mc$choices == "mistral-large-latest"]
   expect_match(lab, "thinks")
@@ -65,11 +65,9 @@ test_that("meta pickers label thinking models and preselect a fast one", {
 })
 
 test_that("a provider whose models all think still gets a selection", {
-  cfg2 <- CFG
-  i <- which(vapply(cfg2$providers, function(p) identical(p$id, "mistral"), TRUE))
-  cfg2$providers[[i]]$thinking_models <- cfg2$providers[[i]]$models
+  cfg2 <- cfg_thinks(CFG, "mistral", TRUE)
   mc <- meta_model_choices(cfg2, "mistral")
-  expect_equal(mc$selected, unname(mc$choices[1]))
+  expect_equal(mc$selected, provider_by_id(cfg2, "mistral")$default_model)     # every model thinks: the provider's default (2026-12-27)
   expect_true(all(grepl("thinks", names(mc$choices))))
 })
 
@@ -106,7 +104,7 @@ test_that("llm_json uses a fast model for the primary when none is chosen, and f
                 fallbacks = list(list(provider = "deepseek", key = "k")))
   expect_true(r$ok); expect_equal(r$provider, "deepseek")
   models <- vapply(calls$log, function(x) x$model, "")
-  expect_equal(models[1], "mistral-medium-3.5")         # not the thinking default mistral-large-latest
+  expect_equal(models[1], "mistral-small-latest")         # not the thinking default mistral-large-latest
   expect_equal(tail(models, 1), "deepseek-chat")         # not deepseek-reasoner
   expect_false(any(vapply(calls$log, function(x) model_thinks(CFG, x$provider, x$model), TRUE)))
 })
@@ -131,7 +129,9 @@ test_that("slow-reasoning Grok models are marked, and grok-4.5 stays preselected
   mc <- meta_model_choices(CFG, "grok")
   expect_equal(mc$selected, "grok-4.5")
   expect_match(names(mc$choices)[mc$choices == "grok-4.7"], "thinks")
-  expect_false(model_thinks(CFG, "grok", "grok-4.5"))
+  expect_true(model_thinks(CFG, "grok", "grok-4.5"))                          # it reasons (its capability record); not marked slow
+  expect_false(model_slow(CFG, "grok", "grok-4.5"))
+  expect_match(names(mc$choices)[mc$choices == "grok-4.5"], "\\(thinks\\)$")
 })
 
 test_that("a timeout from a thinking model says what to do", {

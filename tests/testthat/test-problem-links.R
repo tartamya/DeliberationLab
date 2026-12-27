@@ -154,7 +154,7 @@ test_that("Use for the debate sets the mode, moderator and objective; the Planne
     rv$prob <- pl_prob(); session$flushReact()
     session$setInputs(prob_statement_edit = rv$prob$analysis$statement, prob_use = 1)
     expect_equal(rec$sel$mode, "Delphi"); expect_equal(rec$sel$moderator, "Facilitator"); expect_equal(rec$sel$objective, "Truth Seeking")
-    expect_true(any(grepl("Debate settings from the problem's method (Delphi forecasting): Delphi mode", vapply(rv$run_log, `[[`, "", "msg"), fixed = TRUE)))
+    expect_true(any(grepl("Problem method (Delphi forecasting) applied: Delphi mode", vapply(rv$run_log, `[[`, "", "msg"), fixed = TRUE)))
   })
   src <- paste(readLines(file.path(APP, "app.R"), warn = FALSE), collapse = "\n")
   expect_match(src, "out$plan <- pst_apply_to_plan(out$plan, pa)", fixed = TRUE)

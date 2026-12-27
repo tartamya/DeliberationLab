@@ -70,7 +70,7 @@
     {"provider": "mistral", "model": "mistral-large-latest", "status": "alias", "context_window": 1000000, "thinks_by_default": true,
      "reasoning": {"control": "effort", "levels": ["low", "medium", "high"], "default": "high", "can_disable": false},
      "note": "Served (model list, 2026-12-26); the docs do not say what it points to. Treated like Large 4, which the app found to reason (2026-12-13)."},
-    {"provider": "mistral", "model": "mistral-medium-3.5", "status": "deprecated", "context_window": 256000, "thinks_by_default": false,
+    {"provider": "mistral", "model": "mistral-medium-3.5", "status": "deprecated", "retires": "2027-04-30", "context_window": 256000, "thinks_by_default": false,
      "reasoning": {"control": "effort", "levels": ["none", "high"], "default": "none", "can_disable": true},
      "note": "Deprecated 2026-10-31, retires 2027-04-30; the docs spell it mistral-medium-3-5. Default level not stated: treated as off, as the app has used it."},
     {"provider": "mistral", "model": "mistral-small-latest", "context_window": 256000, "thinks_by_default": false,

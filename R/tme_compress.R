@@ -43,7 +43,7 @@ tme_turn_id <- function(i) paste0("T", i)
 tme_compress_plan <- function(cfg, history, mode = tme_mode(cfg)) {
   s <- tme_compress_settings(cfg)
   txt <- vapply(history %||% list(), function(h) as.character(h$text %||% ""), "")
-  tokens <- ceiling(sum(nchar(txt)) * 0.25)
+  tokens <- llm_count_tokens(txt)                         # by script, as everywhere (llm_api.R)
   budget <- if (identical(mode, "economy")) s$economy_min_tokens else s$synthesis_input_tokens
   rounds <- vapply(history %||% list(), function(h) as.integer(h$round %||% 0L), 0L)
   keep <- s$keep_recent_rounds[[mode]] %||% 2

@@ -75,8 +75,6 @@ delete_session <- function(file) {
   invisible(TRUE)
 }
 
-list_sessions <- function() list.files(sessions_dir(), pattern = "\\.rds$")
-
 # Fast listing of saved debates from the .meta.json sidecars, newest first.
 # Falls back to plain .rds names for sessions saved before sidecars existed.
 list_session_meta <- function() {

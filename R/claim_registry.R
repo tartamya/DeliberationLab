@@ -85,6 +85,9 @@ cae_present <- function(cae) is.list(cae) && !is.null(cae$schema_version) && is.
   x <- unlist(x, use.names = FALSE)
   if (!length(x) || is.na(x[1])) "" else trimws(as.character(x[1]))
 }
+# Every element joined with a space (argument_check.R and resolution_check.R had
+# identical copies; merged 2026-12-27).
+.cae_join <- function(x) trimws(paste(unlist(x %||% ""), collapse = " "))
 .cae_chr <- function(x) {
   if (is.null(x) || length(x) == 0) return(character(0))
   v <- trimws(as.character(unlist(x, use.names = FALSE))); v[!is.na(v) & nzchar(v)]

@@ -31,12 +31,11 @@ RES_VERDICTS <- c(meets = "Expected to meet", partly = "Partly", fails = "Not ex
 RES_FIELDS <- c("consensus", "minority_report", "open_questions", "confidence_interval", "recommendations",
                 "future_experiments", "decision_matrix", "final_output")
 
-.res_str <- function(x) trimws(paste(unlist(x %||% ""), collapse = " "))
 #' "decision_matrix" -> "Decision matrix" (the report's names for the consensus fields; other text as given).
-res_where_label <- function(w) { w <- .res_str(w); if (!nzchar(w)) return("")
+res_where_label <- function(w) { w <- .cae_join(w); if (!nzchar(w)) return("")
   for (f in RES_FIELDS) w <- gsub(gsub("_", "[ _]", f), paste0(toupper(substr(f, 1, 1)), gsub("_", " ", substring(f, 2))), w, ignore.case = TRUE)
   w }
-.res_norm <- function(x) gsub("[^a-z0-9]+", "_", tolower(.res_str(x)))
+.res_norm <- function(x) gsub("[^a-z0-9]+", "_", tolower(.cae_join(x)))
 
 # ---- the consensus prompt -----------------------------------------------------------------------
 .res_list_block <- function(title, field, items, text_of) paste0(
@@ -96,11 +95,11 @@ resolution_prompt <- function(ctx = NULL) {
            unknown = "unknown", cannot_tell = "unknown")
   if (v %in% names(map)) map[[v]] else "unknown"
 }
-.res_true <- function(x) isTRUE(x) || tolower(.res_str(x)) %in% c("true", "yes", "1")
+.res_true <- function(x) isTRUE(x) || tolower(.cae_join(x)) %in% c("true", "yes", "1")
 #' The model's item for number i (by n; else by position when it gave no numbers).
 .res_item <- function(items, i) {
   items <- Filter(is.list, items %||% list())
-  ns <- suppressWarnings(as.integer(vapply(items, function(x) .res_str(x$n), "")))
+  ns <- suppressWarnings(as.integer(vapply(items, function(x) .cae_join(x$n), "")))
   if (any(!is.na(ns))) { k <- which(ns == i); if (length(k)) items[[k[1]]] else NULL }
   else if (i <= length(items)) items[[i]] else NULL
 }
@@ -109,7 +108,7 @@ resolution_prompt <- function(ctx = NULL) {
 #' where, and whether the section named is empty.
 .res_cover <- function(items, answers, con) lapply(seq_along(items), function(i) {
   it <- .res_item(answers, i)
-  where <- if (is.null(it)) "" else .res_str(it$where)
+  where <- if (is.null(it)) "" else .cae_join(it$where)
   named <- RES_FIELDS[vapply(RES_FIELDS, function(f) grepl(gsub("_", "[ _]", f), tolower(where)), NA)]
   c(items[[i]], list(n = i, addressed = !is.null(it) && .res_true(it$addressed), where = where,
                      empty_where = length(named) > 0 && all(vapply(named, function(f) .res_empty(con[[f]]), NA))))
@@ -148,7 +147,7 @@ resolution_audit <- function(con, ctx = NULL, claim_audit = NULL) {
     it <- .res_item(con$criteria_assessment, i)
     v <- if (is.null(it)) "" else .res_verdict(it$verdict)
     list(n = i, criterion = ctx$criteria[[i]], assessed = !is.null(it), verdict = v,
-         label = if (nzchar(v)) RES_VERDICTS[[v]] else "Not assessed", reason = if (is.null(it)) "" else .res_str(it$reason))
+         label = if (nzchar(v)) RES_VERDICTS[[v]] else "Not assessed", reason = if (is.null(it)) "" else .cae_join(it$reason))
   })
   miss <- Filter(function(x) !x$assessed, crit)
   if (length(miss)) flag("warn", paste0("Success criteria not assessed: ", paste(vapply(miss, function(x) x$criterion, ""), collapse = "; "), "."))
@@ -165,7 +164,7 @@ resolution_audit <- function(con, ctx = NULL, claim_audit = NULL) {
   if (length(hollow)) flag("warn", paste0("Said to be covered in a section that is empty: ",
                                           paste(vapply(hollow, function(x) paste0(x$output %||% x$must_state, " (", x$where, ")"), ""), collapse = "; "), "."))
   list(type = type, label = if (nzchar(type)) RES_TYPES[[type]] else "Not classified", no_single = type %in% RES_NO_SINGLE,
-       reason = .res_str(con$resolution_reason), expected = shape, task_kind = ctx$task_kind %||% "",
+       reason = .cae_join(con$resolution_reason), expected = shape, task_kind = ctx$task_kind %||% "",
        types = ctx$types %||% list(), criteria = crit, outputs = outs, rules = rules, flags = flags,
        from_problem = !is.null(ctx), at = Sys.time())
 }

@@ -25,7 +25,7 @@ TME_MODE_DEFAULTS <- list(
   economy       = list(budget_multiplier = 0.6, reserve_share = 0.08, max_continuations = 1),
   standard      = list(budget_multiplier = 1.0, reserve_share = 0.10, max_continuations = 2),
   comprehensive = list(budget_multiplier = 1.8, reserve_share = 0.15, max_continuations = 3))
-TME_BUDGET_DEFAULTS <- list(turn_output_share = 0.6, thinking_turn_output_share = 0.9, ledger_min_turns = 5,
+TME_BUDGET_DEFAULTS <- list(ledger_min_turns = 5,
                             turn_base_input = 1500, history_window = 12, moderator_base_input = 1000,
                             moderator_output = 1500, consensus_base_input = 2500, consensus_output = 4000)
 TME_ALERT_DEFAULTS <- list(tokens = c(0.70, 0.85, 0.95), money = c(0.80, 0.95), agent_over_share = 1.25,
@@ -68,9 +68,12 @@ tme_turn_output <- function(cfg, provider, model, max_tokens, ledger = NULL, sta
     r <- if ((os$reasoning_n %||% 0) >= b$ledger_min_turns && !is.na(os$reasoning_p50)) os$reasoning_p50 + s * (os$reasoning_p90 - os$reasoning_p50) else 0
     return(list(tokens = round(min(limit, v + r)), source = "ledger"))
   }
-  cap <- tryCatch(tme_capability(cfg, provider, model), error = function(e) NULL)
-  share <- if (isTRUE(cap$thinks_by_default)) b$thinking_turn_output_share else b$turn_output_share
-  list(tokens = round(limit * share), source = "assumed")
+  # Not enough turns in the ledger: the per-request estimator's figure for a turn
+  # (R/tme_estimate.R) -- the same number the ledger records as each turn's
+  # estimate, so the budget and the estimates agree (they differed: 2026-12-27).
+  e <- tryCatch(tme_estimate_call(cfg, provider, model, "turn", chars = 0, max_tokens = limit, stats = stats, shift = shift),
+                error = function(e) NULL)
+  list(tokens = round(min(limit, e$expected_output %||% limit)), source = "assumed")
 }
 
 # A meta call's expected output (moderator, consensus): the ledger's, for its
@@ -84,8 +87,8 @@ tme_turn_output <- function(cfg, provider, model, max_tokens, ledger = NULL, sta
   os$visible_p50 + s * (os$visible_p90 - os$visible_p50) + r
 }
 
-.tme_price <- function(cfg, model, tin, tout) {
-  r <- usage_rates(cfg$pricing %||% list(), model)
+.tme_price <- function(cfg, model, tin, tout, provider = NULL) {
+  r <- usage_rates(cfg$pricing %||% list(), model, provider)
   list(usd = (tin * r$input + tout * r$output) / 1e6 + r$request, priced = isTRUE(r$priced))
 }
 
@@ -112,7 +115,7 @@ tme_debate_plan <- function(cfg, agents, rounds, max_tokens, meta = NULL, ledger
   agent_rows <- lapply(seq_along(ag), function(i) {
     tin <- 0; tout <- 0
     for (r in seq_len(R)) { k <- (r - 1L) * n + i; tin <- tin + b$turn_base_input + min(k - 1L, b$history_window) * avg; tout <- tout + ag[[i]]$out }
-    p <- .tme_price(cfg, ag[[i]]$model, tin, tout); if (!p$priced) priced <<- FALSE
+    p <- .tme_price(cfg, ag[[i]]$model, tin, tout, ag[[i]]$provider); if (!p$priced) priced <<- FALSE
     data.frame(agent = ag[[i]]$agent, provider = ag[[i]]$provider, model = ag[[i]]$model, turn_output = ag[[i]]$out,
                source = ag[[i]]$source, est_tokens = tin + tout, est_usd = p$usd, stringsAsFactors = FALSE)
   })
@@ -123,7 +126,7 @@ tme_debate_plan <- function(cfg, agents, rounds, max_tokens, meta = NULL, ledger
   mod_out <- .tme_meta_output(cfg, "moderation", meta$provider, mm, b$moderator_output, stats, shift)
   con_out <- .tme_meta_output(cfg, "synthesis", meta$provider, mm, b$consensus_output, stats, shift)
   stage <- function(name, tin, tout) {
-    p <- if (tin + tout > 0) .tme_price(cfg, mm, tin, tout) else list(usd = 0, priced = TRUE)
+    p <- if (tin + tout > 0) .tme_price(cfg, mm, tin, tout, meta$provider) else list(usd = 0, priced = TRUE)
     if (!p$priced) priced <<- FALSE
     data.frame(stage = name, est_tokens = tin + tout, est_usd = p$usd, stringsAsFactors = FALSE)
   }

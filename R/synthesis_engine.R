@@ -92,7 +92,9 @@ consensus_engine <- function(cfg, topic, full_history_txt, provider_id, api_key,
                 model = model, purpose = "synthesis",
                 # a reply still cut off is split by these fields (R/tme_recovery.R)
                 parts = if (exists("tme_schema_fields", mode = "function")) setdiff(tme_schema_fields(schema), "need_originals") else NULL,
-                # what the verdict must not leave empty (R/tme_quality.R): asked for alone if it does
+                # what the verdict must not leave empty (R/tme_quality.R): asked for alone if it does.
+                # resolution_type is also judged afterwards by resolution_audit(): this fills the
+                # gap, the audit judges the answer -- the overlap is deliberate.
                 manifest = if (exists("tme_manifest", mode = "function"))
                   tme_manifest("synthesis", fields = c("consensus", "minority_report", "recommendations", "final_output",
                                                        if (nzchar(res$fields %||% "")) "resolution_type")) else NULL)
@@ -259,7 +261,8 @@ consensus_to_text <- function(con, topic = "", plan = NULL, quality = NULL, plan
     "\n\n## Recommendations\n", bullets(con$recommendations),
     "\n\n## Future Experiments\n", bullets(con$future_experiments),
     "\n\n## Decision Matrix\n", dm_txt, "\n",
-    if (cae_for_synthesis(cae)) paste0("\n", cae_claims_text(cae, con$claim_audit), "\n") else ""
+    if (cae_for_synthesis(cae)) paste0("\n", cae_claims_text(cae, con$claim_audit), "\n") else "",
+    if (exists("amap_report_text", mode = "function")) { a <- tryCatch(amap_report_text(cae, topic), error = function(e) ""); if (nzchar(a)) paste0("\n", a) else "" } else ""
   )
   # Combined report: plan FIRST, then the consensus.
   if (!is.null(plan)) paste0(plan_to_text(plan, topic, plan_inputs), "\n", strrep("=", 60),
@@ -627,7 +630,9 @@ consensus_html <- function(topic, con, meta = NULL, plan = NULL, kg_png = NULL, 
     card("Recommendations", bullets(con$recommendations)),
     card("Future experiments", bullets(con$future_experiments)),
     if (!is.null(dm_ui)) card("Decision matrix", dm_ui),
-    cae_claims_html(cae, con$claim_audit)
+    cae_claims_html(cae, con$claim_audit),
+    # the argument map and the position matrix, from the claim register (R/argument_map.R)
+    if (exists("amap_report_html", mode = "function")) htmltools::HTML(tryCatch(amap_report_html(cae, topic), error = function(e) ""))
   )
   consensus_cards <- as.character(body)
   # Optional final LANDSCAPE page with a static knowledge-graph image, embedded

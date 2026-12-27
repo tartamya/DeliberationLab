@@ -152,8 +152,3 @@ tme_reasoning_fields <- function(cap, level) {
     list())
 }
 
-#' Output cap and context window for a model (NA when unknown).
-tme_limits <- function(cfg, provider_id, model = NULL) {
-  cap <- tme_capability(cfg, provider_id, model)
-  list(max_output = cap$max_output %||% NA_real_, context_window = cap$context_window %||% NA_real_)
-}

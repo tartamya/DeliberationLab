@@ -230,6 +230,11 @@
   pm <- pm[!startsWith(pm, "\r") & !endsWith(pm, "\r")]
   if (!length(pm)) return(NULL)
   un <- Filter(function(k) { p <- strsplit(k, "\r", fixed = TRUE)[[1]]; !isTRUE(tryCatch(tme_capability(cfg, p[1], p[2])$verified, error = function(e) FALSE)) }, pm)
+  # The capability file's own consistency (tme_registry_problems): a broken record
+  # would set wrong limits or reasoning for every run that uses it.
+  probs <- if (exists("tme_registry_problems", mode = "function")) tryCatch(tme_registry_problems(cfg), error = function(e) character(0)) else character(0)
+  if (length(probs)) return(.finding("Model records", "warn", paste0("the capability file has problems: ", paste(utils::head(probs, 3), collapse = "; "),
+                                                                    if (length(probs) > 3) sprintf(" (and %d more)", length(probs) - 3) else "")))
   if (!length(un)) .finding("Model records", "ok", sprintf("all %d models used have a capability record", length(pm)))
   else .finding("Model records", "info", sprintf("no capability record for %s: provider defaults were used for limits and reasoning",
                                                  paste(sub("\r", " / ", un, fixed = TRUE), collapse = ", ")))

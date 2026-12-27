@@ -58,7 +58,7 @@ APP <- app_dir()
               "debate_engine.R", "synthesis_engine.R", "integrity.R",
               "memory.R", "ui_helpers.R", "reports.R", "topic_finder.R", "issue_map.R", "workbench.R",
               "claim_registry.R", "evidence_grader.R", "claim_adjudicator.R", "methodology_auditor.R", "invention_engine.R", "bg_jobs.R",
-              "speech.R", "ui_prefs.R", "usage_ledger.R", "timings.R", "desktop.R", "rca_engine.R", "problem_engine.R", "problem_structure.R", "resolution_check.R", "argument_check.R", "tme_registry.R", "tme_recovery.R", "tme_estimate.R", "tme_quality.R", "tme_budget.R", "tme_dashboard.R", "tme_compress.R", "settings_snapshot.R", "billing.R", "provider_credits.R")
+              "speech.R", "ui_prefs.R", "usage_ledger.R", "timings.R", "desktop.R", "rca_engine.R", "problem_engine.R", "problem_structure.R", "resolution_check.R", "argument_check.R", "tme_registry.R", "tme_recovery.R", "tme_estimate.R", "tme_quality.R", "tme_budget.R", "tme_dashboard.R", "tme_compress.R", "argument_map.R", "settings_snapshot.R", "billing.R", "provider_credits.R")
 for (f in .MODULES) {
   p <- file.path(APP, "R", f)
   if (file.exists(p)) sys.source(p, envir = globalenv(), chdir = TRUE)
@@ -149,4 +149,16 @@ delib_ready <- function(rv) {
   if (is.null(shiny::isolate(rv$plan))) rv$plan <- list(dimensions = list())
   rv$roster_ready <- TRUE
   invisible(rv)
+}
+
+# Whether a provider's models think: the capability record decides for recorded
+# models (model_thinks(), 2026-12-27), providers.json thinking_models for the
+# rest -- so a test that needs "every model thinks" (or none) sets both.
+cfg_thinks <- function(cfg, provider, thinks = TRUE) {
+  i <- which(vapply(cfg$providers, function(p) identical(p$id, provider), TRUE))
+  cfg$providers[[i]]$thinking_models <- if (thinks) as.list(unlist(cfg$providers[[i]]$models)) else list()
+  for (k in seq_along(cfg$model_capabilities$models))
+    if (identical(cfg$model_capabilities$models[[k]]$provider, provider)) cfg$model_capabilities$models[[k]]$thinks_by_default <- thinks
+  if (!is.null(cfg$model_capabilities$providers[[provider]])) cfg$model_capabilities$providers[[provider]]$thinks_by_default <- thinks
+  cfg
 }

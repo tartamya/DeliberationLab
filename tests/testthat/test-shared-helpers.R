@@ -50,7 +50,12 @@ test_that("one price lookup for every estimate", {
                list(input = as.numeric(CFG$pricing[["_default"]]$input), output = as.numeric(CFG$pricing[["_default"]]$output)))
   files <- c(file.path(APP, "app.R"), list.files(file.path(APP, "R"), full.names = TRUE))
   hits <- sum(vapply(files, function(f) sum(grepl("cfg$pricing$models[[", readLines(f, warn = FALSE), fixed = TRUE)), 0))
-  expect_equal(hits, 1)                                                         # only model_price() looks prices up
+  expect_equal(hits, 0)                                     # nothing looks prices up by hand: usage_rates() does (2026-12-27)
+  src <- paste(readLines(file.path(APP, "R", "llm_api.R"), warn = FALSE), collapse = "\n")
+  expect_match(src, "r <- usage_rates(cfg$pricing %||% list(), m, provider_id)", fixed = TRUE)       # model_price
+  expect_match(src, ".cost_at_rates(usage_rates(pricing, model, provider)", fixed = TRUE)              # llm_cost
+  expect_equal(model_price(CFG, "local", "llama3.1:8b")[c("input", "output", "fee")], list(input = 0, output = 0, fee = 0))   # local: free
+  expect_equal(llm_cost(CFG$pricing, "qwen2.5:7b", 1e6, 1e6, provider = "local"), 0)
 })
 
 test_that("one role call: the ledger label, the usage, who answered and why a provider was passed over", {

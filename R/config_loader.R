@@ -137,12 +137,6 @@ provider_labels <- function(cfg) {
 }
 
 # Distinct role categories (in first-seen order) for grouping the role picker.
-role_categories <- function(cfg) unique(cfg_names(cfg$roles, "category"))
-
-# Roles filtered to one category.
-roles_in_category <- function(cfg, category) {
-  Filter(function(r) identical(r$category, category), cfg$roles)
-}
 
 # Append one role object to config/roles.json (preserving the file's _comment
 # and existing roles). `role` is a named list with the fields a roles.json

@@ -29,9 +29,11 @@ test_that("modes and their settings come from config/tme.json", {
 
 test_that("a turn's reply size: the ledger's median once it has 5 turns, else an assumed share of the limit", {
   a <- tme_turn_output(CFG, "mistral", "mistral-small-latest", 2000)
-  expect_equal(a$source, "assumed"); expect_equal(a$tokens, 1200)       # 0.6 of 2,000 (does not reason)
+  expect_equal(a$source, "assumed")
+  expect_equal(a$tokens, tme_estimate_call(CFG, "mistral", "mistral-small-latest", "turn", max_tokens = 2000)$expected_output)   # the estimator's turn (2026-12-27)
+  expect_equal(a$tokens, 900)                                             # a turn's default; does not reason
   t <- tme_turn_output(CFG, "deepseek", "deepseek-flash", 2000)
-  expect_equal(t$tokens, 1800)                                            # 0.9: a model that reasons uses more
+  expect_equal(t$tokens, 2000)                                            # reasons: 900 + assumed reasoning, capped by the limit
   led <- data.frame(call_type = "agent turn", provider = "mistral", model = "mistral-small-latest",
                     completion_tokens = c(300, 400, 500, 600, 700), status = "billed", stringsAsFactors = FALSE)
   l <- tme_turn_output(CFG, "mistral", "mistral-small-latest", 2000, led)
@@ -49,8 +51,9 @@ test_that("the debate plan: turns, moderation and consensus; the budget scales w
   expect_equal(sum(p$agents$allocated_tokens), p$stages$allocated_tokens[1])
   # a later turn is shown more earlier turns: the second agent's input is larger
   b <- tme_budget_settings(CFG)
-  first_in <- sum(sapply(1:3, function(r) b$turn_base_input + min((r - 1) * 2, 12) * mean(c(1200, 1800))))
-  expect_equal(p$agents$est_tokens[1], first_in + 3 * 1200)
+  outs <- c(tme_turn_output(CFG, "mistral", "mistral-small-latest", 2000)$tokens, tme_turn_output(CFG, "deepseek", "deepseek-flash", 2000)$tokens)
+  first_in <- sum(sapply(1:3, function(r) b$turn_base_input + min((r - 1) * 2, 12) * mean(outs)))
+  expect_equal(p$agents$est_tokens[1], first_in + 3 * outs[1])
   expect_true(p$priced); expect_gt(p$budget_usd, 0); expect_equal(p$basis_tokens, "estimate")
   eco <- CFG; eco$tme$mode <- "economy"
   pe <- tme_debate_plan(eco, AG, 3, 2000, meta = META)

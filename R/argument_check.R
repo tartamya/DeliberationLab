@@ -20,14 +20,13 @@
 ARG_MAX_PER_ROUND <- 5L
 ARG_MIN_QUOTE <- 8L        # characters: shorter quotes match too easily
 
-.arg_str <- function(x) trimws(paste(unlist(x %||% ""), collapse = " "))
-.arg_norm <- function(x) trimws(gsub("\\s+", " ", gsub("[^a-z0-9 ]+", " ", tolower(.arg_str(x)))))
+.arg_norm <- function(x) trimws(gsub("\\s+", " ", gsub("[^a-z0-9 ]+", " ", tolower(.cae_join(x)))))
 
 #' The argument-stage types (empty without a taxonomy).
 arg_types <- function(cfg) Filter(function(t) "argument" %in% as.character(unlist(t$stages %||% list())),
                                   cfg$problem_taxonomy$types %||% list())
 arg_type <- function(cfg, id) {
-  id <- suppressWarnings(as.integer(.arg_str(id)))
+  id <- suppressWarnings(as.integer(.cae_join(id)))
   if (is.na(id)) return(NULL)
   for (t in arg_types(cfg)) if (identical(as.integer(t$id), id)) return(t)
   NULL
@@ -53,15 +52,15 @@ arg_clean <- function(items, cfg, round_texts, round) {
   names_l <- tolower(trimws(names(round_texts)))
   for (it in Filter(is.list, items %||% list())) {
     t <- arg_type(cfg, it$type %||% it$id)
-    k <- match(tolower(.arg_str(it$agent)), names_l)
-    q <- .arg_str(it$quote); qn <- .arg_norm(q)
+    k <- match(tolower(.cae_join(it$agent)), names_l)
+    q <- .cae_join(it$quote); qn <- .arg_norm(q)
     ok <- !is.null(t) && !is.na(k) && nchar(qn) >= ARG_MIN_QUOTE &&
       grepl(qn, .arg_norm(round_texts[[k]]), fixed = TRUE)
     key <- paste(t$id %||% "", k, qn)
     if (!ok || key %in% seen || length(keep) >= ARG_MAX_PER_ROUND) { dropped <- dropped + 1L; next }
     seen <- c(seen, key)
     keep[[length(keep) + 1L]] <- list(type_id = as.integer(t$id), name = t$name, family = t$family %||% "",
-                                      agent = names(round_texts)[k], quote = q, why = .arg_str(it$why),
+                                      agent = names(round_texts)[k], quote = q, why = .cae_join(it$why),
                                       round = as.integer(round), method = as.character(unlist(t$methods %||% list()))[1] %||% "")
   }
   list(issues = keep, dropped = dropped)

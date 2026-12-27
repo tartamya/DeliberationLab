@@ -229,6 +229,65 @@ Forge, Adversarial Scrutiny.
   Six Thinking Hats run White, Black and Blue only. Use 6 rounds for all six
   hats.
 
+## Conflict and redundancy review (2026-12-27)
+
+A review of the whole app (`docs/Conflict_Redundancy_Review_2026-12-27.md`)
+found six conflicts and thirteen redundancies; fixed:
+
+* **The problem's method settings** are applied by one function, from "Apply
+  these settings" and from "Use for the debate" alike, panel included. A
+  narrative target keeps its Narrative Forge mode, and the message says why.
+* **Mistral's default model** for the Planner, Moderator and Synthesis is now
+  `mistral-small-latest` (current, priced from Mistral's page, does not think),
+  not `mistral-medium-3.5` (deprecated since 2026-10-31, retired 2027-04-30, no
+  published price).
+* **"Does this model think?"** has one answer: the model's capability record,
+  else the providers file. The model lists mark models that reason *(thinks)*,
+  and those found slow in practice *(thinks: slow)*. When every model of a
+  provider thinks, the provider's own default is preselected.
+* **Tokens are counted by script** everywhere, so Marathi and Hindi prompts are
+  no longer under-counted (by about 2.4 times) in the context-window check and
+  the output clamp -- this mattered for Sarvam's 32K model.
+* **Local servers are free.** Ollama and GPT4All calls were billed at the
+  guessed default rate, because their model names (the installed tags) matched
+  no price; `pricing.json` `free_providers` now covers them.
+* **One cost formula and one price lookup** for the ledger, the estimates and
+  the recovery cap; **the debate budget** takes a turn's size from the same
+  estimator as the ledger.
+* **Prices** added from the providers' own pages for gpt-6.2-sol-healthcare,
+  gpt-6.2-astra-healthcare, gpt-5.6-sol and magistral-medium-latest, Mistral
+  Small corrected (0.15 in, not 0.2); prices for retired models removed.
+* Unused functions removed, two identical helpers merged, an unreachable check
+  removed, and the capability file's own checks now reach Run Integrity.
+
+Left as they were: the nine module cost estimators (to move onto the shared
+estimator later) and the two converters from the debate's usage records to a
+table, which serve different screens.
+
+## Argument map and position matrix (Consensus tab)
+
+From the design note *Interactive deliberation* (docs/), build step 3: view only, for
+automatic debates. Both are drawn from the **claim register** (claim adjudication), never
+from the knowledge graph, and make no AI call (`R/argument_map.R`).
+
+- **Argument map** (Consensus > Argument map): a tree, left to right. The question; the
+  *positions* (claims that support or contradict no other claim); under each claim the
+  arguments *for* (solid blue) and *against* (dashed orange), the objections raised (red
+  border while not answered; the answer is in the tooltip) and the evidence cited (up to 3
+  per claim, the rest counted). Other links between claims (refines, qualifies, depends on,
+  supersedes, gives context) are dotted cross-links. Claims are coloured by their status.
+  Past 15 claims the map shows only the claims, each labelled with its open/total
+  objections; a tick-box brings the objections and evidence back.
+- **Position matrix**: claims as rows, participants as columns; each cell is the
+  participant's latest stance (asserted, restated, defended, revised, conceded, withdrew,
+  challenged, cited evidence for or against, found no objection), with every earlier one
+  in the tooltip. **An empty cell is "not asked", never agreement.** Automatic debates keep
+  one confidence per turn: there is no confidence per claim.
+- **Consensus document**: the PDF carries a picture of the map (claims only), the full map
+  as an indented outline, and the matrix as a table; the text/copy carries the outline and
+  the matrix. Without a claim register neither appears, and the page says how to get one
+  (turn on claim adjudication, or adjudicate on the Claims page).
+
 ## What the problem definition does downstream
 
 **From the Topic Finder to the Problem tab.** "Define this problem" (under the
@@ -935,7 +994,7 @@ report (PDF)** contains every analysed effect: causes and statuses, the causes
 by heading (the fishbone), tests, actions, missing data and the evidence pack.
 
 **Judge model.** Under the role pickers, the judge's model defaults to the
-provider's fast model; thinking models are marked *(thinks: slow)*. A thinking
+provider's fast model; models that reason are marked *(thinks)*, and those found slow in practice *(thinks: slow)*. A thinking
 judge gets a 32k output budget (clamped to the provider's ceiling), and the tab
 warns when the provider caps replies below 16k. A side-by-side test on the
 metformin effect (2026-12-24), with the same causes and evidence for each judge:

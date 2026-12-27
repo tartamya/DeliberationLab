@@ -48,7 +48,12 @@ usage_dir <- function(app_dir = if (exists("APP_DIR")) get("APP_DIR") else getwd
   file.path(usage_dir(), sprintf("ledger_%s_%s_%d_v5.csv", format(Sys.Date()), .USAGE$process, Sys.getpid()))
 
 #' Price rates for a model: the model's own entry, or `_default` (priced = FALSE).
-usage_rates <- function(pricing, model) {
+usage_rates <- function(pricing, model, provider = NULL) {
+  # Local servers (Ollama, GPT4All) cost nothing whatever the model is called:
+  # their names are the installed tags ("llama3.1:8b"), which no price key
+  # matched, so local calls were billed at the _default rate (found 2026-12-27).
+  if (length(provider) == 1 && !is.na(provider) && provider %in% as.character(unlist(pricing$free_providers %||% list())))
+    return(list(input = 0, cached_input = 0, output = 0, request = 0, priced = TRUE))
   own <- if (!is.null(model) && length(model) == 1 && !is.na(model)) pricing$models[[model]] else NULL
   r <- own %||% pricing[["_default"]] %||% list(input = 0, output = 0)
   num <- function(x, d) { v <- suppressWarnings(as.numeric(x %||% d)); if (length(v) != 1 || is.na(v)) d else v }
@@ -59,6 +64,13 @@ usage_rates <- function(pricing, model) {
 
 .num1 <- function(x) { v <- suppressWarnings(as.numeric(x %||% NA)); if (length(v) != 1) NA_real_ else v }
 .tme_col <- function(x) { v <- as.character(unlist(x %||% ""))[1]; if (is.na(v)) "" else substr(v, 1, 60) }
+#' The cost of one request at given rates: the prompt (the cached part at the
+#' cached rate), the output, and the per-request fee. Unknown counts count as 0.
+.cost_at_rates <- function(r, prompt_tokens, completion_tokens, cached_prompt_tokens = 0) {
+  z <- function(x) { v <- suppressWarnings(as.numeric(x %||% NA))[1]; if (is.na(v)) 0 else v }
+  p <- z(prompt_tokens); o <- z(completion_tokens); c0 <- min(z(cached_prompt_tokens), p)
+  ((p - c0) * r$input + c0 * r$cached_input + o * r$output) / 1e6 + r$request
+}
 
 #' One ledger row for one request. `usage` is llm_api's normalised usage list
 #' (prompt_tokens, completion_tokens, cached_prompt_tokens, reasoning_tokens);
@@ -69,13 +81,10 @@ usage_row <- function(pricing, provider, model, usage, app_cached = FALSE, ok = 
   pt <- .num1(u$prompt_tokens); ct <- .num1(u$completion_tokens)
   cpt <- .num1(u$cached_prompt_tokens); rt <- .num1(u$reasoning_tokens)
   reported <- !is.na(pt) || !is.na(ct)
-  r <- usage_rates(pricing %||% list(), model)
+  r <- usage_rates(pricing %||% list(), model, provider)
   # A failed call that reported nothing was not billed (an error response); a
   # successful one that reported nothing has an UNKNOWN cost -- NA, and flagged.
-  cost <- if (isTRUE(app_cached)) 0 else if (!reported) (if (isTRUE(ok)) NA_real_ else 0) else {
-    p <- if (is.na(pt)) 0 else pt; c0 <- if (is.na(cpt)) 0 else min(cpt, p); o <- if (is.na(ct)) 0 else ct
-    ((p - c0) * r$input + c0 * r$cached_input + o * r$output) / 1e6 + r$request
-  }
+  cost <- if (isTRUE(app_cached)) 0 else if (!reported) (if (isTRUE(ok)) NA_real_ else 0) else .cost_at_rates(r, pt, ct, cpt)
   # The provider's own charge, when it reports one, is the record (xAI); the
   # rates are the fallback. cost_source says which.
   pc <- .num1(u$provider_cost_usd)
@@ -179,7 +188,7 @@ usage_correct_legacy <- function(d, pricing) {
   fix <- which(d$provider == "grok" & !nzchar(d$cost_source) & d$status %in% c("billed", "failed_billed") &
                !is.na(d$completion_tokens))
   for (i in fix) {
-    r <- usage_rates(pricing, d$model[i])
+    r <- usage_rates(pricing, d$model[i], d$provider[i])
     rt <- if (is.na(d$reasoning_tokens[i])) 0 else d$reasoning_tokens[i]
     d$completion_tokens[i] <- d$completion_tokens[i] + rt
     p <- if (is.na(d$prompt_tokens[i])) 0 else d$prompt_tokens[i]

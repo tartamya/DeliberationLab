@@ -55,7 +55,7 @@ for (f in c("config_loader.R", "llm_api.R", "prompt_templates.R", "planner.R",
             "synthesis_engine.R", "integrity.R", "memory.R", "ui_helpers.R", "reports.R",
             "topic_finder.R", "issue_map.R", "workbench.R",
             "claim_registry.R", "evidence_grader.R", "claim_adjudicator.R", "methodology_auditor.R", "invention_engine.R", "bg_jobs.R",
-            "speech.R", "ui_prefs.R", "usage_ledger.R", "timings.R", "desktop.R", "rca_engine.R", "problem_engine.R", "problem_structure.R", "resolution_check.R", "argument_check.R", "tme_registry.R", "tme_recovery.R", "tme_estimate.R", "tme_quality.R", "tme_budget.R", "tme_dashboard.R", "tme_compress.R", "settings_snapshot.R", "billing.R", "provider_credits.R")) {
+            "speech.R", "ui_prefs.R", "usage_ledger.R", "timings.R", "desktop.R", "rca_engine.R", "problem_engine.R", "problem_structure.R", "resolution_check.R", "argument_check.R", "tme_registry.R", "tme_recovery.R", "tme_estimate.R", "tme_quality.R", "tme_budget.R", "tme_dashboard.R", "tme_compress.R", "argument_map.R", "settings_snapshot.R", "billing.R", "provider_credits.R")) {
   # local = TRUE sources into THIS (the app's) environment. Under runApp the
   # app body runs in its own env, not globalenv -- so sourcing modules/secrets
   # here (rather than into globalenv with local = FALSE) is what lets
@@ -477,7 +477,7 @@ ui <- page_navbar(
             helpText("Map: up to ", MAP_MAX_TOP, " top issues, each with up to ", MAP_SUBS_PER_ISSUE,
                      " prerequisite questions (factual ones included), their kinds, and the order to settle them.")),
           tags$div(actionButton("tf_extract", "Extract debatable issues", class = "btn-primary")),
-          helpText("Prefer a non-reasoning model (e.g. deepseek-chat, gemini-2.0-flash, mistral-small-latest): ",
+          helpText("Prefer a non-reasoning model (e.g. deepseek-chat, mistral-small-latest): ",
                    "reasoning models can spend the whole budget thinking and return nothing. ",
                    "Long documents are sampled across their whole length. Legacy .doc files: save as .docx first."),
           uiOutput("tf_doc_info")
@@ -1053,6 +1053,18 @@ ui <- page_navbar(
       # height they had before adjudication, and once the claims arrived the table
       # overflowed onto the methodology audit below. A plain div takes its natural
       # height, and the card scrolls.
+      # The argument map and the position matrix (design note "Interactive
+      # deliberation", step 3: view only), drawn from the claim register.
+      nav_panel("Argument map", div(class = "claims-page",
+        p(class = "text-muted small",
+          "Drawn from the claim register: turn on claim adjudication during the debate (sidebar), or adjudicate it on the Claims page. ",
+          "The map runs from the question to the positions, then to the arguments for and against, the objections (red border while not answered) ",
+          "and the evidence cited; dotted links are other relations between claims. Hover a node for its wording. Both also go into the Consensus PDF."),
+        uiOutput("amap_summary"),
+        checkboxInput("amap_detail", "Show the objections and the evidence on a large map (more than 15 claims)", FALSE),
+        visNetworkOutput("amap_network", height = "620px"),
+        tags$h6(style = "margin-top:14px;", "Position matrix"),
+        uiOutput("amap_matrix_view"))),
       nav_panel("Claims", div(class = "claims-page",
         p(class = "text-muted small",
           "Adjudicates the current debate claim by claim: extracts what was asserted, challenged, answered and cited ",
@@ -4017,12 +4029,7 @@ server <- function(input, output, session) {
       announce(paste("The deliberation cannot start yet.", paste(g$spoken, collapse = " ")))
       return(invisible())
     }
-    if (length(rv$agents) == 0) {
-      log_event("WARN", paste0("Run deliberation clicked (", source, ") but no panel built yet -- aborted."))
-      showNotification("Build a panel first (Planner or Debate Setup).", type = "warning")
-      return(invisible())
-    }
-    start_run(source)
+    start_run(source)                     # (an empty roster cannot pass the gate above)
   }
   observeEvent(input$run_discussion,  handle_run_click("Debate Setup"), ignoreInit = TRUE)
   observeEvent(input$run_discussion2, handle_run_click("Live Debate"),  ignoreInit = TRUE)
@@ -4105,6 +4112,17 @@ server <- function(input, output, session) {
     input$ledger_refresh; rv$usage_log; rv$inv; jobs$list             # re-read after new calls
     tryCatch(usage_read(), error = function(e) usage_read(tempfile()))
   })
+  # ---- Argument map and position matrix (Consensus tab; R/argument_map.R) ----
+  amap_now <- reactive(tryCatch(amap_build(rv$cae, input$topic), error = function(e) NULL))
+  output$amap_summary <- renderUI({
+    m <- amap_now()
+    if (is.null(m)) return(tags$div(class = "gate-box", tags$p(class = "gate-title", icon("circle-info"), " No claim register yet."),
+      tags$p("Run the deliberation with claim adjudication on (sidebar: Claim adjudication), or adjudicate the debate on the Claims page; the map and the matrix are drawn from it.")))
+    p(tags$b("Argument map: "), amap_summary_line(m))
+  })
+  output$amap_network <- renderVisNetwork({ m <- amap_now(); req(m); amap_visnetwork(m, detail = if (isTRUE(input$amap_detail)) TRUE else NULL) })
+  output$amap_matrix_view <- renderUI({ req(amap_present(rv$cae)); HTML(amap_matrix_html(amap_matrix(rv$cae))) })
+
   # ---- Tokens (Token Management Engine, step 3) ------------------------------
   # The mode (saved for next time), the optional warning limits, the debate's
   # budget against what it has spent, and the alerts -- each shown once.
@@ -4503,10 +4521,7 @@ server <- function(input, output, session) {
   # must not have sat on the panel: its choices leave panel providers out, and
   # failovers are filtered the same way, so a failed judge call can never hand
   # the verdict back to a debater.
-  CAE_STATUS_COLOURS <- c(SUPPORTED = "#2E7D32", CONTRADICTED = "#C62828", CONTESTED = "#B26A00",
-                          UNRESOLVED = "#5F6B76", MODIFIED = "#1565C0", WITHDRAWN = "#5F6B76",
-                          SUPERSEDED = "#5F6B76", PROPOSED = "#5F6B76", CHALLENGE_REQUIRED = "#5F6B76",
-                          UNDER_REVIEW = "#5F6B76")
+  # (CAE_STATUS_COLOURS: R/argument_map.R, shared with the argument map)
   SOURCE_BADGE <- list(FOUND = c("Found", "#2E7D32"), MISMATCH = c("Mismatch", "#C62828"), POSSIBLE_MATCH = c("Check this", "#B26A00"),
                        NOT_FOUND = c("Not in databases", "#C62828"), NOT_CHECKABLE = c("Not checkable", "#5F6B76"),
                        NOT_VERIFIED = c("Not verified", "#5F6B76"), VERIFIED = c("Verified", "#2E7D32"))
@@ -6528,16 +6543,32 @@ server <- function(input, output, session) {
         if (same) span(class = "text-success", " Your settings match.")
         else actionLink("pst_apply_settings", "Apply these settings", style = "margin-left:6px;")))
   })
+  # The Problem tab method's debate settings -- ONE function for "Apply these
+  # settings" and "Use for the debate" (2026-12-27: one set the panel, the other
+  # did not). A narrative target works only in the Narrative Forge mode, so when
+  # one is set the mode and its settings are left alone, and the user is told.
+  # @return a sentence on what was done ("" when there was nothing to apply)
+  apply_method_settings <- function(st, method = "") {
+    if (is.null(st) || !nzchar(st$mode %||% "")) return("")
+    if (identical(isolate(input$mode), "Narrative Forge") && nzchar(isolate(input$narrative_type) %||% "")) {
+      log_event("INFO", paste0("Problem method settings (", st$mode, ") not applied: a narrative target is set, and it works only in the Narrative Forge mode."))
+      return(paste0(" The method suits the ", st$mode, " mode, but your narrative target needs Narrative Forge, so the mode was kept."))
+    }
+    ok <- function(v, list) nzchar(v %||% "") && v %in% list
+    if (ok(st$mode, cfg_names(cfg$debate_modes))) updateSelectInput(session, "mode", selected = st$mode)
+    if (ok(st$moderator, cfg_names(cfg$moderators))) updateSelectInput(session, "moderator", selected = st$moderator)
+    if (ok(st$objective, cfg_names(cfg$objectives))) updateSelectInput(session, "objective", selected = st$objective)
+    if (nzchar(st$panel %||% "")) updateRadioButtons(session, "panel_design", selected = st$panel)
+    log_event("INFO", sprintf("Problem method%s applied: %s mode, %s moderator, %s objective, %s panel.",
+                              if (nzchar(method)) paste0(" (", method, ")") else "", st$mode, st$moderator %||% "", st$objective %||% "", st$panel %||% ""))
+    paste0(" Debate settings: ", st$mode, " mode, ", st$moderator %||% "", " moderator, ", st$objective %||% "", " objective, ",
+           if (identical(st$panel, "five_role")) "five-role panel" else "free choice of experts",
+           if (nzchar(st$structure_note %||% "")) paste0(" (", st$structure_note, ")") else "", ".")
+  }
   observeEvent(input$pst_apply_settings, {
     st <- rv$prob$structure$approach$settings; if (is.null(st)) return()
-    updateSelectInput(session, "mode", selected = st$mode)
-    updateSelectInput(session, "moderator", selected = st$moderator)
-    updateSelectInput(session, "objective", selected = st$objective)
-    updateRadioButtons(session, "panel_design", selected = st$panel)
-    log_event("INFO", sprintf("Problem tab approach applied: %s mode, %s moderator, %s objective, %s panel.", st$mode, st$moderator, st$objective, st$panel))
-    showNotification(paste0("Applied: ", st$mode, " mode, ", st$moderator, " moderator, ", st$objective, " objective, ",
-                            if (identical(st$panel, "five_role")) "five-role panel." else "free choice of experts.",
-                            if (nzchar(st$structure_note %||% "")) paste0(" (", st$structure_note, ")") else ""), type = "message", duration = 8)
+    msg <- apply_method_settings(st, rv$prob$structure$approach$primary$name %||% "")
+    showNotification(paste0("Applied.", msg), type = "message", duration = 8)
   })
   observeEvent(input$pst_add, {
     p <- rv$prob; id <- input$pst_add_id %||% ""
@@ -6643,20 +6674,13 @@ server <- function(input, output, session) {
     # The recommended method chooses the debate's mode, moderator and objective
     # (the user's choice, 2026-12-26); the Planner keeps them as its recommendation.
     pa <- tryCatch(pst_plan_additions(p, cfg), error = function(e) NULL)
-    if (!is.null(pa$settings) && nzchar(pa$settings$mode %||% "")) {
-      if (pa$settings$mode %in% cfg_names(cfg$debate_modes)) updateSelectInput(session, "mode", selected = pa$settings$mode)
-      if (nzchar(pa$settings$moderator %||% "") && pa$settings$moderator %in% cfg_names(cfg$moderators)) updateSelectInput(session, "moderator", selected = pa$settings$moderator)
-      if (nzchar(pa$settings$objective %||% "") && pa$settings$objective %in% cfg_names(cfg$objectives)) updateSelectInput(session, "objective", selected = pa$settings$objective)
-      log_event("INFO", paste0("Debate settings from the problem's method (", pa$method, "): ", pa$settings$mode, " mode, ",
-                               pa$settings$moderator %||% "", " moderator, ", pa$settings$objective %||% "", " objective."))
-    }
+    set_msg <- if (!is.null(pa)) apply_method_settings(pa$settings, pa$method) else ""
     log_event("INFO", "Problem definition sent to the Planner (topic and problem details).")
     sent <- if (pst_present(p) && pst_stale(p)) " The structure is out of date, so it was not sent: diagnose it again on the Problem tab."
             else if (nzchar(pst_debate_text(p))) paste0(" They also carry the problem's structure and the approach (primary method: ",
                                                         p$structure$approach$primary$name %||% "none", ").") else ""
-    if (!is.null(pa$settings) && nzchar(pa$settings$mode %||% ""))
-      sent <- paste0(sent, " The debate mode is now ", pa$settings$mode, " (with the ", pa$settings$objective %||% "", " objective), as the method suits.",
-                     if (length(pa$dimensions)) paste0(" The Planner will add ", length(pa$dimensions), " dimension", if (length(pa$dimensions) == 1) "" else "s", " from the problem's categories.") else "")
+    if (nzchar(set_msg)) sent <- paste0(sent, set_msg)
+    if (length(pa$dimensions)) sent <- paste0(sent, " The Planner will add ", length(pa$dimensions), " dimension", if (length(pa$dimensions) == 1) "" else "s", " from the problem's categories.")
     showNotification(paste0("The Planner's topic and problem details now carry this definition.", sent, " Run the Planner next."),
                      type = if (startsWith(sent, " The structure is out")) "warning" else "message", duration = 10)
   })

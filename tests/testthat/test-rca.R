@@ -710,8 +710,7 @@ test_that("a thinking judge gets room to think; the estimate and the warnings al
                                     judge = list(provider = "glm", model = "glm-5.3-flash")))
   er <- list(analyst = list(provider = "deepseek"), challenger = list(provider = "mistral"), judge = list(provider = "glm", model = "glm-5.3-flash"))
   expect_true(model_thinks(CFG, "glm", "glm-5.3-flash"))
-  cfg0 <- CFG; i <- which(vapply(cfg0$providers, function(p) p$id, "") == "glm")
-  cfg0$providers[[i]]$thinking_models <- list()                            # the same model, not thinking
+  cfg0 <- cfg_thinks(CFG, "glm", FALSE)                                    # the same model, not thinking
   expect_gt(rca_estimate(1, CFG, er)$high, rca_estimate(1, cfg0, er)$high)  # the reasoning is priced in
 })
 
@@ -770,8 +769,7 @@ test_that("a role with no model chosen thinks only if the provider's fast defaul
   expect_false(rca_role_thinks(CFG, list(provider = "mistral")))           # default thinks, but a fast model is used
   expect_true(rca_role_thinks(CFG, list(provider = "glm", model = "glm-5.4")))
   expect_false(rca_role_thinks(CFG, list(provider = "")))
-  cfg1 <- CFG; i <- which(vapply(cfg1$providers, function(p) p$id, "") == "deepseek")
-  cfg1$providers[[i]]$thinking_models <- as.list(provider_models(cfg1, "deepseek")$models)   # every model thinks
+  cfg1 <- cfg_thinks(CFG, "deepseek", TRUE)                                # every model thinks
   expect_true(rca_role_thinks(cfg1, list(provider = "deepseek")))
   budgets <- numeric(0); orig <- get("llm_json", envir = globalenv())
   assign("llm_json", function(cfg, provider_id, messages, api_key, max_tokens = 4000, ...) {

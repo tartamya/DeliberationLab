@@ -178,7 +178,14 @@ META_MAX_TOKENS <- 6000L
 # the UI; not a substitute for a real tokenizer.
 llm_count_tokens <- function(text) {
   if (is.null(text) || length(text) == 0) return(0L)
-  as.integer(ceiling(nchar(paste(text, collapse = " ")) / 4))
+  txt <- paste(text, collapse = " ")
+  # Tokens per character by script (R/tme_estimate.R's priors): Devanagari takes
+  # about 2.4 times the tokens of English per character; counting every script
+  # as characters / 4 under-counted Marathi and Hindi prompts, weakening the
+  # context-window check and the output clamp (found 2026-12-27).
+  r <- if (exists("tme_script", mode = "function") && exists("TME_ESTIMATE_DEFAULTS"))
+    tryCatch(TME_ESTIMATE_DEFAULTS$tokens_per_char[[tme_script(txt)]], error = function(e) NULL) else NULL
+  as.integer(ceiling(nchar(txt) * (r %||% 0.25)))
 }
 
 # ---- Handler: OpenAI-compatible chat ---------------------------------------
@@ -726,7 +733,7 @@ llm_chat <- function(cfg, provider_id, messages, api_key,
                 level = prov$tme_level %||% NA_character_, json = json, settings = rset,
                 local = grepl("^https?://(localhost|127[.]0[.]0[.]1)", prov$endpoint %||% ""),
                 cost = function(r) { u <- r$usage; if (!is.list(u) || !length(u)) return(NA_real_)
-                  tryCatch(llm_cost(cfg$pricing, model, num(u$prompt_tokens), num(u$completion_tokens), num(u$cached_prompt_tokens)),
+                  tryCatch(llm_cost(cfg$pricing, model, num(u$prompt_tokens), num(u$completion_tokens), num(u$cached_prompt_tokens), provider_id),
                            error = function(e) NA_real_) })
     first <- res
     res <- tryCatch(tme_recover(res, ctx), error = function(e) { first$tme_error <- conditionMessage(e); first })
@@ -755,11 +762,6 @@ llm_chat <- function(cfg, provider_id, messages, api_key,
   res
 }
 
-# Convenience: the model list for a provider (for UI dropdowns).
-llm_model_list <- function(cfg, provider_id) {
-  prov <- provider_by_id(cfg, provider_id)
-  if (is.null(prov)) character(0) else unlist(prov$models)
-}
 
 # Effective output-token budget: `requested` clamped to the provider's optional
 # `max_tokens` ceiling from providers.json (if that field is set and numeric).
@@ -822,25 +824,17 @@ grown_output_tokens <- function(cfg, provider_id, budget, input_tokens = 0, mode
 #' 2026-12-25). Actual costs come from llm_cost() below.
 model_price <- function(cfg, provider_id, model = NULL) {
   m <- model %||% meta_default_model(cfg, provider_id)
-  p <- cfg$pricing$models[[m %||% ""]] %||% cfg$pricing[["_default"]] %||% list(input = 1, output = 3)
-  fee <- suppressWarnings(as.numeric(p$request %||% 0)); if (length(fee) != 1 || is.na(fee)) fee <- 0
-  list(model = m, input = as.numeric(p$input %||% 1), output = as.numeric(p$output %||% 3), fee = fee)
+  r <- usage_rates(cfg$pricing %||% list(), m, provider_id)          # one lookup: local providers are free
+  list(model = m, input = r$input, output = r$output, fee = r$request)
 }
 #' Dollars for one call at those prices (the request fee included).
 price_usd <- function(pr, tin, tout) (tin * pr$input + tout * pr$output) / 1e6 + pr$fee
 
-llm_cost <- function(pricing, model, prompt_tokens, completion_tokens, cached_prompt_tokens = 0) {
+llm_cost <- function(pricing, model, prompt_tokens, completion_tokens, cached_prompt_tokens = 0, provider = NULL) {
+  # One formula (usage_ledger.R, .cost_at_rates) and one rate lookup (usage_rates)
+  # for the ledger, the estimates and the recovery cap (merged 2026-12-27).
   if (is.null(pricing)) return(NA_real_)
-  rate <- NULL
-  if (!is.null(model) && !is.na(model)) rate <- pricing$models[[model]]
-  rate <- rate %||% pricing[["_default"]] %||% list(input = 0, output = 0)
-  pt <- if (is.null(prompt_tokens) || is.na(prompt_tokens)) 0 else as.numeric(prompt_tokens)
-  ct <- if (is.null(completion_tokens) || is.na(completion_tokens)) 0 else as.numeric(completion_tokens)
-  req_fee <- suppressWarnings(as.numeric(rate$request %||% 0)); if (is.na(req_fee)) req_fee <- 0
-  cp <- suppressWarnings(as.numeric(cached_prompt_tokens %||% 0)); if (length(cp) != 1 || is.na(cp)) cp <- 0
-  cp <- min(cp, pt)
-  cached_rate <- rate$cached_input %||% rate$input %||% 0           # no cached price published: full rate
-  ((pt - cp) * (rate$input %||% 0) + cp * cached_rate + ct * (rate$output %||% 0)) / 1e6 + req_fee
+  .cost_at_rates(usage_rates(pricing, model, provider), prompt_tokens, completion_tokens, cached_prompt_tokens)
 }
 
 # ---- Models a provider can actually serve -----------------------------------
@@ -891,8 +885,20 @@ provider_models <- function(cfg, provider_id, fetch = .fetch_model_ids) {
 #' provider's `thinking_models` list in providers.json.
 model_thinks <- function(cfg, provider_id, model) {
   prov <- provider_by_id(cfg, provider_id %||% "")
-  !is.null(prov) && length(model) == 1 && !is.na(model) &&
-    model %in% unlist(prov$thinking_models %||% list(), use.names = FALSE)
+  if (is.null(prov) || length(model) != 1 || is.na(model)) return(FALSE)
+  # One answer for the whole app (2026-12-27): the model's capability record,
+  # from its provider's documentation, when it has one (R/tme_registry.R);
+  # otherwise providers.json `thinking_models`. The two used to disagree for 14
+  # models, so the model lists and the reasoning settings told different stories.
+  cap <- if (exists("tme_capability", mode = "function")) tryCatch(tme_capability(cfg, provider_id, model), error = function(e) NULL)
+  if (isTRUE(cap$verified)) return(isTRUE(cap$thinks_by_default))
+  model %in% unlist(prov$thinking_models %||% list(), use.names = FALSE)
+}
+#' Found slow in practice (providers.json `thinking_models`): the model lists say
+#' "slow", and a timeout says to choose another model.
+model_slow <- function(cfg, provider_id, model) {
+  prov <- provider_by_id(cfg, provider_id %||% "")
+  !is.null(prov) && length(model) == 1 && !is.na(model) && model %in% unlist(prov$thinking_models %||% list(), use.names = FALSE)
 }
 
 #' Model choices for the one-off structured jobs (Topic Finder, Workbench
@@ -904,9 +910,14 @@ meta_model_choices <- function(cfg, provider_id, fetch = .fetch_model_ids) {
   m <- provider_models(cfg, provider_id, fetch = fetch)$models
   if (!length(m)) return(list(choices = character(0), selected = character(0)))
   thinks <- vapply(m, function(x) model_thinks(cfg, provider_id, x), logical(1))
+  slow <- vapply(m, function(x) model_slow(cfg, provider_id, x), logical(1))
   fast <- m[!thinks]
-  list(choices = stats::setNames(m, ifelse(thinks, paste0(m, "  (thinks: slow)"), m)),
-       selected = if (length(fast)) fast[1] else m[1])
+  # A model that does not think, else -- when every model of the provider thinks
+  # (Claude, Gemini, Grok) -- the provider's own default, never just the first
+  # listed (that would make grok-4.7, which timed out on these jobs, the default).
+  dm <- provider_by_id(cfg, provider_id)$default_model %||% ""
+  list(choices = stats::setNames(m, ifelse(slow, paste0(m, "  (thinks: slow)"), ifelse(thinks, paste0(m, "  (thinks)"), m))),
+       selected = if (length(fast)) fast[1] else if (dm %in% m) dm else m[1])
 }
 
 #' The model to use for a structured meta call when none was chosen: the
