@@ -402,6 +402,7 @@ ui <- page_navbar(
       textAreaInput("prob_text", "The problem, in your own words", rows = 3, width = "100%",
                     placeholder = "e.g. Our rural clinics keep losing vaccines because the power is unreliable."),
       textAreaInput("prob_background", "Background (optional): context, numbers, constraints you already know", rows = 4, width = "100%"),
+      uiOutput("prob_origin_note"),
       div(class = "small", style = "margin:-6px 0 8px 0;", actionLink("prob_from_topic", "Copy the Planner's topic and background here")),
       layout_columns(col_widths = c(3, 3, 6),
         selectInput("prob_drafter", "Drafter (defines it)", choices = NULL),
@@ -492,6 +493,7 @@ ui <- page_navbar(
           DTOutput("tf_issues"),
           br(),
           actionButton("tf_save", "Save selected as debate topics", class = "btn-sm btn-primary"),
+          actionButton("tf_define", "Define this problem", icon = icon("crosshairs"), class = "btn-sm"),
           actionButton("tf_restructure", "Suggest structures again", class = "btn-sm"),
           actionButton("tf_report_save", "Save PDF report", icon = icon("file-pdf"), class = "btn-sm"),
           downloadButton("tf_report_dl", "Download PDF report", class = "btn-sm"),
@@ -506,10 +508,12 @@ ui <- page_navbar(
       card_body(
         fillable = FALSE,
         helpText("Saved topics are kept across sessions. 'Use as debate topic' fills the Planner's ",
-                 "topic and problem details, then opens the Planner."),
+                 "topic and problem details, then opens the Planner. 'Define this problem' (here or on a ranked issue) ",
+                 "sends one issue to the Problem tab first, to be defined precisely before it is debated."),
         DTOutput("tf_bank"),
         br(),
         actionButton("tf_use", "Use as debate topic", class = "btn-sm btn-primary"),
+        actionButton("tf_define_bank", "Define this problem", icon = icon("crosshairs"), class = "btn-sm"),
         actionButton("tf_delete", "Delete selected", class = "btn-sm btn-danger")
       )
     )
@@ -2256,6 +2260,60 @@ server <- function(input, output, session) {
     go_tab("Planner")
     showNotification(paste0("Planner topic and problem details now hold the saved topic.", applied),
                      type = "message", duration = 10)
+  })
+
+  # ---- Define this problem: a Topic Finder issue to the Problem tab (2026-12-26) ----
+  # The issue becomes the problem text; why it matters, the case for and against
+  # and the checked source passage become its background, so the analysis starts
+  # from the document's evidence. The definition records where it came from.
+  tf_define_fill <- function(x) {
+    updateTextAreaInput(session, "prob_text", value = x$text)
+    updateTextAreaInput(session, "prob_background", value = x$background)
+    rv$prob_origin <- c(x$origin, list(text = x$text))   # the text: the note and the analysis check it is still this problem
+    go_tab("Problem")
+    log_event("INFO", paste0("Topic Finder issue sent to the Problem tab: \"", substr(x$text, 1, 80), "\"",
+                             if (nzchar(x$origin$document %||% "")) paste0(" (", x$origin$document, ")") else "", "."))
+    showNotification("The issue is now the Problem tab's problem, with why it matters, the case for and against and the source passage as background. Check them, then press Analyse the problem.",
+                     type = "message", duration = 10)
+  }
+  tf_define <- function(row, doc = "") {
+    x <- tf_issue_to_problem(row, doc)
+    if (is.null(x)) return(step_block("This issue has no text to define."))
+    cur <- trimws(isolate(input$prob_text) %||% "")
+    if (nzchar(cur) && !identical(.prob_norm(cur), .prob_norm(x$text))) {
+      rv$tf_define_pending <- x
+      showModal(modalDialog(title = "Replace the Problem tab's problem?", easyClose = TRUE,
+        tags$p("The Problem tab holds another problem:"), tags$blockquote(substr(cur, 1, 300)),
+        tags$p("Its text and background will be replaced by this issue. A definition you saved stays saved."),
+        footer = tagList(modalButton("Cancel"), actionButton("tf_define_confirm", "Replace", class = "btn-danger"))))
+      return(invisible())
+    }
+    tf_define_fill(x)
+  }
+  observeEvent(input$tf_define, {
+    iss <- tf$issues; sel <- input$tf_issues_rows_selected
+    if (is.null(iss) || nrow(iss) == 0) return(step_block("Extract the debatable issues first.", c("Topic Finder: upload a document, then Extract debatable issues.")))
+    sel <- sel[sel >= 1 & sel <= nrow(iss)]
+    if (length(sel) != 1) { showNotification("Select exactly one issue to define.", type = "warning"); return() }
+    tf_define(iss[sel, , drop = FALSE], tf$doc_name %||% "")
+  })
+  observeEvent(input$tf_define_bank, {
+    b <- tf$bank; sel <- input$tf_bank_rows_selected
+    if (nrow(b) == 0) return(step_block("There are no saved debate topics yet.", c("Topic Finder: extract issues and save the ones you want.")))
+    sel <- sel[sel >= 1 & sel <= nrow(b)]
+    if (length(sel) != 1) { showNotification("Select exactly one saved topic to define.", type = "warning"); return() }
+    tf_define(b[sel, , drop = FALSE])
+  })
+  observeEvent(input$tf_define_confirm, {
+    removeModal(); x <- rv$tf_define_pending; rv$tf_define_pending <- NULL
+    if (!is.null(x)) tf_define_fill(x)
+  })
+  output$prob_origin_note <- renderUI({
+    # the hand-off just made, else the origin a loaded definition carries
+    o <- rv$prob_origin %||% (if (!is.null(rv$prob[["origin"]])) c(rv$prob[["origin"]], list(text = rv$prob$original)))
+    if (is.null(o)) return(NULL)
+    if (!identical(.prob_norm(input$prob_text %||% ""), .prob_norm(o$text %||% ""))) return(NULL)   # edited into another problem
+    p(class = "small text-muted", style = "margin-top:-6px;", icon("file-lines"), " ", prob_origin_line(o))
   })
 
   observeEvent(input$tf_delete, {
@@ -6198,8 +6256,12 @@ server <- function(input, output, session) {
     if (!nzchar(rl$drafter$provider)) { showNotification("Choose a drafter that has a key.", type = "warning"); return() }
     sec <- bg_keys_roles(rl)
     p <- prob_new(txt, input$prob_background %||% "")
+    # Sent from the Topic Finder and not edited into another problem: say so on the record.
+    if (!is.null(rv$prob_origin) && identical(.prob_norm(rv$prob_origin$text %||% ""), .prob_norm(txt)))
+      p[["origin"]] <- rv$prob_origin[setdiff(names(rv$prob_origin), "text")]
     old <- rv$prob                                         # the same problem analysed again: one record, one log, one name
     if (prob_present(old) && identical(.prob_norm(old$original), .prob_norm(txt))) {
+      p[["origin"]] <- p[["origin"]] %||% old[["origin"]]   # [[ ]]: $ would partially match "original"
       p$iterations <- old$iterations; p$name <- old$name; p$answered <- old$answered; p$used <- old$used
       p$used_statement <- old$used_statement; p$analysis <- old$analysis   # (the analysis is replaced when the job finishes)
       p$structure <- old$structure                                         # kept; marked out of date if the underlying problem changes

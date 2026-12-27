@@ -807,3 +807,27 @@ save_topic_report <- function(root, info, html, text, n_issues) {
     stringsAsFactors = FALSE)), error = function(e) NULL)
   list(folder = folder, file = file, method = method)
 }
+
+# ---- Define this problem: an issue to the Problem tab (2026-12-26) ------------------------------
+
+#' A ranked issue or a saved topic as the Problem tab's input: the issue as the
+#' problem text; why it matters, the case for and against and the source passage
+#' (with the document's name, and a warning if the passage was not found in it)
+#' as background; and where it came from. NULL when the issue has no text.
+tf_issue_to_problem <- function(row, doc = "") {
+  r <- as.list(row)
+  one <- function(k) { v <- r[[k]]; if (is.null(v) || !length(v) || is.na(v[1])) "" else trimws(as.character(v[1])) }
+  text <- one("proposition"); if (!nzchar(text)) text <- one("topic"); if (!nzchar(text)) text <- one("title")
+  if (!nzchar(text)) return(NULL)
+  src <- one("source"); if (!nzchar(src)) src <- trimws(doc %||% "")
+  found <- r$quote_found; found <- if (is.null(found) || !length(found) || is.na(found[1])) NA else isTRUE(as.logical(found[1]))
+  bg <- c(
+    if (nzchar(one("why"))) paste0("Why it matters: ", one("why")),
+    if (nzchar(one("side_for"))) paste0("Case for: ", one("side_for")),
+    if (nzchar(one("side_against"))) paste0("Case against: ", one("side_against")),
+    if (nzchar(one("quote"))) paste0("From the source document", if (nzchar(src)) paste0(" (", src, ")") else "", ": \"", one("quote"), "\"",
+                                     if (identical(found, FALSE)) " [this passage could not be found in the document -- verify it]" else ""))
+  list(text = text, background = paste(bg, collapse = "\n"),
+       origin = list(source = "Topic Finder", document = src, issue = if (nzchar(one("title"))) one("title") else text,
+                     rank = suppressWarnings(as.integer(one("rank"))), quote_found = found, at = format(Sys.time(), "%Y-%m-%d %H:%M")))
+}

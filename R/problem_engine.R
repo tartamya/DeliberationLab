@@ -479,6 +479,7 @@ prob_html <- function(p) {
     "<h2>Problem statement</h2><p style='font-size:1.15em'><b>", html_esc(a$statement), "</b></p>",
     if (length(a$flags)) paste0("<p style='color:#B26A00'>", paste(html_esc(a$flags), collapse = "<br>"), "</p>") else "",
     "<p class='doc-meta'>Original: &ldquo;", html_esc(p$original), "&rdquo;</p>",
+    if (!is.null(p[["origin"]])) paste0("<p class='doc-meta'>", html_esc(prob_origin_line(p[["origin"]])), "</p>") else "",   # [[ ]]: $ would match "original"
     if (nzchar(trimws(p$background %||% ""))) paste0("<p class='doc-meta'>Background: ", html_esc(p$background), "</p>") else "",
     if (nzchar(p$name %||% "")) paste0("<p class='doc-meta'>Saved as &ldquo;", html_esc(p$name), "&rdquo;, ", length(p$iterations %||% list()), " round(s)</p>") else "",
     prob_qa_html(p),   # the Clarify questions and answers (the user's request, 2026-12-25)
@@ -638,4 +639,13 @@ prob_linked_invention <- function(p, text) {
   prob_analysed(p) && !is.null(p$used$invention) &&
     identical(trimws(text %||% ""), trimws(p$used$invention$text %||% "")) &&
     identical(prob_use_state(p, "invention"), "current")
+}
+
+#' Where a definition came from, in a line ("From the Topic Finder: issue 3,
+#' "...", in report.pdf").
+prob_origin_line <- function(o) {
+  if (is.null(o)) return("")
+  rk <- suppressWarnings(as.integer(o$rank %||% NA))
+  paste0("From the ", o$source %||% "Topic Finder", ": ", if (length(rk) == 1 && !is.na(rk)) paste0("issue ", rk, ", ") else "",
+         "\u201c", o$issue %||% "", "\u201d", if (nzchar(o$document %||% "")) paste0(", in ", o$document) else "", ".")
 }

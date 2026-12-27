@@ -231,6 +231,17 @@ Forge, Adversarial Scrutiny.
 
 ## What the problem definition does downstream
 
+**From the Topic Finder to the Problem tab.** "Define this problem" (under the
+ranked issues, and under the saved debate topics) sends one issue to the
+Problem tab before it is debated: the issue becomes the problem text, and why
+it matters, the case for and against and the source passage -- with the
+document's name, and a warning if the passage was not found in it -- become the
+background, so the analysis starts from the document's evidence. If the Problem
+tab already holds another problem, it asks before replacing it. The definition
+records where it came from ("From the Topic Finder: issue 3, ... in
+water_plan.pdf"), on the tab and in its PDF, as long as the text is not edited
+into another problem.
+
 The Problem tab's definition, once sent on (2026-12-26):
 
 * **The debate's settings follow the recommended method.** "Use for the debate"
