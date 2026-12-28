@@ -61,23 +61,27 @@ Cause apply the same rules whatever the objective.
 The **sidebar** is always visible: active providers, the provider for the
 planner/moderator/synthesis calls, debate mode, moderator, objective, rounds,
 max tokens, temperature, reasoning effort, response language, auto-stop,
-caching, and **Run Deliberation** / **Stop**. The tabs, in working order:
+caching, and **Run Deliberation** / **Stop**. The tabs, in working order (find and define, prepare, debate, diagnose and solve, deliver; then the checks and settings):
 
 | Tab | What you do there |
 |---|---|
-| **Home** | Save, load and delete debates (selecting a saved debate loads it) |
+| **Home** | Project status; **Start a new problem**; save, load and delete debates (selecting a saved debate loads it) |
 | **Topic Finder** | Upload a PDF, Word (`.docx`) or text file; get up to 5–20 debatable issues ranked by importance, as a list or a **dependency map**; save issues as debate topics, or save the map for the Workbench |
+| **Problem** | Define a messy problem precisely (symptoms, scope, criteria, assumptions, approach), then **Use for the debate** |
 | **Workbench** | Run a saved dependency map bottom-up: one debate per question, in resolution order, each verdict fed to the debates that depend on it |
-| **Planner** | Topic, problem details, debate title, panel design, critical rules; **Run Planner**, then **Build participants from plan** and **Apply recommended mode/moderator** |
+| **Planner** | Topic, problem details, debate title, panel design, critical rules; **Run Planner**, then **Build participants from plan** and **Apply recommended mode/moderator**; untick any of the plan's **discussion dimensions** |
 | **Participants** | Edit agents, their providers and per-participant rules; manage the role library |
-| **Dimensions** | Review the aspects of the question the debate must weigh |
 | **Debate Setup** | Model per provider, run summary, run log |
-| **Prompt Preview** | See the exact prompt each agent will receive before spending anything |
 | **Live Debate** | Transcript and live cost card |
-| **Knowledge Graph** | Claims, evidence and support/contradiction links; GraphML and CSV export |
-| **Consensus** | Generate the synthesis; **Run Integrity** and **Debate Quality** cards |
+| **Knowledge Graph** | The moderator's notes after each round: claims, evidence and links, as a graph or an argument map; GraphML, CSV and map export |
+| **Consensus** | Generate the synthesis; the argument map and position matrix; claim adjudication; **Run Integrity** and **Debate Quality** cards |
+| **Root Cause** | The debate's effects and their root causes: analyst, challenger and judge, under fixed rules |
+| **Invention** | Generate and test ideas for the problem: seats, methods, prior art, votes and a shortlist |
 | **Export** | Transcript as PDF / TXT / JSON or a chosen format; save every report to `reports/` |
-| **Settings** | Keys, key testing, response cache |
+| **Prompt Preview** | See the exact prompt each agent will receive before spending anything |
+| **Tokens** and **Call timings** | The debate's token budget and warnings; how long each call took |
+| **Billing** | Fees per stage, the author and the client, printed on the reports |
+| **Settings** | Keys, key testing, response cache, which tabs to show |
 
 **Build participants from plan assigns providers round-robin.** Check every
 seat on the Participants tab afterwards — a Source Auditor on a provider that

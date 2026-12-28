@@ -168,8 +168,8 @@ test_that("the tab: analyse in the background, answer, edit, refine and use", {
   })
 })
 
-test_that("the Problem tab is a known tab, shown to everyone, after Home", {
-  expect_equal(APP_TABS[2], "Problem")
+test_that("the Problem tab is a known tab, shown to everyone, after the Topic Finder", {
+  expect_equal(APP_TABS[2:3], c("Topic Finder", "Problem"))   # find, then define (tab order 2026-12-28)
   expect_true("Problem" %in% TABS_ADDED_LATER); expect_true("Problem" %in% TAB_PRESETS$debate)
   expect_equal(timing_stage(data.frame(call_type = "problem: challenger", round = NA, stringsAsFactors = FALSE)), "Problem")
   expect_true("problem definition" %in% get("PREP_CALL_TYPES", envir = load_app_env()))

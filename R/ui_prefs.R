@@ -8,9 +8,12 @@
 # =============================================================================
 
 # Every tab of the navbar, in order (their titles are also their ids).
-APP_TABS <- c("Home", "Problem", "Topic Finder", "Invention", "Workbench", "Planner", "Participants", "Dimensions",
-              "Debate Setup", "Prompt Preview", "Live Debate", "Knowledge Graph", "Consensus", "Root Cause", "Export",
-              "Call timings", "Tokens", "Billing", "Settings")
+# In the order of the work (2026-12-28): discover and define, prepare, debate,
+# diagnose and solve, deliver; then the checks and the settings. Dimensions is
+# a card on the Planner tab now.
+APP_TABS <- c("Home", "Topic Finder", "Problem", "Workbench", "Planner", "Participants", "Debate Setup", "Live Debate",
+              "Knowledge Graph", "Consensus", "Root Cause", "Invention", "Export", "Prompt Preview", "Tokens",
+              "Call timings", "Billing", "Settings")
 # Tabs added after a prefs file could have been saved without them. A file
 # records the tabs that existed when it was saved (known_tabs); one written
 # before that field existed knew every tab except these. A tab the file did not
@@ -25,7 +28,7 @@ OPTIONAL_TABS <- setdiff(APP_TABS, ALWAYS_TABS)
 TAB_PRESETS <- list(
   all = OPTIONAL_TABS,
   none = character(0),                         # only Home and Settings remain
-  debate = c("Problem", "Planner", "Participants", "Dimensions", "Debate Setup", "Prompt Preview", "Live Debate",
+  debate = c("Problem", "Planner", "Participants", "Debate Setup", "Prompt Preview", "Live Debate",
              "Knowledge Graph", "Consensus", "Root Cause", "Export", "Billing"),
   invention = c("Invention", "Billing"))          # Billing: its fees and author go on every stage's reports
 

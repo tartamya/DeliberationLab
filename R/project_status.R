@@ -100,15 +100,15 @@ project_status <- function(s) {
            if (is.null(pl)) "Run the Planner first, then build the participants from the plan." else "Build the participants from the plan (Planner tab), or compose them on the Participants tab.")
 
   # 7 -- Dimensions and debate setup (settings: always have values)
-  # NULL = the Dimensions tab never opened: the debate uses all the plan's
+  # NULL = the dimension tick-boxes never drawn: the debate uses all the plan's
   # dimensions (as dimensions_txt() in app.R); character(0) = all unticked.
   dims <- s$active_dimensions
   all_plan <- is.null(dims)
   if (all_plan) dims <- vapply(pl$dimensions %||% list(), function(d) as.character(d$name %||% ""), "")
-  add("dimensions", "Dimensions", "Dimensions", TRUE, if (length(dims)) "done" else "not done yet",
+  add("dimensions", "Dimensions", "Planner", TRUE, if (length(dims)) "done" else "not done yet",
       if (length(dims)) paste0(if (all_plan) paste0("All ", length(dims), " of the plan's dimensions: ") else paste0(.ps_n(length(dims), "dimension"), " active: "),
                                .ps_short(paste(dims, collapse = ", "), 140))
-      else if (is.null(pl)) "Set by the Planner (or tick them on the Dimensions tab)." else "No dimension is active: tick at least one.")
+      else if (is.null(pl)) "Set by the Planner (untick any on the Planner tab)." else "No dimension is active: tick at least one (Planner tab).")
   add("setup", "Debate setup", "Debate Setup", TRUE, if (nzchar(s$mode %||% "")) "done" else "not done yet",
       paste0("Mode: ", s$mode %||% "-", "; moderator: ", s$moderator %||% "-", "; objective: ", s$objective %||% "-", "; ", .ps_n(as.integer(s$n_rounds %||% 0L), "round")))
 
@@ -161,8 +161,14 @@ project_status <- function(s) {
       if (inherits(s$saved_at, "POSIXt")) paste0("Saved as \u201c", s$saved_as %||% "", "\u201d, ", .ps_when(s$saved_at)) else "Not saved yet (Saved debates, below).")
   add("reports", "Report bundle", "Export", FALSE, if (inherits(s$reports_at, "POSIXt")) "done" else "not done yet",
       if (inherits(s$reports_at, "POSIXt")) paste0("Written ", .ps_when(s$reports_at)) else "Not written yet in this session (Export tab).")
-  do.call(rbind, rows)
+  out <- do.call(rbind, rows)
+  # In the order of the tabs (2026-12-28): find and define, prepare, debate,
+  # diagnose and solve, deliver.
+  out <- out[order(match(out$key, PS_ORDER)), , drop = FALSE]; rownames(out) <- NULL
+  out
 }
+PS_ORDER <- c("topics", "problem", "topic", "planner", "dimensions", "panel", "setup", "debate", "kg", "consensus",
+              "claims", "amap", "rca", "invention", "saved", "reports")
 
 #' The first required step not done (or out of date), NULL when all are done.
 project_next_step <- function(st) {

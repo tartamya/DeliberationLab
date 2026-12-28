@@ -6,8 +6,9 @@ ps_detail <- function(st, key) st$detail[st$key == key]
 
 test_that("an empty project: the required steps are not done, the optional ones not used; the topic is next", {
   st <- project_status(list())
-  expect_equal(st$key, c("problem", "topics", "invention", "topic", "planner", "panel", "dimensions", "setup", "debate",
-                         "claims", "kg", "consensus", "amap", "rca", "saved", "reports"))
+  expect_equal(st$key, c("topics", "problem", "topic", "planner", "dimensions", "panel", "setup", "debate",   # the tabs' order (2026-12-28)
+                         "kg", "consensus", "claims", "amap", "rca", "invention", "saved", "reports"))
+  expect_equal(st$tab[st$key == "dimensions"], "Planner")                                    # a card on the Planner tab now
   expect_true(all(st$state[st$required] == "not done yet"))
   expect_true(all(st$state[st$key %in% c("problem", "topics", "invention", "claims", "rca")] == "not used"))
   expect_equal(project_next_step(st)$key, "topic")
@@ -75,7 +76,8 @@ test_that("the status as HTML and text, in the 'Step .... state' style", {
   expect_match(h, "next: Planner", fixed = TRUE); expect_match(h, "Shiny.setInputValue('ps_go', 'Planner'", fixed = TRUE)
   expect_match(h, "class='ps-dots'", fixed = TRUE)
   tx <- project_status_text(st)
-  expect_match(tx[1], "^Problem definition \\.{3,} not used\n    Optional")
+  expect_match(tx[st$key == "problem"], "^Problem definition \\.{3,} not used\n    Optional")
+  expect_match(tx[1], "^Topic finding \\.{3,} not used")
   expect_match(tx[st$key == "planner"], "^Planner \\.{3,} not done yet")
   expect_match(project_status_html(project_status(list())), "Current debate (not saved)", fixed = TRUE)
 })

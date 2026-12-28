@@ -393,70 +393,6 @@ ui <- page_navbar(
     )
   ),
 
-  # ---- Problem (R/problem_engine.R; the user's design, 2026-12-25) -----------
-  # Define the problem before debating it. Works on its own draft: nothing
-  # reaches the Planner until "Use for the debate".
-  nav_panel(
-    "Problem", icon = icon("crosshairs"),
-    card(card_header("Problem definition and analysis"), card_body(fillable = FALSE,
-      p(class = "text-muted", "Define the problem precisely before it is debated: what is ambiguous in it, what it takes for granted, ",
-        "which complaints are symptoms of a deeper problem, what is in and out of scope, and how success would be measured. ",
-        "One model drafts the definition, a second checks it, and the first revises it; fixed rules then check the quotes and ",
-        "whether each success criterion can be measured. Nothing changes elsewhere until you press 'Use for the debate'."),
-      # Saved definitions (problems/): defining a problem takes several rounds,
-      # so a definition is saved, reopened and refined over time.
-      layout_columns(col_widths = c(6, 6),
-        div(selectInput("prob_saved", "Saved problem definitions", choices = NULL, width = "100%"),
-            actionButton("prob_load", "Open", icon = icon("folder-open"), class = "btn-sm"),
-            actionButton("prob_delete", "Delete", class = "btn-sm btn-outline-danger")),
-        div(textInput("prob_save_name", "Save this definition as", width = "100%", placeholder = "blank = the first words of the statement"),
-            actionButton("prob_save", "Save", icon = icon("floppy-disk"), class = "btn-sm btn-primary"),
-            uiOutput("prob_save_status", inline = TRUE))),
-      hr(),
-      h5("1. Your problem"),
-      textAreaInput("prob_text", "The problem, in your own words", rows = 3, width = "100%",
-                    placeholder = "e.g. Our rural clinics keep losing vaccines because the power is unreliable."),
-      textAreaInput("prob_background", "Background (optional): context, numbers, constraints you already know", rows = 4, width = "100%"),
-      uiOutput("prob_origin_note"),
-      div(class = "small", style = "margin:-6px 0 8px 0;", actionLink("prob_from_topic", "Copy the Planner's topic and background here")),
-      layout_columns(col_widths = c(3, 3, 6),
-        selectInput("prob_drafter", "Drafter (defines it)", choices = NULL),
-        selectInput("prob_challenger", "Challenger (checks it)", choices = NULL),
-        div(style = "padding-top: 1.9rem;", actionButton("prob_run", "Analyse the problem", class = "btn-primary"),
-            uiOutput("prob_estimate", inline = TRUE))),
-      uiOutput("prob_job_status_run"),
-      hr(),
-      h5("2. Clarify"),
-      uiOutput("prob_clarify"),
-      uiOutput("prob_job_status_refine"),
-      hr(),
-      h5("3. Analysis"),
-      p(class = "small text-muted", "Every table can be edited: click a cell to change it, empty its first cell to remove the row. ",
-        "Your edits are kept, the rules are applied again, and Refine works from them."),
-      uiOutput("prob_analysis_head"),
-      h6("Symptoms observed"), DTOutput("prob_symptoms"), actionLink("prob_add_symptoms", "Add a symptom"),
-      h6(style = "margin-top:14px;", "Scope"), DTOutput("prob_scope"), actionLink("prob_add_scope", "Add a scope item"),
-      uiOutput("prob_scope_extra"),
-      h6(style = "margin-top:14px;", "Success criteria"), DTOutput("prob_criteria"), actionLink("prob_add_criteria", "Add a criterion"),
-      h6(style = "margin-top:14px;", "Hidden assumptions"), DTOutput("prob_assumptions"), actionLink("prob_add_assumptions", "Add an assumption"),
-      hr(),
-      # The Structure step (R/problem_structure.R; the user's design, 2026-12-26)
-      h5("4. Structure and framing"),
-      p(class = "small text-muted", "What kind of problem this is and why it is hard: options that cannot be compared on one scale, ",
-        "values in conflict, evidence that cannot decide, strategic interaction, feedback, or a question that is itself badly posed ",
-        "(config/problem_taxonomy.json). The drafter diagnoses, the challenger adds what was missed and disputes what was ",
-        "over-claimed, and every type must quote the words that show it. Each type is a hypothesis: confirm or reject it. The kind ",
-        "of task and the types suggest a method and the debate settings it suits; 'Use for the debate' sends them with the definition."),
-      div(actionButton("pst_run", "Diagnose the structure", icon = icon("shapes"), class = "btn-sm btn-primary"),
-          uiOutput("pst_estimate", inline = TRUE)),
-      uiOutput("prob_job_status_structure"),
-      uiOutput("pst_view"),
-      hr(),
-      h5("5. Precise problem statement"),
-      uiOutput("prob_statement_ui")
-    ))
-  ),
-
   # ---- Topic Finder -------------------------------------------------------
   # Document -> ten ranked, debatable issues -> a saved bank of debate topics.
   # Sits before the Planner because it feeds it: "Use as debate topic" fills
@@ -534,105 +470,68 @@ ui <- page_navbar(
     )
   ),
 
-  # ---- Invention ----------------------------------------------------------
-  # The Invention Engine, phase 1 (R/invention_engine.R; design in
-  # docs/Invention_Engine_Design.md): widen out -- many ideas from different
-  # seats, with structured methods -- then narrow down: merge duplicates, check
-  # the literature for prior art, seats vote (never for their own), and the
-  # rules build the shortlist. Its record (`inv`) is separate from debates.
+  # ---- Problem (R/problem_engine.R; the user's design, 2026-12-25) -----------
+  # Define the problem before debating it. Works on its own draft: nothing
+  # reaches the Planner until "Use for the debate".
   nav_panel(
-    "Invention", icon = icon("lightbulb"),
-    layout_columns(
-      col_widths = c(5, 7),
-      card(
-        card_header("1. Kind of invention and problem"),
-        card_body(
-          fillable = FALSE,
-          selectInput("inv_type", "Kind of invention", width = "100%",
-                      choices = c(stats::setNames(inv_type_names(CONFIG), inv_type_names(CONFIG)), "Custom (describe it)" = ".custom")),
-          uiOutput("inv_type_info"),
-          conditionalPanel("input.inv_type == '.custom'",
-            textAreaInput("inv_custom_desc", "Describe the kind of invention", rows = 2, width = "100%",
-                          placeholder = "e.g. a kitchen tool for Indian cooking; a board-game mechanic; a crop-rotation practice"),
-            actionButton("inv_custom_draft", "Draft a profile", class = "btn-sm"),
-            uiOutput("inv_custom_view")),
-          textAreaInput("inv_problem", "The problem", rows = 4, width = "100%",
-                        placeholder = paste("What needs solving, for whom, and why today's answers fall short.",
-                                            "Or leave it empty and attach documents: Draft the brief then frames the problem from them.")),
-          uiOutput("inv_from_problem"),   # the Problem tab's definition (R/problem_engine.R)
-          fileInput("inv_docs", "Documents (optional): papers, complaints, field notes", multiple = TRUE,
-                    accept = c(".pdf", ".docx", ".txt", ".md")),
-          uiOutput("inv_docs_info"),
-          layout_columns(col_widths = c(6, 6),
-            selectInput("inv_provider", "Judge (brief, merging, prior art)", choices = NULL),
-            selectInput("inv_model", "Judge model", choices = NULL)),
-          actionButton("inv_brief_btn", "Draft the brief", class = "btn-primary"),
-          uiOutput("inv_brief_status"),
-          helpText("Or fill in the brief yourself and go straight to step 3.")
-        )
-      ),
-      card(
-        card_header("2. Brief (edit it before generating)"),
-        card_body(fillable = FALSE, uiOutput("inv_brief_ui"))
-      )
-    ),
-    card(
-      card_header("3. Generate and check ideas"),
-      card_body(
-        fillable = FALSE,
-        layout_columns(col_widths = c(6, 2, 2, 2),
-          checkboxGroupInput("inv_providers", "Providers for the seats (seats are spread across them; different models give more different ideas)",
-                             choices = NULL, inline = TRUE),
-          numericInput("inv_n1", "Ideas per seat", 3, min = 1, max = 5),
-          numericInput("inv_n2", "Combined ideas per seat", 2, min = 0, max = 3),
-          numericInput("inv_short", "Shortlist size", 6, min = 2, max = 12)),
-        checkboxInput("inv_online", "Search the literature for prior art (sends search terms to Crossref, Semantic Scholar and, with a key, OpenAlex)",
-                      value = TRUE, width = "100%"),
-        uiOutput("inv_seats_view"),
-        div(style = "margin:4px 0 8px 0;",
-            actionButton("inv_shuffle", "Shuffle providers", icon = icon("shuffle"), class = "btn-sm btn-outline-secondary",
-                         title = "Deal the ticked providers to different seats; each provider keeps its number of seats")),
-        div(actionButton("inv_run", "Generate and check ideas", class = "btn-primary"), uiOutput("inv_estimate", inline = TRUE)),
-        uiOutput("inv_job_status"),
-        tags$details(class = "timing-fold", open = NA,
-          tags$summary("Call timings of this run (live)"),
-          plotlyOutput("inv_timing_plot", height = 250),
-          div(class = "small text-muted", textOutput("inv_timing_line", inline = TRUE), " ",
-              actionLink("go_timings_inv", "Bottlenecks in detail"))),
-        helpText("Your problem and the ideas go to the AI providers chosen here, and search terms go to the literature services. ",
-                 "For something you may want to patent, keep a dated record first, and prefer providers whose terms do not allow ",
-                 "training on your inputs. 'No close match' means not found in the literature searched -- not that the idea is new.")
-      )
-    ),
-    card(
-      card_header("4. Ideas"),
-      card_body(
-        fillable = FALSE,
-        uiOutput("inv_summary"),
-        DTOutput("inv_table"),
-        div(style = "margin-top:6px;",
-            actionButton("inv_toggle", "Add to / remove from shortlist", class = "btn-sm"),
-            downloadButton("inv_pdf", "Report (PDF)", class = "btn-sm"),
-            downloadButton("inv_md", "Report (Markdown)", class = "btn-sm"),
-            downloadButton("inv_csv", "Ideas (CSV)", class = "btn-sm"),
-            actionButton("inv_reset", "New invention run", class = "btn-sm btn-outline-secondary")),
-        # Manual cross-pollination after a run (inv_combine): checked like the run's
-        # ideas, but never voted on -- so unranked; the user shortlists it or not.
-        div(style = "margin-top:10px;padding:8px 10px;border:1px solid #e3e3e3;border-radius:4px;",
-          tags$b("Combine ideas yourself"),
-          helpText("Select 2 to 4 ideas in the table (Ctrl-click or Shift-click) and combine them into one new idea. ",
-                   "It is checked for duplicates and, when the literature search is ticked in step 3, for prior art -- but it is ",
-                   "not voted on, so it stays unranked: shortlist it yourself if you want it. About 3-5 AI calls, a few cents, ",
-                   "1-3 minutes with the search."),
-          layout_columns(col_widths = c(4, 8),
-            selectInput("inv_comb_seat", "Combined by", choices = c("Automatic (a seat that wrote none of them)" = ""), width = "100%"),
-            textInput("inv_comb_note", "Direction (optional)", width = "100%",
-                      placeholder = "e.g. use the sensor of the first with the pricing of the second")),
-          actionButton("inv_combine", "Combine selected ideas", class = "btn-sm btn-primary"),
-          uiOutput("inv_comb_status")),
-        uiOutput("inv_detail")
-      )
-    )
+    "Problem", icon = icon("crosshairs"),
+    card(card_header("Problem definition and analysis"), card_body(fillable = FALSE,
+      p(class = "text-muted", "Define the problem precisely before it is debated: what is ambiguous in it, what it takes for granted, ",
+        "which complaints are symptoms of a deeper problem, what is in and out of scope, and how success would be measured. ",
+        "One model drafts the definition, a second checks it, and the first revises it; fixed rules then check the quotes and ",
+        "whether each success criterion can be measured. Nothing changes elsewhere until you press 'Use for the debate'."),
+      # Saved definitions (problems/): defining a problem takes several rounds,
+      # so a definition is saved, reopened and refined over time.
+      layout_columns(col_widths = c(6, 6),
+        div(selectInput("prob_saved", "Saved problem definitions", choices = NULL, width = "100%"),
+            actionButton("prob_load", "Open", icon = icon("folder-open"), class = "btn-sm"),
+            actionButton("prob_delete", "Delete", class = "btn-sm btn-outline-danger")),
+        div(textInput("prob_save_name", "Save this definition as", width = "100%", placeholder = "blank = the first words of the statement"),
+            actionButton("prob_save", "Save", icon = icon("floppy-disk"), class = "btn-sm btn-primary"),
+            uiOutput("prob_save_status", inline = TRUE))),
+      hr(),
+      h5("1. Your problem"),
+      textAreaInput("prob_text", "The problem, in your own words", rows = 3, width = "100%",
+                    placeholder = "e.g. Our rural clinics keep losing vaccines because the power is unreliable."),
+      textAreaInput("prob_background", "Background (optional): context, numbers, constraints you already know", rows = 4, width = "100%"),
+      uiOutput("prob_origin_note"),
+      div(class = "small", style = "margin:-6px 0 8px 0;", actionLink("prob_from_topic", "Copy the Planner's topic and background here")),
+      layout_columns(col_widths = c(3, 3, 6),
+        selectInput("prob_drafter", "Drafter (defines it)", choices = NULL),
+        selectInput("prob_challenger", "Challenger (checks it)", choices = NULL),
+        div(style = "padding-top: 1.9rem;", actionButton("prob_run", "Analyse the problem", class = "btn-primary"),
+            uiOutput("prob_estimate", inline = TRUE))),
+      uiOutput("prob_job_status_run"),
+      hr(),
+      h5("2. Clarify"),
+      uiOutput("prob_clarify"),
+      uiOutput("prob_job_status_refine"),
+      hr(),
+      h5("3. Analysis"),
+      p(class = "small text-muted", "Every table can be edited: click a cell to change it, empty its first cell to remove the row. ",
+        "Your edits are kept, the rules are applied again, and Refine works from them."),
+      uiOutput("prob_analysis_head"),
+      h6("Symptoms observed"), DTOutput("prob_symptoms"), actionLink("prob_add_symptoms", "Add a symptom"),
+      h6(style = "margin-top:14px;", "Scope"), DTOutput("prob_scope"), actionLink("prob_add_scope", "Add a scope item"),
+      uiOutput("prob_scope_extra"),
+      h6(style = "margin-top:14px;", "Success criteria"), DTOutput("prob_criteria"), actionLink("prob_add_criteria", "Add a criterion"),
+      h6(style = "margin-top:14px;", "Hidden assumptions"), DTOutput("prob_assumptions"), actionLink("prob_add_assumptions", "Add an assumption"),
+      hr(),
+      # The Structure step (R/problem_structure.R; the user's design, 2026-12-26)
+      h5("4. Structure and framing"),
+      p(class = "small text-muted", "What kind of problem this is and why it is hard: options that cannot be compared on one scale, ",
+        "values in conflict, evidence that cannot decide, strategic interaction, feedback, or a question that is itself badly posed ",
+        "(config/problem_taxonomy.json). The drafter diagnoses, the challenger adds what was missed and disputes what was ",
+        "over-claimed, and every type must quote the words that show it. Each type is a hypothesis: confirm or reject it. The kind ",
+        "of task and the types suggest a method and the debate settings it suits; 'Use for the debate' sends them with the definition."),
+      div(actionButton("pst_run", "Diagnose the structure", icon = icon("shapes"), class = "btn-sm btn-primary"),
+          uiOutput("pst_estimate", inline = TRUE)),
+      uiOutput("prob_job_status_structure"),
+      uiOutput("pst_view"),
+      hr(),
+      h5("5. Precise problem statement"),
+      uiOutput("prob_statement_ui")
+    ))
   ),
 
   # ---- Workbench ----------------------------------------------------------
@@ -774,6 +673,16 @@ ui <- page_navbar(
       card(
         card_header("Deliberation plan"),
         card_body(uiOutput("planner_view"))
+      )
+    ),
+    # The dimensions the Planner chose, to untick here (their own tab until
+    # 2026-12-28: they are part of the plan, so they sit with it).
+    card(
+      card_header(icon("layer-group"), " Discussion dimensions"),
+      card_body(
+        p(class = "text-muted small", "The dimensions the Planner chose for this topic. Ticked dimensions are ",
+          "emphasised to every agent during the debate."),
+        uiOutput("dimensions_view")
       )
     )
   ),
@@ -921,19 +830,6 @@ ui <- page_navbar(
     )
   ),
 
-  # ---- Discussion Dimensions ---------------------------------------------
-  nav_panel(
-    "Dimensions", icon = icon("layer-group"),
-    card(
-      card_header("Discussion dimensions"),
-      card_body(
-        p("Dimensions from the plan (or the config library). Checked dimensions are ",
-          "emphasized to every agent during the debate."),
-        uiOutput("dimensions_view")
-      )
-    )
-  ),
-
   # ---- Debate Setup -------------------------------------------------------
   nav_panel(
     "Debate Setup", icon = icon("sliders"),
@@ -968,23 +864,6 @@ ui <- page_navbar(
       card_body(
         uiOutput("run_log_summary"),
         div(class = "run-log", uiOutput("run_log"))
-      )
-    )
-  ),
-
-  # ---- Prompt Preview -----------------------------------------------------
-  nav_panel(
-    "Prompt Preview", icon = icon("eye"),
-    card(
-      card_header("Exact prompt an agent will receive (no API call)"),
-      card_body(
-        layout_columns(
-          col_widths = c(6, 6),
-          selectInput("preview_agent", "Agent", choices = NULL),
-          numericInput("preview_round", "Round", value = 1, min = 1, max = 20)
-        ),
-        h6("SYSTEM"), verbatimTextOutput("preview_system"),
-        h6("USER"), verbatimTextOutput("preview_user")
       )
     )
   ),
@@ -1198,6 +1077,107 @@ ui <- page_navbar(
     )
   ),
 
+  # ---- Invention ----------------------------------------------------------
+  # The Invention Engine, phase 1 (R/invention_engine.R; design in
+  # docs/Invention_Engine_Design.md): widen out -- many ideas from different
+  # seats, with structured methods -- then narrow down: merge duplicates, check
+  # the literature for prior art, seats vote (never for their own), and the
+  # rules build the shortlist. Its record (`inv`) is separate from debates.
+  nav_panel(
+    "Invention", icon = icon("lightbulb"),
+    layout_columns(
+      col_widths = c(5, 7),
+      card(
+        card_header("1. Kind of invention and problem"),
+        card_body(
+          fillable = FALSE,
+          selectInput("inv_type", "Kind of invention", width = "100%",
+                      choices = c(stats::setNames(inv_type_names(CONFIG), inv_type_names(CONFIG)), "Custom (describe it)" = ".custom")),
+          uiOutput("inv_type_info"),
+          conditionalPanel("input.inv_type == '.custom'",
+            textAreaInput("inv_custom_desc", "Describe the kind of invention", rows = 2, width = "100%",
+                          placeholder = "e.g. a kitchen tool for Indian cooking; a board-game mechanic; a crop-rotation practice"),
+            actionButton("inv_custom_draft", "Draft a profile", class = "btn-sm"),
+            uiOutput("inv_custom_view")),
+          textAreaInput("inv_problem", "The problem", rows = 4, width = "100%",
+                        placeholder = paste("What needs solving, for whom, and why today's answers fall short.",
+                                            "Or leave it empty and attach documents: Draft the brief then frames the problem from them.")),
+          uiOutput("inv_from_problem"),   # the Problem tab's definition (R/problem_engine.R)
+          fileInput("inv_docs", "Documents (optional): papers, complaints, field notes", multiple = TRUE,
+                    accept = c(".pdf", ".docx", ".txt", ".md")),
+          uiOutput("inv_docs_info"),
+          layout_columns(col_widths = c(6, 6),
+            selectInput("inv_provider", "Judge (brief, merging, prior art)", choices = NULL),
+            selectInput("inv_model", "Judge model", choices = NULL)),
+          actionButton("inv_brief_btn", "Draft the brief", class = "btn-primary"),
+          uiOutput("inv_brief_status"),
+          helpText("Or fill in the brief yourself and go straight to step 3.")
+        )
+      ),
+      card(
+        card_header("2. Brief (edit it before generating)"),
+        card_body(fillable = FALSE, uiOutput("inv_brief_ui"))
+      )
+    ),
+    card(
+      card_header("3. Generate and check ideas"),
+      card_body(
+        fillable = FALSE,
+        layout_columns(col_widths = c(6, 2, 2, 2),
+          checkboxGroupInput("inv_providers", "Providers for the seats (seats are spread across them; different models give more different ideas)",
+                             choices = NULL, inline = TRUE),
+          numericInput("inv_n1", "Ideas per seat", 3, min = 1, max = 5),
+          numericInput("inv_n2", "Combined ideas per seat", 2, min = 0, max = 3),
+          numericInput("inv_short", "Shortlist size", 6, min = 2, max = 12)),
+        checkboxInput("inv_online", "Search the literature for prior art (sends search terms to Crossref, Semantic Scholar and, with a key, OpenAlex)",
+                      value = TRUE, width = "100%"),
+        uiOutput("inv_seats_view"),
+        div(style = "margin:4px 0 8px 0;",
+            actionButton("inv_shuffle", "Shuffle providers", icon = icon("shuffle"), class = "btn-sm btn-outline-secondary",
+                         title = "Deal the ticked providers to different seats; each provider keeps its number of seats")),
+        div(actionButton("inv_run", "Generate and check ideas", class = "btn-primary"), uiOutput("inv_estimate", inline = TRUE)),
+        uiOutput("inv_job_status"),
+        tags$details(class = "timing-fold", open = NA,
+          tags$summary("Call timings of this run (live)"),
+          plotlyOutput("inv_timing_plot", height = 250),
+          div(class = "small text-muted", textOutput("inv_timing_line", inline = TRUE), " ",
+              actionLink("go_timings_inv", "Bottlenecks in detail"))),
+        helpText("Your problem and the ideas go to the AI providers chosen here, and search terms go to the literature services. ",
+                 "For something you may want to patent, keep a dated record first, and prefer providers whose terms do not allow ",
+                 "training on your inputs. 'No close match' means not found in the literature searched -- not that the idea is new.")
+      )
+    ),
+    card(
+      card_header("4. Ideas"),
+      card_body(
+        fillable = FALSE,
+        uiOutput("inv_summary"),
+        DTOutput("inv_table"),
+        div(style = "margin-top:6px;",
+            actionButton("inv_toggle", "Add to / remove from shortlist", class = "btn-sm"),
+            downloadButton("inv_pdf", "Report (PDF)", class = "btn-sm"),
+            downloadButton("inv_md", "Report (Markdown)", class = "btn-sm"),
+            downloadButton("inv_csv", "Ideas (CSV)", class = "btn-sm"),
+            actionButton("inv_reset", "New invention run", class = "btn-sm btn-outline-secondary")),
+        # Manual cross-pollination after a run (inv_combine): checked like the run's
+        # ideas, but never voted on -- so unranked; the user shortlists it or not.
+        div(style = "margin-top:10px;padding:8px 10px;border:1px solid #e3e3e3;border-radius:4px;",
+          tags$b("Combine ideas yourself"),
+          helpText("Select 2 to 4 ideas in the table (Ctrl-click or Shift-click) and combine them into one new idea. ",
+                   "It is checked for duplicates and, when the literature search is ticked in step 3, for prior art -- but it is ",
+                   "not voted on, so it stays unranked: shortlist it yourself if you want it. About 3-5 AI calls, a few cents, ",
+                   "1-3 minutes with the search."),
+          layout_columns(col_widths = c(4, 8),
+            selectInput("inv_comb_seat", "Combined by", choices = c("Automatic (a seat that wrote none of them)" = ""), width = "100%"),
+            textInput("inv_comb_note", "Direction (optional)", width = "100%",
+                      placeholder = "e.g. use the sensor of the first with the pricing of the second")),
+          actionButton("inv_combine", "Combine selected ideas", class = "btn-sm btn-primary"),
+          uiOutput("inv_comb_status")),
+        uiOutput("inv_detail")
+      )
+    )
+  ),
+
   # ---- Export -------------------------------------------------------------
   nav_panel(
     "Export", icon = icon("file-export"),
@@ -1229,29 +1209,19 @@ ui <- page_navbar(
     )
   ),
 
-  # ---- Call timings ---------------------------------------------------------
+  # ---- Prompt Preview -----------------------------------------------------
   nav_panel(
-    "Call timings", icon = icon("stopwatch"),
+    "Prompt Preview", icon = icon("eye"),
     card(
-      card_header("How long each AI request took"),
+      card_header("Exact prompt an agent will receive (no API call)"),
       card_body(
-        div(class = "timing-controls",
-            selectInput("tm_scope", "Process", choices = c("Latest activity since the app started" = "__latest__",
-                                                            "Everything today" = "__today__"), width = "420px"),
-            radioButtons("tm_y", "Height of each point", inline = TRUE,
-                         choices = c("Seconds to complete" = "seconds", "Seconds per 1,000 output tokens" = "per1k")),
-            checkboxInput("tm_log", "Log scale", FALSE),
-            checkboxInput("tm_split", "One panel per provider", FALSE),
-            downloadButton("tm_pdf", "Download PDF (chart and tables)", class = "btn-sm btn-outline-primary")),
-        tags$p(tags$b(textOutput("tm_headline", inline = TRUE))),
-        plotlyOutput("tm_plot", height = 440),
-        helpText("One point per request, in the order made, coloured and shaped by provider; a dark × marks a request that failed. ",
-                 "The time is from sending the request to the full reply, retries and their waits included -- the time you wait. ",
-                 "Bands mark the stages (Planning, Round 1, Consensus, ...). Hover a point for its details. ",
-                 "Updates live while a process runs: between turns in a debate, continuously for background jobs and the Workbench. ",
-                 "Seconds per 1,000 output tokens separates a slow provider from a long answer."),
-        tags$h6("Where the waiting went, by provider (largest first)"), tableOutput("tm_summary"),
-        tags$h6("Slowest requests"), tableOutput("tm_slowest")
+        layout_columns(
+          col_widths = c(6, 6),
+          selectInput("preview_agent", "Agent", choices = NULL),
+          numericInput("preview_round", "Round", value = 1, min = 1, max = 20)
+        ),
+        h6("SYSTEM"), verbatimTextOutput("preview_system"),
+        h6("USER"), verbatimTextOutput("preview_user")
       )
     )
   ),
@@ -1291,6 +1261,33 @@ ui <- page_navbar(
       helpText("Every request's output is estimated before it is sent -- from the ledger's own record of that purpose and model, ",
                "else a default -- and kept beside what it took. Typical error: the median absolute difference. The estimates ",
                "size the budget and its warnings; they never change what is sent.")))
+  ),
+
+  # ---- Call timings ---------------------------------------------------------
+  nav_panel(
+    "Call timings", icon = icon("stopwatch"),
+    card(
+      card_header("How long each AI request took"),
+      card_body(
+        div(class = "timing-controls",
+            selectInput("tm_scope", "Process", choices = c("Latest activity since the app started" = "__latest__",
+                                                            "Everything today" = "__today__"), width = "420px"),
+            radioButtons("tm_y", "Height of each point", inline = TRUE,
+                         choices = c("Seconds to complete" = "seconds", "Seconds per 1,000 output tokens" = "per1k")),
+            checkboxInput("tm_log", "Log scale", FALSE),
+            checkboxInput("tm_split", "One panel per provider", FALSE),
+            downloadButton("tm_pdf", "Download PDF (chart and tables)", class = "btn-sm btn-outline-primary")),
+        tags$p(tags$b(textOutput("tm_headline", inline = TRUE))),
+        plotlyOutput("tm_plot", height = 440),
+        helpText("One point per request, in the order made, coloured and shaped by provider; a dark × marks a request that failed. ",
+                 "The time is from sending the request to the full reply, retries and their waits included -- the time you wait. ",
+                 "Bands mark the stages (Planning, Round 1, Consensus, ...). Hover a point for its details. ",
+                 "Updates live while a process runs: between turns in a debate, continuously for background jobs and the Workbench. ",
+                 "Seconds per 1,000 output tokens separates a slow provider from a long answer."),
+        tags$h6("Where the waiting went, by provider (largest first)"), tableOutput("tm_summary"),
+        tags$h6("Slowest requests"), tableOutput("tm_slowest")
+      )
+    )
   ),
 
   # ---- Billing (R/billing.R; the user's design, 2026-12-25) -----------------
@@ -3347,7 +3344,7 @@ server <- function(input, output, session) {
     # config/domains.json. Before it runs there are none: the library is not
     # shown as if it were this debate's (the user's request, 2026-12-27).
     if (is.null(rv$plan)) return(tags$div(class = "gate-box", tags$p(class = "gate-title", icon("circle-info"), " No dimensions yet."),
-      tags$p("Run the Planner (Planner tab): it chooses the dimensions for your topic, and you can untick any of them here.")))
+      tags$p("Run the Planner (above): it chooses the dimensions for your topic, and you can untick any of them here.")))
     dims <- rv$plan$dimensions
     if (length(dims) == 0) return(p("The plan has no dimensions."))
     default_sel <- dims_names(rv$plan)
@@ -7374,7 +7371,7 @@ server <- function(input, output, session) {
         updateSelectInput(session, "cae_live_model", selected = cf$cae_live_model); cae_pending$model <- NULL
       }
     }
-    # The saved ticks belong to the saved plan: they wait until the Dimensions tab draws its tick-boxes.
+    # The saved ticks belong to the saved plan: they wait until the Planner tab draws its tick-boxes.
     dims_state$restore <- list(names = dims_names(rv$plan), sel = cf$active_dimensions)
     if (!is.null(cf$active_dimensions) && identical(isolate(dims_state$shown_for), dims_names(rv$plan)))
       updateCheckboxGroupInput(session, "active_dimensions", selected = cf$active_dimensions)
