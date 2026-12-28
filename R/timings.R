@@ -49,6 +49,7 @@ timing_stage <- function(d) {
     if (grepl("^invention", ct)) { k <- sub("^invention ", "", ct); return(if (k %in% names(inv)) inv[[k]] else tools::toTitleCase(k)) }
     if (grepl("^topic", ct)) return(if (grepl("deep", ct)) "Deep Read" else if (grepl("map", ct)) "Map"
                                     else if (grepl("struct", ct)) "Structures" else "Issues")
+    if (grepl("^hypotheses", ct)) return("Hypotheses")    # the Hypotheses tab (generator, falsifier, rater)
     if (grepl("^root cause", ct)) return("Root cause")    # before "judge" / "abstract": its own stage
     if (grepl("^problem", ct)) return("Problem")          # the Problem tab (drafter, challenger, reviser)
     if (grepl("consensus|synthes", ct)) return("Consensus")

@@ -76,6 +76,7 @@ caching, and **Run Deliberation** / **Stop**. The tabs, in working order (find a
 | **Knowledge Graph** | The moderator's notes after each round: claims, evidence and links, as a graph or an argument map; GraphML, CSV and map export |
 | **Consensus** | Generate the synthesis; the argument map and position matrix; claim adjudication; **Run Integrity** and **Debate Quality** cards |
 | **Root Cause** | The debate's effects and their root causes: analyst, challenger and judge, under fixed rules |
+| **Hypotheses** | Competing explanations tested against the evidence: a matrix of consistent and inconsistent evidence, statuses set by fixed rules, the most informative next check |
 | **Invention** | Generate and test ideas for the problem: seats, methods, prior art, votes and a shortlist |
 | **Export** | Transcript as PDF / TXT / JSON or a chosen format; save every report to `reports/` |
 | **Prompt Preview** | See the exact prompt each agent will receive before spending anything |
@@ -1124,6 +1125,52 @@ Known limits: a deliberation is expert opinion, not incident data. The tab can
 narrow down the cause and say which test would decide it, but only facts you
 add (or a debate's supported claims) can move a cause to *likely*. The engine is
 `R/rca_engine.R`.
+
+### Hypotheses (its own tab, after Root Cause)
+
+The Hypotheses tab tests competing explanations against the evidence. This is blueprint
+section 3.3 and step 1 of
+`docs/Hypotheses_and_Options_Implementation_Plan_2026-12-28.md`. The engine is
+`R/hypothesis_engine.R`.
+
+1. **Start the register** from any of these:
+   - an analysed Root Cause effect: its likely and possible causes are ticked, and it brings
+     its evidence pack, its judge's tests and its data gaps;
+   - the claims the debate left contested, unresolved or never challenged;
+   - the Problem tab's symptoms, as evidence;
+   - your own hypotheses.
+2. **Build** (three AI calls, run in the background):
+   - a **generator** adds up to three rival explanations and the null ("nothing special
+     is going on");
+   - a **falsifier** writes what each hypothesis predicts if true and if false, what would
+     refute it, which pairs exclude each other or can coexist, and checks that would tell
+     them apart;
+   - a **rater** marks every evidence item against every hypothesis: **C** consistent,
+     **I** inconsistent, **N** says nothing, each with a strength, a reason and a quote.
+3. **Fixed rules set each status**, checked in order. The rater can only make a status more
+   cautious, and a rejection the rules do not support stays *weak*.
+   1. **Rejected:** strong, reliable evidence against it.
+   2. **Weak:** any reliable evidence against it, or more weight against than for.
+   3. **Unknown:** nothing tells it apart from its rivals yet.
+   4. **Plausible:** discriminating evidence for it, nothing reliable against.
+   5. **Strongly supported:** discriminating, reliable evidence from two independent sources
+      (two items resting on one source count once).
+   6. **Verified:** strongly supported, plus a recorded check result.
+
+   *Reliable* is decided by where an item came from, never by the rater: your data or
+   observation, a recorded check result, or a claim the debate's judge found *Supported*. A
+   source you type in counts as not checked.
+4. **The most informative next check** is ranked in R: the pairs of live hypotheses a check
+   separates, divided by its cost. *Record the result* adds your reading (C, I or N for each
+   hypothesis) as a reliable item, and the statuses update at once, with no AI call.
+
+You can add, edit and remove hypotheses and evidence, and say which pairs exclude each other.
+After adding either, *Rate the evidence again* runs one call.
+
+The register is not saved with the debate yet: that comes with plan step 2, together with
+the diagnosis approval and its report. A new debate, loading another one, or *Start a new
+problem* clears it. A typical build costs about one US cent; a live check on a saved Root
+Cause analysis took 3 calls, 26 seconds and /usr/bin/bash.009.
 
 ## Token usage and cost
 

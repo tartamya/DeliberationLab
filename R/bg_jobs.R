@@ -20,7 +20,7 @@
 BG_MODULES <- c("config_loader.R", "llm_api.R", "prompt_templates.R", "planner.R", "agent_factory.R",
                 "moderator.R", "knowledge_graph.R", "debate_engine.R", "synthesis_engine.R",
                 "integrity.R", "memory.R", "reports.R", "topic_finder.R", "issue_map.R", "workbench.R",
-                "claim_registry.R", "evidence_grader.R", "claim_adjudicator.R", "methodology_auditor.R", "invention_engine.R", "rca_engine.R", "problem_engine.R", "problem_structure.R", "resolution_check.R", "argument_check.R", "argument_map.R", "amap_cards.R", "tme_registry.R", "tme_recovery.R", "tme_estimate.R", "tme_quality.R", "bg_jobs.R", "usage_ledger.R", "provider_credits.R")
+                "claim_registry.R", "evidence_grader.R", "claim_adjudicator.R", "methodology_auditor.R", "invention_engine.R", "rca_engine.R", "hypothesis_engine.R", "problem_engine.R", "problem_structure.R", "resolution_check.R", "argument_check.R", "argument_map.R", "amap_cards.R", "tme_registry.R", "tme_recovery.R", "tme_estimate.R", "tme_quality.R", "bg_jobs.R", "usage_ledger.R", "provider_credits.R")
 
 #' A placeholder for a secret, resolved inside the job from its environment.
 bg_secret <- function(name) structure(list(name = name), class = "bg_secret")
@@ -252,6 +252,10 @@ rca_job_analyse <- function(rca, state, cfg, roles, ids, language = "", search =
                             progress = function(msg) NULL) {
   rca_analyse(rca, state, cfg, roles, ids, language, progress = progress, search = search, mailto = mailto)
 }
+#' The Hypothesis Register: generator, falsifier, rater, then the rules (R/hypothesis_engine.R).
+hyp_job_build <- function(reg, cfg, roles, language = "", progress = function(msg) NULL) hyp_build(reg, cfg, roles, language, progress)
+#' Rate the evidence again (the rater only).
+hyp_job_rate <- function(reg, cfg, roles, language = "", progress = function(msg) NULL) hyp_rate(reg, cfg, roles, language, progress)
 #' The Problem tab: draft, challenge and revise a problem definition.
 prob_job_analyse <- function(prob, cfg, roles, language = "", progress = function(msg) NULL) prob_analyse(prob, cfg, roles, language, progress)
 #' Revise it with the user's answers, corrections and table edits.

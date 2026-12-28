@@ -460,7 +460,7 @@ rca_decide <- function(cause, pack) {
 #' @return list(calls, tokens_in, tokens_out, usd, exact, by_role = data.frame) or NULL
 rca_cost <- function(rows = NULL, usage = list(), cfg = NULL) {
   num <- function(x) { x <- suppressWarnings(as.numeric(x)); x[is.na(x)] <- 0; x }
-  role_of <- function(ct) { r <- sub("^(root cause|problem): ", "", ct); ifelse(nzchar(r), r, "other") }   # also the Problem tab's calls
+  role_of <- function(ct) { r <- sub("^(root cause|problem|hypotheses): ", "", ct); ifelse(nzchar(r), r, "other") }   # also the Problem and Hypotheses tabs' calls
   if (is.data.frame(rows) && nrow(rows)) {
     df <- data.frame(role = role_of(as.character(rows$call_type)), calls = 1, tokens_in = num(rows$prompt_tokens),
                      tokens_out = num(rows$completion_tokens), usd = num(rows$cost_usd), stringsAsFactors = FALSE)
