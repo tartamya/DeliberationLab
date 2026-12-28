@@ -300,6 +300,23 @@ HTML cards, no graph library.
   outline and the matrix. Without a claim register neither appears, and the page says how to get one
   (turn on claim adjudication, or adjudicate on the Claims page).
 
+### Two kinds of claims, told apart
+
+The app holds claims from two sources, and each view says which it shows, in its own
+colour:
+
+- **Moderator's notes, not checked** (teal): the knowledge graph's claims, which the
+  moderator notes after each round. They have no speakers or verdicts. This strip sits at
+  the top of the Knowledge Graph tab and gives the count.
+- **Adjudicated claims, judged** (navy): the claim register. Claims are extracted from the
+  transcript with their speakers, then graded by an independent judge. This strip sits at
+  the top of Consensus > Claims.
+
+Consensus > Argument map shows the strip of the source it was drawn from. With the teal
+strip, it says the map fell back to the knowledge graph because the debate was not
+adjudicated. The map's id chips use the same colours, on screen and in the PDF: K1, K2…
+are teal and CLM-… are navy.
+
 ### Argument map from the knowledge graph
 
 Debates without a claim register still get an argument map, drawn from the
@@ -400,6 +417,15 @@ Each step waits for the one before it, and says so plainly (2026-12-26).
   progress: each turn is now its own step, so Stop no longer waits for the end
   of the round. The turns so far are kept. Stop is enabled only while a
   deliberation runs, and Run is disabled while it runs.
+* **A closed tab stops its work.** This covers a tab that is closed or reloaded, or whose
+  connection is lost; none of these can get its session back. Its deliberation stops at the
+  next turn, and its background jobs are cancelled straight away: claim adjudication, root
+  cause, problem analysis, invention and Topic Finder. Nothing those would produce is saved
+  without a button press, so carrying on would only spend money and memory. Each job is an
+  R process of 150–300 MB. The Workbench is left to finish, because it writes its answers to
+  disk and can resume. The reply cache, which holds up to 400 recent AI replies, keeps each
+  reply without the provider's raw JSON. That makes each entry about a quarter of its old
+  size.
 * **Generate Consensus** is enabled only once a deliberation exists and is not
   running; the Consensus tab says why otherwise. A deliberation you stopped
   part-way can still be synthesised.

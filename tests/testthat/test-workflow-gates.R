@@ -207,3 +207,31 @@ test_that("participants built before the Planner ran again: the gate says why, a
   st <- project_status(list(topic = "t", plan = list(dimensions = list()), agents = three(), roster_ready = FALSE, roster_stale = TRUE))
   expect_match(st$detail[st$key == "panel"], "the Planner ran again after they were built", fixed = TRUE)
 })
+
+# ---- a closed tab stops its work (memory review, 2026-12-28) ------------------------------
+test_that("a tab closed during a deliberation stops it at the next turn: no more turns, no moderator", {
+  e <- load_app_env(); log <- gate_stubs(e)
+  shiny::testServer(e$server, {
+    setup_inputs(session)
+    rv$agents <- three(); delib_ready(rv)
+    session$setInputs(run_discussion = 1)
+    expect_true(rv$running); n_before <- log$turns
+    expect_lt(n_before, 3)
+    session$close()                                                         # the tab is closed (or reloaded)
+    for (k in 1:10) { later::run_now(); session$flushReact() }
+    expect_equal(log$turns, n_before)                                       # no further paid calls
+    expect_equal(log$mods, 0L)
+    expect_false(isTRUE(rv$running))
+  })
+})
+
+test_that("a tab closed while a background job runs cancels the job and removes its folder", {
+  e <- load_app_env()
+  shiny::testServer(e$server, {
+    killed <- FALSE; d <- tempfile("job"); dir.create(d)
+    proc <- list(is_alive = function() TRUE, kill = function() killed <<- TRUE)
+    jobs$list <- list(rca = list(proc = proc, dir = d, label = "Root cause analysis"))
+    session$close()
+    expect_true(killed); expect_false(dir.exists(d))
+  })
+})

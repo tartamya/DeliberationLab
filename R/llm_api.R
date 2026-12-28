@@ -115,6 +115,11 @@ safe_api_post <- function(url, headers, body, timeout_sec = 90, max_retries = 3)
     if (exists(oldest, envir = .LLM_CACHE, inherits = FALSE)) rm(list = oldest, envir = .LLM_CACHE)
   }
 }
+# What the cache keeps of a reply: everything but `raw`, the provider's whole
+# parsed JSON. It was read only while the reply was parsed, and it held a
+# second copy of the text plus a reasoning model's thinking: about four times
+# the rest of the entry (memory review, 2026-12-28).
+.cache_slim <- function(res) { res$raw <- NULL; res }
 llm_cache_clear <- function() {
   rm(list = ls(.LLM_CACHE), envir = .LLM_CACHE)
   .LLM_CACHE_META$keys <- character(0)
@@ -758,7 +763,7 @@ llm_chat <- function(cfg, provider_id, messages, api_key,
   res$provider <- provider_id
   res$model <- model
   if (is.null(res$effort_sent)) res$effort_sent <- prov$tme_level %||% NA_character_
-  if (use_cache && isTRUE(res$ok)) .cache_put(key, res)
+  if (use_cache && isTRUE(res$ok)) .cache_put(key, .cache_slim(res))
   res
 }
 

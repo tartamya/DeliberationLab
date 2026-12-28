@@ -1029,6 +1029,7 @@ ui <- page_navbar(
   # ---- Knowledge Graph ----------------------------------------------------
   nav_panel(
     "Knowledge Graph", icon = icon("diagram-project"),
+    uiOutput("kg_source_strip"),   # whose claims these are: the moderator's notes, not checked (2026-12-27)
     layout_columns(
       col_widths = c(9, 3),
       # Two views of the moderator's graph: as drawn, and as an argument map
@@ -1092,6 +1093,7 @@ ui <- page_navbar(
         tags$h6(style = "margin-top:14px;", "Position matrix"),
         uiOutput("amap_matrix_view"))),
       nav_panel("Claims", div(class = "claims-page",
+        uiOutput("cae_source_strip"),   # whose claims these are: the register's, judged (2026-12-27)
         p(class = "text-muted small",
           "Adjudicates the current debate claim by claim: extracts what was asserted, challenged, answered and cited ",
           "(one AI call per round), then an independent judge -- a provider that was NOT on the panel -- grades each ",
@@ -1551,6 +1553,22 @@ server <- function(input, output, session) {
     log_event("INFO", paste0(label, " started in the background."))
     TRUE
   }
+  # A closed tab -- closed, reloaded, or its connection lost -- cannot get its
+  # session back, and nothing it computes is saved without a button press: its
+  # background jobs are cancelled at once (each is an R process of 150-300 MB,
+  # still calling paid APIs), and a running deliberation stops at its next turn
+  # (run_round / run_seat / round_tail check session_closed()). The Workbench is
+  # left to finish: it writes its answers to disk and can resume. (Memory
+  # review, 2026-12-28.)
+  session_closed <- function() isTRUE(tryCatch(session$isClosed(), error = function(e) FALSE))
+  session$onSessionEnded(function() {
+    l <- isolate(jobs$list)
+    for (kind in names(l)) {
+      try(bg_cancel(l[[kind]]), silent = TRUE); try(bg_cleanup(l[[kind]]), silent = TRUE)
+      message("Deliberation Lab: the tab closed -- background job '", l[[kind]]$label %||% kind, "' cancelled.")
+    }
+    if (isTRUE(isolate(rv$running))) message("Deliberation Lab: the tab closed -- its deliberation stops at the next turn.")
+  })
   job_cancel <- function(kind) {
     job <- isolate(jobs$list[[kind]]); if (is.null(job)) return(invisible())
     bg_cancel(job); job_finish(kind, job, list(state = "cancelled", elapsed = 0))
@@ -3798,7 +3816,14 @@ server <- function(input, output, session) {
       showNotification(msg, type = "warning", duration = 10)
       announce("Deliberation stopped.")
     }
+    # The tab closed (see session_closed): stop without a word -- there is no
+    # one to tell -- and make no more calls.
+    orphaned <- function(where) {
+      message("Deliberation Lab: the tab closed -- deliberation stopped ", where, ".")
+      isolate(finish_run()); invisible(NULL)
+    }
     run_round <- function(r) {
+      if (session_closed()) return(orphaned(paste("before round", r)))
       isolate({
         if (r > n_rounds || rv$stop_requested) {
           if (isTRUE(rv$stop_requested)) stopped_note(r, 0L)
@@ -3809,6 +3834,7 @@ server <- function(input, output, session) {
       run_seat(r, 1L)
     }
     run_seat <- function(r, i) {
+      if (session_closed()) return(orphaned(sprintf("in round %d, before turn %d", r, i)))
       isolate({
         if (isTRUE(rv$stop_requested) && i > 1L) {
           # Stopped part-way through a round: its turns so far are kept and
@@ -3959,6 +3985,7 @@ server <- function(input, output, session) {
       })
     }
     round_tail <- function(r) {
+      if (session_closed()) return(orphaned(sprintf("at the end of round %d, before the moderator", r)))
       isolate({
         ok <- tryCatch({
           mod <- moderator_call(cfg, topic, round_texts, r, meta_prov, meta_k, mode_name, moderator_name,
@@ -4226,8 +4253,8 @@ server <- function(input, output, session) {
     m <- amap_now()
     if (is.null(m)) return(tags$div(class = "gate-box", tags$p(class = "gate-title", icon("circle-info"), " Nothing to map yet."),
       tags$p("The map is drawn from the claim register (claim adjudication: sidebar, or the Claims page) or, without one, from the knowledge graph the moderator builds each round. Run the deliberation first.")))
-    tagList(p(tags$b("Argument map: "), amap_summary_line(m)),
-            if (identical(m$source, "kg")) p(class = "text-muted small", "Drawn from the knowledge graph, because the debate has no claim register. Turn on claim adjudication for speakers, objections, verdicts and the position matrix."))
+    tagList(if (identical(m$source, "kg")) claim_strip_kg(fallback = TRUE) else claim_strip_reg(),
+            p(tags$b("Argument map: "), amap_summary_line(m)))
   })
   output$amap_cards <- renderUI({ m <- amap_now(); req(m); HTML(amap_cards_html(m, "screen", id = "amap-consensus", actions = TRUE)) })
   output$amap_matrix_view <- renderUI({
@@ -4236,6 +4263,38 @@ server <- function(input, output, session) {
   })
   # The Knowledge Graph tab's second view: the same graph as an argument map.
   kg_amap_now <- reactive(tryCatch(amap_kg_build(rv$kg, input$topic), error = function(e) NULL))
+  # Two kinds of claims, told apart wherever they are shown (the user's request,
+  # 2026-12-27): the knowledge graph's are the moderator's notes after each
+  # round, not checked; the claim register's are extracted from the transcript
+  # and graded by an independent judge. Each view says which it shows, in its
+  # colour (www/custom.css .claim-src-*); the map's id chips match (K... / CLM-...).
+  claim_strip <- function(cls, label, ...) tags$div(class = paste("claim-src", cls), tags$div(class = "claim-src-label", label), tags$div(class = "claim-src-text", ...))
+  claim_strip_kg <- function(fallback = FALSE) {
+    nd <- rv$kg$nodes
+    n <- if (is.data.frame(nd) && nrow(nd)) sum(nd$type %in% "Claim") else 0L
+    rd <- if (n) suppressWarnings(max(as.integer(nd$round[nd$type %in% "Claim"]), na.rm = TRUE)) else NA
+    claim_strip("claim-src-kg", "Moderator's notes \u00b7 not checked",
+      if (fallback) "This map is drawn from the knowledge graph because the debate has not been adjudicated, so its claims are the moderator's notes after each round. "
+      else "The claims here are the moderator's notes after each round. ",
+      "They carry no speakers or verdicts and are not checked against evidence. ",
+      "Ids K1, K2\u2026 on the argument map. ",
+      tags$span(class = "claim-src-count", if (n) sprintf("%d claim%s noted%s.", n, if (n == 1) "" else "s", if (is.finite(rd)) paste0(" up to round ", rd) else "") else "None noted yet."), " ",
+      if (fallback) "Adjudicate it (Claims page) for the judged map, its speakers and the position matrix."
+      else if (cae_present(rv$cae)) "The judged claims are on Consensus \u203a Claims."
+      else "To have the claims judged, adjudicate the debate (Consensus \u203a Claims).")
+  }
+  claim_strip_reg <- function() {
+    cae <- rv$cae
+    n <- if (cae_present(cae)) length(cae$claims) else 0L
+    k <- if (n) length(cae_in_scope(cae)) else 0L
+    claim_strip("claim-src-reg", "Adjudicated claims \u00b7 judged",
+      "Claims from the claim register: extracted from the transcript round by round, each with its speaker, then graded by an independent judge ",
+      "(a provider not on the panel) against the objections and the evidence; fixed rules set its status. Ids CLM-\u2026 ",
+      tags$span(class = "claim-src-count", if (n) sprintf("%d claim%s, %d in scope.", n, if (n == 1) "" else "s", k) else "None yet: adjudicate the debate below."), " ",
+      "The moderator's own notes are on the Knowledge Graph tab.")
+  }
+  output$kg_source_strip <- renderUI(claim_strip_kg())
+  output$cae_source_strip <- renderUI(claim_strip_reg())
   output$kg_amap_summary <- renderUI({
     m <- kg_amap_now()
     if (is.null(m)) return(p(class = "text-muted", "No claims in the knowledge graph yet: the moderator adds them after each round."))

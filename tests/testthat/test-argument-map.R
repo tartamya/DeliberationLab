@@ -189,7 +189,7 @@ test_that("the Knowledge Graph tab shows the map; Consensus > Argument map falls
   shiny::testServer(e$server, {
     session$setInputs(topic = "Water"); rv$kg <- am_kg(); session$flushReact()
     expect_match(paste(as.character(output$kg_amap_summary$html)), "From the knowledge graph", fixed = TRUE)
-    expect_match(paste(as.character(output$amap_summary$html)), "Drawn from the knowledge graph", fixed = TRUE)
+    expect_match(paste(as.character(output$amap_summary$html)), "drawn from the knowledge graph because the debate has not been adjudicated", fixed = TRUE)
     expect_match(paste(as.character(output$amap_matrix_view$html)), "needs the claim register", fixed = TRUE)
   })
   src <- paste(readLines(file.path(APP, "app.R"), warn = FALSE), collapse = "\n")

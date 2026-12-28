@@ -76,7 +76,7 @@ amap_seat_colours <- function(agents) {
          else if (kg && kind %in% c("position", "argument") && !identical(side, "context")) paste0("<b>", .amc_esc(.amc_cap(.amap_kg_rel(r$ktype %||% ""))), "</b>") else ""
   rnd <- if (!is.na(r$round)) paste0(if (nzchar(who)) ", " else "", "round ", r$round) else ""
   head <- paste0("<div class='am-head'>", if (nzchar(lead)) paste0("<span class='am-lead'>", .amc_esc(lead), "</span> ") else "", who, rnd,
-                 if (kg) paste0(" <span class='am-id'>", .amc_esc(r$id), "</span>") else paste0(" <span class='am-id'>", .amc_esc(r$id), "</span>"), "</div>")
+                 paste0(" <span class='am-id ", if (kg) "am-id-kg" else "am-id-reg", "'>", .amc_esc(r$id), "</span>"), "</div>")   # the id chip in the source's colour (K... / CLM-...)
   st <- if (kind %in% c("position", "argument") && nzchar(r$status %||% "")) {
           col <- CAE_STATUS_COLOURS[[if (r$status %in% names(CAE_STATUS_COLOURS)) r$status else "PROPOSED"]]
           paste0("<div class='am-status' style='color:", col, ";'>", .amc_esc(.amc_cap(.amap_status_text(r$status))), "</div>") }
@@ -179,7 +179,7 @@ amap_matrix_cards_html <- function(mx, max_text = 120) {
       paste0("<td style='background:", AMAP_NOTE_TINT[[w]] %||% "#F0F2F5", ";' title='", .amc_esc(mx$details[id, a]), "'><b>", .amc_esc(w), "</b>",
              if (nzchar(sub)) paste0("<div class='am-small'>", .amc_esc(sub), "</div>") else "", "</td>")
     }, "")
-    paste0("<tr><td class='am-mx-claim'><span class='am-id'>", .amc_esc(id), "</span> ", .amc_esc(.amap_short(mx$claims$text[i], max_text)), stl, "</td>",
+    paste0("<tr><td class='am-mx-claim'><span class='am-id am-id-reg'>", .amc_esc(id), "</span> ", .amc_esc(.amap_short(mx$claims$text[i], max_text)), stl, "</td>",
            paste(cells, collapse = ""), "</tr>")
   }, "")
   paste0("<div class='am-mx'><div class='am-mx-top'>", total - asked, " of ", total, " positions not asked yet</div>",
@@ -218,6 +218,9 @@ AMAP_CARDS_CSS <- "
 .am-lead{font-weight:700}
 .am-sup .am-lead{color:#1F5FA8}.am-att .am-lead{color:#B0520F}.am-ev .am-lead{color:#2E7D32}.am-ctx .am-lead{color:#5F6B76}
 .am-id{color:#8A96A3;font-size:11px;margin-left:4px;white-space:nowrap}
+.am-id-kg,.am-id-reg{border-radius:4px;padding:0 4px;font-weight:600}
+.am-id-kg{color:#0F5F58;background:#E3F4F1}
+.am-id-reg{color:#1F3A5F;background:#E6EDF6}
 .am-dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:5px;vertical-align:baseline}
 .am-text{font-size:13.5px}
 .am-screen .am-text{display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden}
