@@ -1108,6 +1108,26 @@ add (or a debate's supported claims) can move a cause to *likely*. The engine is
 
 ## Token usage and cost
 
+**Prompts ordered for the providers' caches.** Providers bill the start of a prompt at a
+lower rate when it is identical to an earlier request. A debate turn is therefore built as
+follows:
+- **First, what stays the same** for that participant through the debate: the system
+  prompt (rules, persona, objective, mode, dimensions, language, reply format).
+- **Then the topic and the transcript**, which only grows at its end.
+- **Last, what changes every turn**, under `=== THIS TURN ===`: the round, the group
+  confidence, the provisional consensus, the knowledge graph and the turn's instruction.
+  These used to sit in the system prompt, so every request differed from its first lines.
+
+DeepSeek, Grok, Mistral and OpenAI cache such a prefix by themselves. In a live check,
+DeepSeek served 1,024 of a round-3 turn's 2,040 input tokens from its cache.
+
+Claude caches only where it is told to. The app sends the transcript to Claude as one
+block per turn, with a cache mark after the last turn. The participant's next turn reads
+everything up to that point at 0.1× the input rate; in real debates that turn comes about
+2 minutes later, inside Claude's 5-minute cache. A cache write costs 1.25× input, and the
+ledger prices writes and reads at those rates. The rates are in `config/pricing.json`,
+from Anthropic's own page.
+
 Every request the app sends to an AI provider is recorded, as the provider
 reported it, in a permanent **ledger** under `usage/` (one CSV file per process
 and day; git-ignored). That covers:

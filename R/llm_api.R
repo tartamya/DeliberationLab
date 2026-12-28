@@ -237,8 +237,10 @@ llm_count_tokens <- function(text) {
       cr <- x$cache_read_input_tokens %||% 0; cw <- x$cache_creation_input_tokens %||% 0
       # input_tokens excludes the cache reads and writes, which are billed too
       # thinking tokens are reported inside output_tokens (docs, 2026-12-26)
+      # cache writes are billed above the input rate (1.25x): reported apart so they are priced so
       list(prompt_tokens = (x$input_tokens %||% 0) + cr + cw, completion_tokens = x$output_tokens,
-           cached_prompt_tokens = if (cr > 0) cr else NULL, reasoning_tokens = x$output_tokens_details$thinking_tokens) } },
+           cached_prompt_tokens = if (cr > 0) cr else NULL, cache_write_tokens = if (cw > 0) cw else NULL,
+           reasoning_tokens = x$output_tokens_details$thinking_tokens) } },
     # Responses format (OpenAI Responses, Perplexity Agent API): output_tokens
     # includes the reasoning tokens (billed as output; the docs' example sums
     # so); Perplexity also reports its own cost (usage.cost.total_cost).
@@ -447,6 +449,20 @@ llm_count_tokens <- function(text) {
   }
   body <- list(model = model, max_tokens = max_tokens, temperature = temperature,
                messages = lapply(convo, function(m) list(role = m$role, content = m$content)))
+  # A debate turn's blocks (build_turn_messages): the user message as text
+  # blocks with a cache mark after the transcript, so the agent's next turn
+  # reads the transcript from Claude's cache (0.1x input) instead of paying
+  # for it again. Used only when the blocks still make up that exact message.
+  blk <- attr(messages, "cache_blocks")
+  if (is.list(blk) && length(blk$text) >= 2 && isTRUE(blk$cache_at >= 1 && blk$cache_at <= length(blk$text)) &&
+      all(nzchar(trimws(blk$text)))) {
+    whole <- paste(blk$text, collapse = "")
+    k <- which(vapply(body$messages, function(m) identical(m$role, "user") && identical(m$content, whole), logical(1)))
+    if (length(k) == 1) body$messages[[k]]$content <- lapply(seq_along(blk$text), function(j) {
+      b <- list(type = "text", text = blk$text[[j]])
+      if (j == blk$cache_at) b$cache_control <- list(type = "ephemeral")
+      b })
+  }
   if (nchar(trimws(sys_txt)) > 0) body$system <- sys_txt
   # Effort (output_config.effort) from the registry, when it has a record and a level.
   if (!is.null(prov$tme_fields$output_config)) body$output_config <- prov$tme_fields$output_config
@@ -738,7 +754,8 @@ llm_chat <- function(cfg, provider_id, messages, api_key,
                 level = prov$tme_level %||% NA_character_, json = json, settings = rset,
                 local = grepl("^https?://(localhost|127[.]0[.]0[.]1)", prov$endpoint %||% ""),
                 cost = function(r) { u <- r$usage; if (!is.list(u) || !length(u)) return(NA_real_)
-                  tryCatch(llm_cost(cfg$pricing, model, num(u$prompt_tokens), num(u$completion_tokens), num(u$cached_prompt_tokens), provider_id),
+                  tryCatch(llm_cost(cfg$pricing, model, num(u$prompt_tokens), num(u$completion_tokens), num(u$cached_prompt_tokens), provider_id,
+                                    cache_write_tokens = num(u$cache_write_tokens)),
                            error = function(e) NA_real_) })
     first <- res
     res <- tryCatch(tme_recover(res, ctx), error = function(e) { first$tme_error <- conditionMessage(e); first })
@@ -835,11 +852,12 @@ model_price <- function(cfg, provider_id, model = NULL) {
 #' Dollars for one call at those prices (the request fee included).
 price_usd <- function(pr, tin, tout) (tin * pr$input + tout * pr$output) / 1e6 + pr$fee
 
-llm_cost <- function(pricing, model, prompt_tokens, completion_tokens, cached_prompt_tokens = 0, provider = NULL) {
+llm_cost <- function(pricing, model, prompt_tokens, completion_tokens, cached_prompt_tokens = 0, provider = NULL,
+                     cache_write_tokens = 0) {
   # One formula (usage_ledger.R, .cost_at_rates) and one rate lookup (usage_rates)
   # for the ledger, the estimates and the recovery cap (merged 2026-12-27).
   if (is.null(pricing)) return(NA_real_)
-  .cost_at_rates(usage_rates(pricing, model, provider), prompt_tokens, completion_tokens, cached_prompt_tokens)
+  .cost_at_rates(usage_rates(pricing, model, provider), prompt_tokens, completion_tokens, cached_prompt_tokens, cache_write_tokens)
 }
 
 # ---- Models a provider can actually serve -----------------------------------

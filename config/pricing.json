@@ -4,6 +4,7 @@
   "_perplexity_note": "Agent API (docs.perplexity.ai pricing, 2026-12-26). Used for estimates only: the actual cost is the one Perplexity reports with each reply. sonar = perplexity/sonar 0.25 / 2.50 (cached 0.0625) plus a standard web search, 0.0025 each. sonar-pro = effort 'fast': openai/gpt-6-luna 0.10 / 0.50 at the priority tier (2x) plus a fast web search, 0.001. sonar-reasoning-pro = effort 'low': gpt-6-luna for up to 5 steps with searches and page fetches -- the fee here assumes two searches.",
   "free_providers": ["local", "gpt4all"],
   "_free_note": "Calls to these providers cost nothing whatever the model is called (their model names are the installed tags, which no price key could match). 2026-12-27.",
+  "_claude_cache_2026_12_28": "Claude cached_input from Anthropic's OWN prompt-caching page (platform.claude.com/docs/en/build-with-claude/prompt-caching, read 2026-12-28): a cache read costs 0.1x the model's input rate, 0.05x for Opus and Sonnet 5.5/5.6 and 0.025x for Fable 5.x; a 5-minute cache write costs 1.25x input (cache_write, priced in code when absent). The input rates themselves are unchanged.",
   "_added_2026_12_27": "From the providers' own pages, read 2026-12-27: OpenAI developers.openai.com/api/docs/pricing (standard tier, prompts up to 272K; the healthcare promotional rates run at least to 2026-12-31) and Mistral docs.mistral.ai/inference/pricing (Magistral Medium; Mistral Small 4 = mistral-small-latest, input 0.15 not 0.2; no cached rates given). Not priced on purpose: mistral-medium-3.5 (deprecated, no published price) and glm-5-latest on Mistral (not listed by Mistral).",
   "_default": {
     "input": 1.0,
@@ -32,14 +33,17 @@
     },
     "claude-opus-5": {
       "input": 15.0,
+      "cached_input": 1.5,
       "output": 75.0
     },
     "claude-sonnet-5": {
       "input": 3.0,
+      "cached_input": 0.3,
       "output": 15.0
     },
     "claude-haiku-4-5-20251001": {
       "input": 1.0,
+      "cached_input": 0.1,
       "output": 5.0
     },
     "grok-4.5": {
@@ -153,18 +157,22 @@
     },
     "claude-opus-5-5": {
       "input": 4.0,
+      "cached_input": 0.2,
       "output": 20.0
     },
     "claude-sonnet-5-5": {
       "input": 2.0,
+      "cached_input": 0.1,
       "output": 10.0
     },
     "claude-haiku-5-5": {
       "input": 0.1,
+      "cached_input": 0.01,
       "output": 0.5
     },
     "claude-fable-5-2": {
       "input": 8.0,
+      "cached_input": 0.2,
       "output": 40.0
     },
     "grok-4.7": {

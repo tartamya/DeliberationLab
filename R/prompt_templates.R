@@ -350,12 +350,14 @@ build_persona <- function(agent, cfg) {
 }
 
 # Compact recent-history rendering for the turn prompt.
+.history_pieces <- function(history, window = 12)
+  vapply(utils::tail(history, window), function(h) paste0("[Round ", h$round, "] ", h$agent, ": ", h$text), character(1))
 render_history <- function(history, window = 12) {
-  recent <- utils::tail(history, window)
-  if (length(recent) == 0) return("(no prior turns)")
-  paste(vapply(recent, function(h) paste0("[Round ", h$round, "] ", h$agent, ": ", h$text), character(1)),
-        collapse = "\n\n")
+  p <- .history_pieces(history, window)
+  if (length(p) == 0) "(no prior turns)" else paste(p, collapse = "\n\n")
 }
+# The heading of the turn prompt's last section: what changes from turn to turn.
+TURN_PROMPT_HEAD <- "=== THIS TURN ==="
 
 # ---- One agent turn ---------------------------------------------------------
 # Assembles the full message list for a single agent turn: persona + shared
@@ -377,6 +379,7 @@ build_turn_messages <- function(topic, history, kg_summary, agent, cfg,
     "(Independent audit view: extracted claims and evidence only. Participants' positions, ",
     "confidence levels, and the verbatim debate are withheld from you for this round.)\n\n",
     history_override_txt) else render_history(history, history_window)
+  pieces <- if (override) character(0) else .history_pieces(history, history_window)
   # Critical rules bind EVERY agent regardless of persona. Placed at the very
   # top of the system prompt (before the persona's rhetorical framing) and
   # marked as overriding, so accuracy/uncertainty beats winning the argument.
@@ -404,23 +407,49 @@ build_turn_messages <- function(topic, history, kg_summary, agent, cfg,
            "(see the 'Sources:' entries in the recent discussion). You MUST engage with it ",
            "directly -- either accept it and build on it, or challenge it with a specific, ",
            "reasoned objection. Do not ignore or talk past sourced facts.\n\n") else ""
+  # Ordered for the providers' prompt caches (token review, 2026-12-28): a
+  # provider bills the start of a prompt at its cached rate only when it is
+  # identical to an earlier request's. So what stays the same for this agent
+  # through the debate comes first -- the system prompt, then the topic and
+  # the transcript, which only grows at its end -- and what changes every turn
+  # (round, group confidence, provisional consensus, knowledge graph, this
+  # turn's instruction) comes LAST, under TURN_PROMPT_HEAD. These used to sit
+  # in the system prompt, so every request differed from its first lines and
+  # nothing was cached.
   sys <- paste0(
     rules_block,
     persona, "\n",
     if (nzchar(objective_fragment %||% "")) paste0(objective_fragment, "\n") else "",
-    "Discussion mode: ", mode_name, ". Round: ", round_number, ".\n",
+    "Discussion mode: ", mode_name, ".\n",
     if (nzchar(dimensions_txt)) paste0("Relevant dimensions to weigh: ", dimensions_txt, "\n") else "",
+    if (!is.null(language) && nzchar(language)) paste0("Respond in ", language, ".\n") else "",
+    "Keep your response focused and under roughly ", max_tokens, " tokens. ",
+    "End with a line of the exact form 'Confidence: NN%' giving your confidence in your OWN position.\n",
+    "The user message gives the topic and the discussion so far; its last section, '", TURN_PROMPT_HEAD,
+    "', gives the round, the state of the debate and your instruction for this turn."
+  )
+  head_txt <- paste0("Topic: ", topic, details_block, "\n\nRecent discussion:\n")
+  tail_txt <- paste0("\n\n", TURN_PROMPT_HEAD, "\n",
+    "Round: ", round_number, ".\n",
     if (!is.null(current_confidence)) paste0("Current group confidence: ", current_confidence, "\n") else "",
     if (!is.null(current_consensus) && nzchar(current_consensus)) paste0("Provisional consensus so far: ", current_consensus, "\n") else "",
     "Knowledge graph so far (claims/evidence/questions): ", kg_summary, "\n\n",
     evidence_directive,
-    "INSTRUCTION FOR THIS TURN: ", phase_instruction, "\n\n",
-    if (!is.null(language) && nzchar(language)) paste0("Respond in ", language, ".\n") else "",
-    "Keep your response focused and under roughly ", max_tokens, " tokens. ",
-    "End with a line of the exact form 'Confidence: NN%' giving your confidence in your OWN position."
-  )
-  user <- paste0("Topic: ", topic, details_block, "\n\nRecent discussion:\n", history_txt)
-  list(list(role = "system", content = sys), list(role = "user", content = user))
+    "INSTRUCTION FOR THIS TURN: ", phase_instruction)
+  user <- paste0(head_txt, history_txt, tail_txt)
+  msgs <- list(list(role = "system", content = sys), list(role = "user", content = user))
+  # Claude caches only at content-block boundaries it was told to mark, and
+  # finds an earlier write only at a boundary of the new prompt. So the user
+  # message is also described as blocks -- the topic, one block per turn, the
+  # turn section -- with the mark after the last turn: the agent's next turn
+  # (about 2 minutes later in real debates, inside Claude's 5-minute cache)
+  # contains that boundary and reads everything before it from the cache.
+  # Only the Claude handler reads this, and only if the text still matches.
+  if (length(pieces)) {
+    blocks <- c(head_txt, pieces[1], if (length(pieces) > 1) paste0("\n\n", pieces[-1]), tail_txt)
+    attr(msgs, "cache_blocks") <- list(text = blocks, cache_at = length(blocks) - 1L)
+  }
+  msgs
 }
 
 # ---- Topic Finder prompt ----------------------------------------------------

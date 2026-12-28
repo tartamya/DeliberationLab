@@ -53,12 +53,15 @@ usage_rates <- function(pricing, model, provider = NULL) {
   # their names are the installed tags ("llama3.1:8b"), which no price key
   # matched, so local calls were billed at the _default rate (found 2026-12-27).
   if (length(provider) == 1 && !is.na(provider) && provider %in% as.character(unlist(pricing$free_providers %||% list())))
-    return(list(input = 0, cached_input = 0, output = 0, request = 0, priced = TRUE))
+    return(list(input = 0, cached_input = 0, cache_write = 0, output = 0, request = 0, priced = TRUE))
   own <- if (!is.null(model) && length(model) == 1 && !is.na(model)) pricing$models[[model]] else NULL
   r <- own %||% pricing[["_default"]] %||% list(input = 0, output = 0)
   num <- function(x, d) { v <- suppressWarnings(as.numeric(x %||% d)); if (length(v) != 1 || is.na(v)) d else v }
   inp <- num(r$input, 0)
-  list(input = inp, cached_input = num(r$cached_input, inp), output = num(r$output, 0),
+  # cache_write: the rate for prompt tokens WRITTEN to a provider's cache (only
+  # Claude reports them); absent, 1.25x input -- Claude's 5-minute write rate
+  # (platform.claude.com prompt-caching, read 2026-12-28) -- so never understated.
+  list(input = inp, cached_input = num(r$cached_input, inp), cache_write = num(r$cache_write, inp * 1.25), output = num(r$output, 0),
        request = num(r$request, 0), priced = !is.null(own))
 }
 
@@ -66,10 +69,11 @@ usage_rates <- function(pricing, model, provider = NULL) {
 .tme_col <- function(x) { v <- as.character(unlist(x %||% ""))[1]; if (is.na(v)) "" else substr(v, 1, 60) }
 #' The cost of one request at given rates: the prompt (the cached part at the
 #' cached rate), the output, and the per-request fee. Unknown counts count as 0.
-.cost_at_rates <- function(r, prompt_tokens, completion_tokens, cached_prompt_tokens = 0) {
+.cost_at_rates <- function(r, prompt_tokens, completion_tokens, cached_prompt_tokens = 0, cache_write_tokens = 0) {
   z <- function(x) { v <- suppressWarnings(as.numeric(x %||% NA))[1]; if (is.na(v)) 0 else v }
   p <- z(prompt_tokens); o <- z(completion_tokens); c0 <- min(z(cached_prompt_tokens), p)
-  ((p - c0) * r$input + c0 * r$cached_input + o * r$output) / 1e6 + r$request
+  w <- min(z(cache_write_tokens), p - c0)                                # written to the cache (Claude)
+  ((p - c0 - w) * r$input + c0 * r$cached_input + w * (r$cache_write %||% r$input) + o * r$output) / 1e6 + r$request
 }
 
 #' One ledger row for one request. `usage` is llm_api's normalised usage list
@@ -84,7 +88,7 @@ usage_row <- function(pricing, provider, model, usage, app_cached = FALSE, ok = 
   r <- usage_rates(pricing %||% list(), model, provider)
   # A failed call that reported nothing was not billed (an error response); a
   # successful one that reported nothing has an UNKNOWN cost -- NA, and flagged.
-  cost <- if (isTRUE(app_cached)) 0 else if (!reported) (if (isTRUE(ok)) NA_real_ else 0) else .cost_at_rates(r, pt, ct, cpt)
+  cost <- if (isTRUE(app_cached)) 0 else if (!reported) (if (isTRUE(ok)) NA_real_ else 0) else .cost_at_rates(r, pt, ct, cpt, .num1(u$cache_write_tokens))
   # The provider's own charge, when it reports one, is the record (xAI); the
   # rates are the fallback. cost_source says which.
   pc <- .num1(u$provider_cost_usd)
