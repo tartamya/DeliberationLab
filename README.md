@@ -422,7 +422,7 @@ Each step waits for the one before it, and says so plainly (2026-12-26).
   next turn, and its background jobs are cancelled straight away: claim adjudication, root
   cause, problem analysis, invention and Topic Finder. Nothing those would produce is saved
   without a button press, so carrying on would only spend money and memory. Each job is an
-  R process of 150–300 MB. The Workbench is left to finish, because it writes its answers to
+  R process of about 85 MB. The Workbench is left to finish, because it writes its answers to
   disk and can resume. The reply cache, which holds up to 400 recent AI replies, keeps each
   reply without the provider's raw JSON. That makes each entry about a quarter of its old
   size.

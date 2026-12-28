@@ -1555,7 +1555,7 @@ server <- function(input, output, session) {
   }
   # A closed tab -- closed, reloaded, or its connection lost -- cannot get its
   # session back, and nothing it computes is saved without a button press: its
-  # background jobs are cancelled at once (each is an R process of 150-300 MB,
+  # background jobs are cancelled at once (each is an R process of about 85 MB, measured 2026-12-28,
   # still calling paid APIs), and a running deliberation stops at its next turn
   # (run_round / run_seat / round_tail check session_closed()). The Workbench is
   # left to finish: it writes its answers to disk and can resume. (Memory
