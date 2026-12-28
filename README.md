@@ -417,6 +417,21 @@ Each step waits for the one before it, and says so plainly (2026-12-26).
   progress: each turn is now its own step, so Stop no longer waits for the end
   of the round. The turns so far are kept. Stop is enabled only while a
   deliberation runs, and Run is disabled while it runs.
+* **Start a new problem** (Home, on the Project status card) gives the next problem a
+  clean slate. It clears everything worked out for the current one: the plan and its
+  participants, the transcript, the knowledge graph and argument map, the consensus, the
+  claim register, the root cause analysis, the problem definition, the invention run, and
+  the debate's cost meter (the permanent ledger keeps every call).
+
+  It keeps your settings (providers, models, mode, rounds, critical rules, billing), saved
+  debates and problem definitions, the Topic Finder and the Workbench. It asks first, says
+  whether the work is saved, and offers *Save it, then start afresh*; nothing is cleared if
+  that save fails.
+
+  The same question comes up when Topic Finder's *Use* or the Problem tab's *Use for the
+  debate* brings a **different** problem while the tabs hold another one's work: *Start
+  afresh* or *Keep the old work*. From the Problem tab, its new definition is kept. Under
+  the Planner's topic box, a note says so when you type a new topic over old work.
 * **A closed tab stops its work.** This covers a tab that is closed or reloaded, or whose
   connection is lost; none of these can get its session back. Its deliberation stops at the
   next turn, and its background jobs are cancelled straight away: claim adjudication, root
