@@ -102,7 +102,10 @@ test_that("the scorecard reports citations without folding them into the index",
   q_cit <- debate_quality(h_cit, kg)
 
   expect_equal(q_plain$index, q_cit$index)          # score untouched
-  expect_equal(q_plain$label, q_cit$label)
+  # The headline (not the index) is capped when no citation is properly sourced (2026-12-28).
+  expect_true("no properly sourced citation" %in% q_cit$capped)
+  expect_false(identical(q_cit$label, "Robust"))
+  expect_length(q_plain$capped, 0)
   expect_null(q_plain$citations)                    # older history: no line
   expect_false(is.null(q_cit$citations))
   expect_match(quality_text(q_cit), "Citations:", fixed = TRUE)

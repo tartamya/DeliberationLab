@@ -439,8 +439,14 @@ ui <- page_navbar(
         card_body(
           fillable = FALSE,
           helpText("Ranked by importance, each with a suggested debate structure. Select the rows to keep, ",
-                   "then save them as debate topics. 'Quote found' checks that each issue's supporting ",
-                   "passage really occurs in the document."),
+                   "then save them as debate topics. 'Passage located' checks that each issue's supporting ",
+                   "passage occurs in the document's extracted text; 'not located' can be a text-extraction fault."),
+          # The document's date travels with the topics, so relative time phrases in
+          # it count from that date, not from today (fix 2, 2026-12-28).
+          layout_columns(col_widths = c(4, 8),
+            textInput("tf_doc_date", "Document written (year or date)", placeholder = "e.g. 1989"),
+            div(class = "small text-muted", style = "padding-top:1.9rem;", "Filled in from the document when it states it; correct it if needed.")),
+          uiOutput("tf_extraction_warn"),
           DTOutput("tf_issues"),
           br(),
           actionButton("tf_save", "Save selected as debate topics", class = "btn-sm btn-primary"),
@@ -2050,6 +2056,7 @@ server <- function(input, output, session) {
     d <- read_document_text(f$datapath[1], f$name[1])
     tf$doc <- d; tf$doc_name <- f$name[1]
     tf$result <- NULL; tf$issues <- NULL; tf$map <- NULL   # results from a previous document no longer apply
+    updateTextInput(session, "tf_doc_date", value = "")   # nor does its date
     if (!isTRUE(d$ok)) showNotification(paste0("Could not read ", f$name[1], ": ", d$error),
                                         type = "error", duration = 10)
   })
@@ -2159,6 +2166,7 @@ server <- function(input, output, session) {
     }
     out <- js$result; res <- out$result; mres <- out$map; st <- out$structures
     tf$result <- res; tf$issues <- res$issues
+    updateTextInput(session, "tf_doc_date", value = res$document_date %||% "")
     rep_u <- function(ct, x) if (!is.null(x)) list(call_type = ct, provider = x$provider %||% p, model = x$model, usage = x$usage, cached = x$cached)
     record_job_usage("tf", Filter(Negate(is.null), list(rep_u(if (deep) "topic deep read" else "topic extraction", res),
                                                      rep_u("topic map", mres), rep_u("topic structures", st))))
@@ -2197,11 +2205,15 @@ server <- function(input, output, session) {
     msg <- paste0(if (switched) paste0(p, " failed, so ", res$provider, " / ", res$model %||% "?", " was used. ") else "",
                   n, " issue", if (n != 1) "s", " found",
                   if (n < req_n) paste0(" (up to ", req_n, " requested -- the document did not support more)") else "",
-                  if (unq > 0) paste0("; ", unq, " quote", if (unq != 1) "s", " not found in the document -- check before relying on ",
-                                      if (unq != 1) "them" else "it") else "", ".")
+                  if (unq > 0) paste0("; ", unq, " passage", if (unq != 1) "s", " not located in the extracted text -- check by hand before relying on that either way") else "", ".",
+                  if (nzchar(tf_extraction_warning(res$issues$quote_found))) " Most passages were not located: the document's text extraction is the likely fault." else "")
     showNotification(msg, type = if (switched || unq > 0) "warning" else "message", duration = 8)
   }
 
+  output$tf_extraction_warn <- renderUI({
+    iss <- tf$issues; w <- if (!is.null(iss) && nrow(iss)) tf_extraction_warning(iss$quote_found) else ""
+    if (nzchar(w)) div(class = "alert alert-warning small", style = "padding:6px 10px;", icon("triangle-exclamation"), " ", w)
+  })
   output$tf_issues <- renderDT({
     iss <- tf$issues
     if (is.null(iss) || nrow(iss) == 0)
@@ -2213,7 +2225,7 @@ server <- function(input, output, session) {
       else rep("", nrow(iss))
     disp <- data.frame(Rank = iss$rank, Issue = iss$proposition,
                        Importance = ifelse(is.na(iss$importance), "", as.character(round(iss$importance))),
-                       `Quote found` = ifelse(iss$quote_found, "yes", "NO"),
+                       `Passage located` = ifelse(iss$quote_found, "yes", "not located"),
                        `Suggested structure` = struct,
                        check.names = FALSE, stringsAsFactors = FALSE)
     # ordering = FALSE: row selections index this exact order, so the table
@@ -2237,7 +2249,7 @@ server <- function(input, output, session) {
             if (nzchar(x$side_for)) tags$p(tags$b("Case for: "), x$side_for),
             if (nzchar(x$side_against)) tags$p(tags$b("Case against: "), x$side_against),
             if (nzchar(x$quote)) tags$p(tags$b("Source passage: "), tags$em(x$quote),
-              if (!isTRUE(x$quote_found)) tags$span(class = "text-danger", " (not found in the document)")),
+              if (!isTRUE(x$quote_found)) tags$span(class = "text-warning", " (not located in the extracted text -- check it by hand)")),
             if (nzchar(x$mode %||% "")) tags$div(
               style = "border-left:3px solid #2C5F8A; padding:4px 10px; margin-top:6px; background:#F5F7FA;",
               tags$p(tags$b("Suggested structure: "), structure_label(x),
@@ -2358,7 +2370,7 @@ server <- function(input, output, session) {
       showNotification("Select one or more issues first.", type = "warning"); return()
     }
     sel <- sel[sel >= 1 & sel <= nrow(iss)]
-    r <- add_topics(tf$bank, iss[sel, , drop = FALSE], source = tf$doc_name)
+    r <- add_topics(tf$bank, iss[sel, , drop = FALSE], source = tf$doc_name, doc_date = trimws(input$tf_doc_date %||% ""))
     if (persist_bank(r$bank))
       showNotification(paste0("Saved ", r$added, " debate topic", if (r$added != 1) "s",
                               if (r$skipped > 0) paste0("; ", r$skipped, " already saved") else "", "."),
@@ -2424,6 +2436,7 @@ server <- function(input, output, session) {
                      type = "message", duration = 10)
   }
   tf_define <- function(row, doc = "") {
+    if (!"doc_date" %in% names(row)) row$doc_date <- trimws(input$tf_doc_date %||% "")   # an issue just found: the date typed above
     x <- tf_issue_to_problem(row, doc)
     if (is.null(x)) return(step_block("This issue has no text to define."))
     cur <- trimws(isolate(input$prob_text) %||% "")
@@ -4925,7 +4938,7 @@ server <- function(input, output, session) {
             CAE_STATUS_COLOURS[["MODIFIED"]]),
         box("Not adjudicated", sum(st %in% CAE_PROCEDURAL_STATUSES), "#5F6B76")),
       p(class = "small", style = "margin-top:6px;",
-        sprintf("Adjudication coverage %s · counterargument coverage %s · evidence traceability %s · falsifiability %s · sources verified %s",
+        sprintf("Adjudication coverage %s · counterargument coverage %s · evidence traceability %s · falsifiability %s · cited sources found in a database %s",
                 pc(m$adjudication_coverage), pc(m$counterargument_coverage), pc(m$evidence_traceability),
                 pc(m$falsifiability_coverage), pc(m$sources_verified)),
         if (!is.null(m$sources) && m$sources$total > 0) tagList(br(), {
@@ -5350,7 +5363,7 @@ server <- function(input, output, session) {
       if (length(opps)) checkboxGroupInput("inv_opps", "Needs, trade-offs and limits to attack (untick to drop)", width = "100%",
         choiceNames = lapply(opps, function(o) tagList(tags$b(o$id), " ", tolower(gsub("_", " ", o$kind)), ": ", o$text,
           if (nzchar(o$quote)) span(class = "text-muted", if (isTRUE(o$quote_found)) " [quote found in the document]"
-                                    else if (isFALSE(o$quote_found)) " [quote NOT found in the document]" else ""))),
+                                    else if (isFALSE(o$quote_found)) " [quote not located in the extracted text -- check it by hand]" else ""))),
         choiceValues = vapply(opps, `[[`, "", "id"), selected = vapply(Filter(function(o) isTRUE(o$include), opps), `[[`, "", "id")),
       textAreaInput("inv_opps_extra", "Add needs or trade-offs (one per line; a trade-off as 'improve this / without worsening that')",
                     value = b$extra %||% "", rows = 2, width = "100%"))

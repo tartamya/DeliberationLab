@@ -74,6 +74,7 @@ consensus_engine <- function(cfg, topic, full_history_txt, provider_id, api_key,
     synth_block,
     objective_synthesis_block(cfg, objective),   # what the debate was for (moderator.R); the rules below still bind
     rules_block,
+    EVIDENCE_WORDING_RULES, "\n\n",
     cae_block,
     res$block,
     deliverable_block,
@@ -183,7 +184,8 @@ export_json <- function(topic, history, kg, analytics, plan = NULL, consensus = 
 quality_text <- function(q) {
   if (is.null(q) || !isTRUE(q$enough_data))
     return("DEBATE QUALITY\n  Not enough moderated structure to score.\n")
-  lines <- c("DEBATE QUALITY", sprintf("  Overall: %s (%d/100)", q$label, q$index))
+  lines <- c("DEBATE PROCESS QUALITY", sprintf("  Overall: %s (process score %d/100)%s", q$label, q$index,
+                                               if (length(q$capped)) paste0(" -- capped: ", paste(q$capped, collapse = "; ")) else ""))
   for (d in q$dims) {
     lines <- c(lines, sprintf("  - %s: %s (%s)", d$name, d$band, d$raw))
     tip <- if (identical(d$band, "Low")) .tip_for(d$name) else NULL
@@ -202,7 +204,7 @@ quality_text <- function(q) {
 quality_html <- function(q) {
   card <- function(...) htmltools::tags$div(class = "info-card", style = "border-left-color:#6C5CE7;", ...)
   if (is.null(q) || !isTRUE(q$enough_data))
-    return(card(htmltools::tags$h5("Debate Quality"),
+    return(card(htmltools::tags$h5("Debate process quality"),
                 htmltools::tags$p(htmltools::tags$em("Not enough moderated structure to score yet."))))
   lc   <- switch(q$label, Robust = "#1E8449", Moderate = "#B9770E", Shallow = "#C0392B", "#5B6B7A")
   bcol <- function(b) switch(b, High = "#1E8449", Medium = "#B9770E", Low = "#C0392B", "#5B6B7A")
@@ -227,9 +229,13 @@ quality_html <- function(q) {
                    if (isTRUE(q$citations$suspect > 0)) "#C0392B" else "#1E8449", ";"),
     cline) else NULL
   card(
-    htmltools::tags$h5("Debate Quality"),
+    htmltools::tags$h5("Debate process quality"),
     htmltools::tags$p(style = paste0("font-size:1.15em; color:", lc, "; font-weight:700; margin:2px 0;"),
-                      sprintf("%s — %d / 100", q$label, q$index)),
+                      sprintf("%s — process score %d / 100", q$label, q$index)),
+    if (length(q$capped)) htmltools::tags$p(style = "margin:0 0 4px 0; font-size:0.9em; color:#8A5A00;",
+                                            paste0("Capped: ", paste(q$capped, collapse = "; "), ".")),
+    htmltools::tags$p(style = "margin:0 0 4px 0; font-size:0.85em; color:#555;",
+                      "How the debate was conducted, not whether its conclusions are right."),
     htmltools::tags$ul(rows), conv, cit,
     htmltools::tags$p(class = "text-muted", style = "font-size:0.85em;",
       sprintf("Process rigour over %d moderated round%s; not a verdict on correctness.",
@@ -907,7 +913,7 @@ cae_claims_html <- function(cae, audit = NULL) {
                  if (nzchar(f$falsification)) h$div(style = "font-size:0.85em;color:#555;", "Falsification test: ", f$falsification)) }))))
   h$div(class = "info-card", style = "border-left-color:#5F6B76;",
         h$h5("Claim adjudication"),
-        h$p(sprintf("%d claims registered, %d in scope. Judge: %s / %s. Coverage %s · counterargument coverage %s · evidence traceability %s · sources verified %s · premature consensus %s · open claims disclosed in the narrative %s.",
+        h$p(sprintf("%d claims registered, %d in scope. Judge: %s / %s. Coverage %s · counterargument coverage %s · evidence traceability %s · cited sources found in a database %s · premature consensus %s · open claims disclosed in the narrative %s.",
                     m$claims_registered, m$claims_in_scope, cae$judge$provider %||% "?", cae$judge$model %||% "?",
                     pc(m$adjudication_coverage), pc(m$counterargument_coverage), pc(m$evidence_traceability),
                     pc(m$sources_verified), pc(m$premature_consensus_rate), pc(m$unresolved_disclosure))),

@@ -218,9 +218,9 @@ test_that("a saved topic hands the Planner its context, flagging an unverified q
   pd <- topic_problem_details(row)
   expect_match(pd, "Case against: Costs of verification", fixed = TRUE)
   expect_match(pd, "(brief.pdf)", fixed = TRUE)
-  expect_match(pd, "could not be found", fixed = TRUE)
+  expect_match(pd, "could not be located in the extracted text", fixed = TRUE)
   row$quote_found <- TRUE
-  expect_false(grepl("could not be found", topic_problem_details(row), fixed = TRUE))
+  expect_false(grepl("could not be located", topic_problem_details(row), fixed = TRUE))
 })
 
 test_that("the bank path can be redirected, and defaults under the app's topics/ folder", {
@@ -407,15 +407,15 @@ test_that("the HTML report covers every issue and its structure, and escapes con
   expect_match(html, "Courtroom", fixed = TRUE)
   expect_match(html, gsub("[[:space:]]+", " ", cfg_find(CFG$debate_modes, "Courtroom")$suited_to), fixed = TRUE)
   expect_match(html, "binary call", fixed = TRUE)
-  expect_match(html, "NOT found in the document", fixed = TRUE)
+  expect_match(html, "Not located in the extracted text", fixed = TRUE)
   expect_match(html, "about 32% of its 12,345 characters", fixed = TRUE)
-  expect_match(html, "2 of 3 were found", fixed = TRUE)
+  expect_match(html, "2 of 3 were located", fixed = TRUE)
   expect_match(html, "deepseek / deepseek-chat", fixed = TRUE)
   expect_match(html, "&lt;script&gt;", fixed = TRUE)
   expect_false(grepl("<script>alert", html, fixed = TRUE))
   txt <- topic_report_text(REP_DOC, REP_INFO, REP_ISS)
   expect_match(txt, "Suggested structure: Free panel", fixed = TRUE)
-  expect_match(txt, "(NOT found in the document)", fixed = TRUE)
+  expect_match(txt, "(not located in the extracted text)", fixed = TRUE)
 })
 
 test_that("the report is saved in its own folder, with manifest and index row", {

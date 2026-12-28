@@ -263,6 +263,16 @@ debate_quality <- function(history, kg) {
   scores <- c(s_evi, s_eng, s_con, s_rea, s_prod)
   index  <- round(mean(scores))
   label  <- if (index >= 70) "Robust" else if (index >= 45) "Moderate" else "Shallow"
+  # The headline is capped when reasoning integrity is low or the citations are
+  # suspect: an average of process measures must not read "Robust" over a run
+  # with many flagged fallacies or unsourced citations (the review of the
+  # Coleman debate, 28 Dec 2026: "Robust -- 80/100" with 20 fallacies and no
+  # properly sourced citation). The index itself is unchanged.
+  cs0 <- citation_summary(history)
+  cap <- c(if (s_rea < 34) sprintf("low reasoning integrity (%d fallacies flagged)", n_fallacy),
+           if (isTRUE(cs0$suspect > 0) && !isTRUE(cs0$sourced > 0)) "no properly sourced citation")
+  if (length(cap) && identical(label, "Robust")) label <- "Moderate"
+  if (length(cap) == 2 && identical(label, "Moderate")) label <- "Shallow"
   conv <- if (length(confs) >= 2) {
     d <- confs[length(confs)] - confs[1]
     list(dir = if (d > 5) "converging" else if (d < -5) "diverging" else "stable",
@@ -278,7 +288,7 @@ debate_quality <- function(history, kg) {
   # can score High on evidence grounding while its citations are unsourced,
   # and averaging the two would hide exactly that. Reported side by side so
   # the reader sees both. Score and bands are unchanged.
-  list(enough_data = TRUE, index = index, label = label, dims = dims,
+  list(enough_data = TRUE, index = index, label = label, dims = dims, capped = cap,
        citations = citation_summary(history),
        convergence = conv, n_rounds = length(mods))
 }

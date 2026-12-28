@@ -119,8 +119,34 @@ cannot browse audits from memory.
   relevance). Its ranks are used when consistent; otherwise issues are ordered
   by importance.
 - **Grounding check:** every issue carries a verbatim passage, which the app
-  looks for in the document; **Quote found: NO** means the model may have
-  invented its support.
+  looks for in the document's extracted text.
+  - **Tolerant of PDF damage.** Words hyphenated across lines, ligatures, accents, page breaks,
+    two columns and an ellipsis inside a quote are all handled. A passage counts as located
+    when it occurs exactly, when 80% of its five-word runs occur, or when 90% of its words
+    occur in order within a short stretch.
+  - **"Not located" means only that.** Text extraction fails often, so it is never evidence
+    that a passage is misquoted. The panel is told so, in the problem details and in its
+    rules.
+  - **A warning when most passages fail.** If most passages are not located, the tab and the
+    report say the extraction is the likely fault.
+  - **This came from a real case (28 Dec 2026).** A correct quotation from the Coleman essay was
+    reported "not found". The panel then called it "verified as inaccurate", and the error spread
+    into the consensus and Root Cause.
+- **The document's date:** the extraction also reads the year or date the document
+  states. You can correct it in *Document written*. It is saved with each topic, and the
+  problem details tell every role that relative time phrases ("the previous 200 years") count
+  from that date, not from today.
+- **Evidence wording rules** reach every prompt that weighs evidence: the debate turns, the
+  claim judge, the consensus and Root Cause.
+  - A source that a database shows to exist is *found*, not *verified*.
+  - A passage that was not located is not evidence of misquotation.
+  - Relative time phrases count from the document's own date.
+
+  Root Cause's evidence pack also carries the debate's background (the source passages and
+  the date) as context. The Problem tab's drafter asks about an abbreviation it cannot
+  resolve instead of guessing. The consensus's quality card is called *Debate process
+  quality*: its headline is capped when reasoning integrity is low or no citation is properly
+  sourced, and it says it measures how the debate was run, not whether it is right.
 - **Suggested debate structure per issue:** a second call (same provider and
   model) picks a panel design, mode, moderator, objective, rounds and 3–5
   perspectives for each issue, from this app's own configuration — each mode

@@ -363,6 +363,19 @@ TURN_PROMPT_HEAD <- "=== THIS TURN ==="
 # Assembles the full message list for a single agent turn: persona + shared
 # context (topic, objective, dimensions, mode, round, moderator/consensus so
 # far, KG summary) + the phase instruction for this turn.
+# Rules on wording evidence, shared by the debate turns, the consensus, the
+# claim judge and Root Cause (the review of the Coleman debate, 28 Dec 2026:
+# a source that merely exists was called "verified", a passage the text check
+# could not locate became "verified as inaccurate", and "the previous 200
+# years" was counted back from today).
+EVIDENCE_WORDING_RULES <- paste0(
+  "EVIDENCE WORDING: (1) A source that a database or a search shows to EXIST is \"found\" -- say \"verified\" only when ",
+  "the passage supporting the claim was actually read, and name it; that a source exists does not show it is the work under ",
+  "discussion or that it says what is claimed. (2) A passage marked as not located in a document's extracted text may ",
+  "still be in the document -- text extraction from PDFs often fails -- so that is never evidence that it was misquoted. ",
+  "(3) Relative time phrases in a source document (\"the previous 200 years\", \"in fifty years\") count from the ",
+  "document's own date, given in the background when known -- not from today.")
+
 build_turn_messages <- function(topic, history, kg_summary, agent, cfg,
                                 phase_instruction, mode_name, objective_fragment,
                                 round_number, max_tokens,
@@ -425,6 +438,7 @@ build_turn_messages <- function(topic, history, kg_summary, agent, cfg,
     if (!is.null(language) && nzchar(language)) paste0("Respond in ", language, ".\n") else "",
     "Keep your response focused and under roughly ", max_tokens, " tokens. ",
     "End with a line of the exact form 'Confidence: NN%' giving your confidence in your OWN position.\n",
+    EVIDENCE_WORDING_RULES, "\n",
     "The user message gives the topic and the discussion so far; its last section, '", TURN_PROMPT_HEAD,
     "', gives the round, the state of the debate and your instruction for this turn."
   )
@@ -502,7 +516,7 @@ build_issue_messages <- function(doc_text, doc_name = "", n = 10, focus = "",
                                               trimws(focus), "\n") else "",
     "Write titles, propositions, reasons and cases in ", lang, ". Quotes stay in the document's own language.\n\n",
     "Respond with ONLY one JSON object (no prose, no markdown fences):\n",
-    '{"document_summary": string (2 sentences), "issues": [{"rank": integer, "title": string, ',
+    '{"document_summary": string (2 sentences), "document_date": string (the year or date the document says it was written or published, e.g. "1989"; "" if it does not say -- never guess), "issues": [{"rank": integer, "title": string, ',
     '"proposition": string, "why_it_matters": string, "for": string, "against": string, ',
     '"quote": string, "importance": number}]}'
   )
@@ -920,7 +934,9 @@ build_adjudication_messages <- function(topic, dossiers, policy = list(), langua
     "debaters -- weigh them as claims about sources, not as established facts).\n",
     "Be exact and conservative. SUPPORTED means it survived scrutiny within its stated scope, not that it is proven. ",
     "UNRESOLVED is a legitimate outcome. Agreement among speakers is not evidence; the number of citations is not ",
-    "evidence quality. A non-significant result is not evidence of no effect.\n",
+    "evidence quality. A non-significant result is not evidence of no effect. A \"database check: FOUND\" means only ",
+    "that a record with that title exists -- not that the claim is right, nor that it is the work under discussion.\n",
+    EVIDENCE_WORDING_RULES, "\n",
     "For EACH claim return:\n",
     "- scope_defined: is the claim's population/context clear enough to test?\n",
     "- challenges: for each listed CHL id, grade 0-4 (0 none, 1 superficial disagreement, 2 relevant but weakly ",

@@ -151,6 +151,11 @@ prepare_document_excerpt <- function(text, max_chars = TOPIC_DOC_MAX_CHARS, slic
 #'
 #' @return list(ok, issues, summary, error, note, requested, batches, usage,
 #'              model, provider, cached, failovers, excerpt)
+# The document's date from an extraction reply (fix 2): only a year or date the document states.
+.tf_date <- function(parsed) {
+  v <- trimws(as.character(unlist((if (is.list(parsed)) parsed$document_date else NULL) %||% ""))[1])
+  if (is.na(v) || !grepl("[0-9]{3,4}", v) || nchar(v) > 40) "" else v
+}
 extract_issues <- function(cfg, doc_text, doc_name, provider_id, api_key,
                            n = TOPIC_N_ISSUES, focus = "", language = "",
                            fallbacks = list(), use_cache = FALSE,
@@ -162,7 +167,7 @@ extract_issues <- function(cfg, doc_text, doc_name, provider_id, api_key,
   mdl <- if (!is.null(model) && nzchar(model)) model else NULL
   acc <- normalize_issues(NULL, doc_text, n)
   usages <- list(); cached <- logical(0); last <- NULL
-  summary <- ""; note <- ""; first_error <- NULL
+  summary <- ""; note <- ""; first_error <- NULL; doc_date <- ""
   repeat {
     want <- min(TOPIC_BATCH, n - nrow(acc))
     if (want <= 0) break
@@ -178,6 +183,7 @@ extract_issues <- function(cfg, doc_text, doc_name, provider_id, api_key,
       break
     }
     if (!nzchar(summary)) summary <- trimws(as.character(r$parsed$document_summary %||% "")[1])
+    if (!nzchar(doc_date)) doc_date <- .tf_date(r$parsed)
     batch <- normalize_issues(r$parsed, doc_text, want)
     got <- nrow(batch)
     # A later batch may still restate an earlier issue despite the instruction.
@@ -193,7 +199,7 @@ extract_issues <- function(cfg, doc_text, doc_name, provider_id, api_key,
   if (nrow(acc) == 0)
     return(c(list(ok = FALSE, issues = acc, summary = "",
                   error = first_error %||% "the model's reply contained no usable issues"), base))
-  c(list(ok = TRUE, issues = acc, summary = summary, error = NULL), base)
+  c(list(ok = TRUE, issues = acc, summary = summary, document_date = doc_date, error = NULL), base)
 }
 
 # ---- Deep Read: the whole of a long document ----------------------------------
@@ -246,6 +252,7 @@ deep_read_issues <- function(cfg, doc_text, doc_name, provider_id, api_key,
                              n = TOPIC_N_ISSUES, focus = "", language = "",
                              fallbacks = list(), use_cache = FALSE, model = NULL,
                              section_chars = TOPIC_DOC_MAX_CHARS, progress = NULL) {
+  dd <- ""   # the document's date, from the first section that states it (fix 2)
   n <- suppressWarnings(as.integer(n)[1]); if (is.na(n)) n <- TOPIC_N_ISSUES
   n <- max(1L, min(max(TOPIC_N_CHOICES), n))
   mdl <- if (!is.null(model) && nzchar(model)) model else NULL
@@ -266,6 +273,7 @@ deep_read_issues <- function(cfg, doc_text, doc_name, provider_id, api_key,
     if (is.null(iss) || nrow(iss) == 0) { failed <- c(failed, k); next }
     sm <- trimws(as.character(r$parsed$document_summary %||% "")[1])
     if (nzchar(sm)) sums <- c(sums, paste0("Section ", k, ": ", sm))
+    if (!nzchar(dd)) dd <- .tf_date(r$parsed)
     for (i in seq_len(nrow(iss))) {
       x <- as.list(iss[i, ]); x$id <- paste0("c", length(cand) + 1L); x$section <- k
       cand[[length(cand) + 1L]] <- x
@@ -324,7 +332,7 @@ deep_read_issues <- function(cfg, doc_text, doc_name, provider_id, api_key,
   if (!nzchar(smy) && length(sums)) smy <- sub("^Section 1: ", "", sums[1])
   base$usage <- .sum_usage(usages); base$batches <- length(usages)
   base$cached <- length(cached) > 0 && all(cached)
-  c(list(ok = nrow(iss) > 0, issues = iss, summary = smy, note = note,
+  c(list(ok = nrow(iss) > 0, issues = iss, summary = smy, note = note, document_date = dd,
          error = if (nrow(iss) == 0) "no usable issues after merging" else NULL), base)
 }
 
@@ -351,10 +359,87 @@ deep_focus_text <- function(sections, issues) {
 #'
 #' Case, punctuation, quote style and whitespace are ignored. A quote under 12
 #' characters proves nothing and is reported as not found.
+#' (The review of 28 Dec 2026: the Coleman essay's quotation, on p. 29, was
+#' reported "not found", the panel turned that into "verified as inaccurate", and
+#' the error spread through the consensus and Root Cause. The exact match failed
+#' on PDF text -- words hyphenated across lines, ligatures, a page break or an
+#' ellipsis inside the passage.) Now tolerant, like the methodology auditor's
+#' check: the text is repaired first (hyphenation, soft hyphens, ligatures,
+#' accents); a quote with an ellipsis is checked part by part; and a passage
+#' counts as located when it occurs exactly, or 80% of its five-word runs do, or
+#' 90% of its words occur IN ORDER within a short stretch (an invented sentence's
+#' words do not line up like that). "Not located" means only that: it is never
+#' evidence that a passage was misquoted.
 quote_in_document <- function(quote, text) {
-  q <- .norm_for_match(quote)
-  if (nchar(q) < 12) return(FALSE)
-  grepl(q, .norm_for_match(text), fixed = TRUE)
+  segs <- trimws(strsplit(as.character(quote %||% ""), "\\[?(\\.\\.\\.|\u2026)\\]?")[[1]])
+  segs <- segs[nchar(.norm_for_match(.doc_text_prep(segs))) >= 12]
+  if (!length(segs)) return(FALSE)
+  d <- .doc_tokens(text)
+  all(vapply(segs, function(s) .quote_located(s, d), NA))
+}
+# PDF repairs before matching: soft hyphens, words split by a hyphen at a line
+# end, ligatures, and accents (both sides get the same treatment).
+.doc_text_prep <- function(x) {
+  x <- as.character(x %||% ""); x[is.na(x)] <- ""
+  x <- gsub("\u00AD", "", x, fixed = TRUE)
+  x <- gsub("(\\p{L})-[ \t]*\r?\n[ \t]*(\\p{Ll})", "\\1\\2", x, perl = TRUE)
+  lig <- c("\uFB00" = "ff", "\uFB01" = "fi", "\uFB02" = "fl", "\uFB03" = "ffi", "\uFB04" = "ffl", "\uFB05" = "st", "\uFB06" = "st")
+  for (k in names(lig)) x <- gsub(k, lig[[k]], x, fixed = TRUE)
+  y <- suppressWarnings(iconv(x, "UTF-8", "ASCII//TRANSLIT", sub = ""))
+  ifelse(is.na(y), x, y)
+}
+.TF_DOC_CACHE <- new.env(parent = emptyenv())
+# The document, normalised and split into words once (the same text is checked
+# for every issue's quote).
+.doc_tokens <- function(text) {
+  key <- digest::digest(as.character(text %||% ""), algo = "xxhash64")
+  if (!is.null(.TF_DOC_CACHE[[key]])) return(.TF_DOC_CACHE[[key]])
+  norm <- .norm_for_match(.doc_text_prep(paste(text, collapse = "\n")))
+  words <- strsplit(norm, " ", fixed = TRUE)[[1]]; words <- words[nzchar(words)]
+  d <- list(norm = paste0(" ", norm, " "), words = words, freq = table(words))
+  for (k in utils::head(ls(.TF_DOC_CACHE), max(0, length(ls(.TF_DOC_CACHE)) - 3))) rm(list = k, envir = .TF_DOC_CACHE)
+  assign(key, d, envir = .TF_DOC_CACHE)
+  d
+}
+.quote_located <- function(seg, d) {
+  q <- .norm_for_match(.doc_text_prep(seg))
+  if (grepl(q, d$norm, fixed = TRUE)) return(TRUE)
+  w <- strsplit(q, " ", fixed = TRUE)[[1]]; w <- w[nzchar(w)]; n <- length(w)
+  if (n < 6) return(FALSE)
+  if (n >= 8) {
+    runs <- vapply(seq_len(n - 4), function(i) paste(w[i:(i + 4)], collapse = " "), "")
+    if (mean(vapply(runs, function(x) grepl(paste0(" ", x, " "), d$norm, fixed = TRUE), NA)) >= 0.8) return(TRUE)
+  }
+  f <- as.numeric(d$freq[w]); f[is.na(f)] <- 0
+  if (!any(f > 0)) return(FALSE)
+  a <- which(f == min(f[f > 0]))[1]                       # the rarest word of the quote anchors the search
+  span <- 3L * n + 10L; mt <- d$words; L <- length(mt)
+  for (p in utils::head(which(mt == w[a]), 300)) {
+    s <- max(1L, p - 3L * (a - 1L) - 10L); lim <- min(L, s + span); pos <- s; hit <- 0L
+    for (x in w) {
+      if (pos > lim) break
+      nx <- which(mt[pos:lim] == x)
+      if (length(nx)) { pos <- pos + nx[1]; hit <- hit + 1L }
+    }
+    if (hit / n >= 0.9) return(TRUE)
+  }
+  FALSE
+}
+#' Most passages not located: the document's text extraction is the likely
+#' fault (two columns, hyphenation, a scanned PDF), not the passages.
+#' @return a warning sentence, or ""
+tf_extraction_warning <- function(found) {
+  found <- as.logical(found); k <- sum(!is.na(found))
+  if (k >= 3 && sum(found %in% FALSE) / k >= 0.5)
+    paste0(sum(found %in% FALSE), " of ", k, " passages could not be located in the extracted text. That usually means the ",
+           "document's text came out badly (two columns, hyphenated words, a scanned PDF), not that the passages are wrong: ",
+           "check a passage by hand before treating 'not located' as meaningful.") else ""
+}
+#' The document's date, as the problem details say it (plan fix 2).
+tf_date_line <- function(doc_date) {
+  dd <- trimws(as.character(doc_date %||% "")[1]); if (is.na(dd) || !nzchar(dd)) return(NULL)
+  paste0("The source document was written in ", dd, ". Relative time phrases in it (\"the previous 200 years\", ",
+         "\"in fifty years\") count from that date, not from today.")
 }
 
 .empty_issues <- function() data.frame(
@@ -415,7 +500,7 @@ topic_bank_file <- function(app_dir = getwd()) {
   id = character(0), topic = character(0), title = character(0), why = character(0),
   side_for = character(0), side_against = character(0), importance = numeric(0),
   quote = character(0), quote_found = logical(0), source = character(0),
-  saved_at = character(0),
+  saved_at = character(0), doc_date = character(0),   # when the source document was written (fix 2, 2026-12-28)
   # The suggested debate structure (see normalize_structures). Banks saved
   # before structures existed load with these empty.
   panel = character(0), mode = character(0), moderator = character(0), objective = character(0),
@@ -433,7 +518,7 @@ load_topic_bank <- function(path) {
   x$importance <- suppressWarnings(as.numeric(x$importance))
   x$quote_found <- as.logical(x$quote_found)
   x$rounds <- suppressWarnings(as.integer(x$rounds))
-  for (col in setdiff(.STRUCTURE_COLS, "rounds")) x[[col]] <- ifelse(is.na(x[[col]]), "", as.character(x[[col]]))
+  for (col in c(setdiff(.STRUCTURE_COLS, "rounds"), "doc_date")) x[[col]] <- ifelse(is.na(x[[col]]), "", as.character(x[[col]]))
   x
 }
 
@@ -451,7 +536,7 @@ save_topic_bank <- function(bank, path) {
 #' Add issues (rows of a normalize_issues() frame) to the bank.
 #' A topic already in the bank (same proposition, ignoring case and
 #' punctuation) is not added twice. Returns list(bank, added, skipped).
-add_topics <- function(bank, issues, source = "", now = format(Sys.time(), "%Y-%m-%d %H:%M")) {
+add_topics <- function(bank, issues, source = "", now = format(Sys.time(), "%Y-%m-%d %H:%M"), doc_date = "") {
   if (is.null(issues) || nrow(issues) == 0) return(list(bank = bank, added = 0L, skipped = 0L))
   have <- .norm_for_match(bank$topic)
   keep <- !(.norm_for_match(issues$proposition) %in% have) & !duplicated(.norm_for_match(issues$proposition))
@@ -463,7 +548,7 @@ add_topics <- function(bank, issues, source = "", now = format(Sys.time(), "%Y-%
                       side_for = new$side_for, side_against = new$side_against,
                       importance = new$importance, quote = new$quote,
                       quote_found = new$quote_found, source = source, saved_at = now,
-                      stringsAsFactors = FALSE)
+                      doc_date = trimws(as.character(doc_date %||% "")[1]) %||% "", stringsAsFactors = FALSE)
     # Structure travels with the topic when the issues carry one.
     for (col in .STRUCTURE_COLS)
       add[[col]] <- if (col %in% names(new)) new[[col]] else if (col == "rounds") NA_integer_ else ""
@@ -487,7 +572,10 @@ topic_problem_details <- function(row) {
     if (nzchar(row$quote %||% ""))
       paste0("From the source document", if (nzchar(row$source %||% "")) paste0(" (", row$source, ")") else "",
              ": \"", row$quote, "\"",
-             if (isFALSE(as.logical(row$quote_found))) " [this passage could not be found in the document -- verify before relying on it]" else ""),
+             if (isFALSE(as.logical(row$quote_found))) paste0(" [this passage could not be located in the extracted text of the document. ",
+                                                              "Text extraction from PDFs often fails, so this is NOT evidence that the passage ",
+                                                              "is misquoted -- check it by hand]") else ""),
+    tf_date_line(row$doc_date),
     # The Planner reads problem details, so the suggested perspectives reach
     # the panel design (as a suggestion, not a directive).
     if (nzchar(row$lenses %||% "")) paste0("Suggested perspectives for the panel: ", row$lenses))
@@ -669,12 +757,12 @@ topic_report_html <- function(doc, info, issues, cfg, map = NULL, map_png = NULL
   n_grounded <- sum(issues$quote_found %in% TRUE)
   overview <- h$table(class = "dm",
     h$tr(h$th(style = "width:4%;", "#"), h$th(style = "width:52%;", "Issue"),
-         h$th(style = "width:11%;", "Importance"), h$th(style = "width:11%;", "Passage found"),
+         h$th(style = "width:11%;", "Importance"), h$th(style = "width:11%;", "Passage located"),
          h$th(style = "width:22%;", "Suggested structure")),
     lapply(seq_len(nrow(issues)), function(i) h$tr(
       h$td(issues$rank[i]), h$td(issues$proposition[i]),
       h$td(if (is.na(issues$importance[i])) "" else round(issues$importance[i])),
-      h$td(if (isTRUE(issues$quote_found[i])) "yes" else h$b(style = "color:#C0392B;", "NO")),
+      h$td(if (isTRUE(issues$quote_found[i])) "yes" else h$span(style = "color:#8A5A00;", "not located")),
       h$td(if (nzchar(issues$mode[i] %||% "")) paste0(issues$mode[i], ", ", issues$rounds[i], " rounds") else ""))))
   per_issue <- lapply(seq_len(nrow(issues)), function(i) {
     x <- issues[i, ]
@@ -701,8 +789,8 @@ topic_report_html <- function(doc, info, issues, cfg, map = NULL, map_png = NULL
               h$tr(h$td(x$side_for), h$td(x$side_against))),
       if (nzchar(x$quote)) card("Source passage",
         h$p(h$em(paste0("\u201c", x$quote, "\u201d"))),
-        h$p(class = "text-muted", if (isTRUE(x$quote_found)) "Found in the document."
-            else "NOT found in the document -- the model may have paraphrased or invented this support. Verify before relying on it.")),
+        h$p(class = "text-muted", if (isTRUE(x$quote_found)) "Located in the document."
+            else "Not located in the extracted text. The extraction may have failed (columns, hyphenation, a scan), or the passage may be paraphrased: check it by hand before relying on it either way.")),
       if (has_s) card("Suggested debate structure",
         h$table(class = "dm",
           h$tr(h$th(style = "width:22%;", "Panel"), h$td(if (identical(x$panel, "five_role"))
@@ -737,8 +825,9 @@ topic_report_html <- function(doc, info, issues, cfg, map = NULL, map_png = NULL
                    paste0(" Up to ", info$requested, " were requested; the tool returns fewer when the document ",
                           "does not support more, rather than padding the list.") else "")),
       h$p(coverage),
-      h$p(sprintf("Grounding check: each issue carries a passage the model says it quoted from the document; %d of %d were found in the text.",
-                  n_grounded, nrow(issues)))),
+      h$p(sprintf("Grounding check: each issue carries a passage the model says it quoted from the document; %d of %d were located in the extracted text.",
+                  n_grounded, nrow(issues))),
+      if (nzchar(tf_extraction_warning(issues$quote_found))) h$p(style = "color:#8A5A00;", h$b("Text extraction: "), tf_extraction_warning(issues$quote_found))),
     if (nzchar(info$summary %||% "")) card("Document summary", h$p(info$summary)),
     h$h2("Issues at a glance"), overview,
     per_issue,
@@ -748,7 +837,7 @@ topic_report_html <- function(doc, info, issues, cfg, map = NULL, map_png = NULL
       h$li("Issues, rankings and structures are a model's judgement, not a measurement. Treat the ranking as a starting order."),
       h$li("Structures were checked against this application's configuration: unknown names were replaced, a five-role panel always runs Adversarial Scrutiny, and staged modes get one round per stage. Any change is listed under 'Adjusted by the app'."),
       h$li("In controlled experiments, debate protocol and moderator style rarely changed a panel's final recommendation; choose the structure for the kind of record you need."),
-      h$li("A passage marked NOT found may still reflect the document's meaning, but it is not a verbatim quotation.")))
+      h$li("A passage marked 'not located' may still be in the document: text extraction from PDFs often fails (columns, hyphenation, scans). It is not evidence that the passage is misquoted; check it by hand.")))
   meta <- paste0("Source: ", info$doc_name %||% "", "  |  ", format(doc$chars %||% 0, big.mark = ","), " characters",
                  if (!is.na(doc$pages %||% NA)) paste0(", ", doc$pages, " pages") else "",
                  "  |  extracted by ", info$provider %||% "?", " / ", info$model %||% "?",
@@ -769,7 +858,7 @@ topic_report_text <- function(doc, info, issues, map = NULL) {
            if (nzchar(x$why)) paste0("   Why it matters: ", x$why),
            if (nzchar(x$side_for)) paste0("   Case for: ", x$side_for),
            if (nzchar(x$side_against)) paste0("   Case against: ", x$side_against),
-           if (nzchar(x$quote)) paste0("   Source passage", if (isTRUE(x$quote_found)) "" else " (NOT found in the document)",
+           if (nzchar(x$quote)) paste0("   Source passage", if (isTRUE(x$quote_found)) "" else " (not located in the extracted text)",
                                        ": \"", x$quote, "\""),
            if (nzchar(x$mode %||% "")) paste0("   Suggested structure: ", structure_label(x)),
            if (nzchar(x$lenses %||% "")) paste0("   Perspectives: ", x$lenses),
@@ -826,7 +915,8 @@ tf_issue_to_problem <- function(row, doc = "") {
     if (nzchar(one("side_for"))) paste0("Case for: ", one("side_for")),
     if (nzchar(one("side_against"))) paste0("Case against: ", one("side_against")),
     if (nzchar(one("quote"))) paste0("From the source document", if (nzchar(src)) paste0(" (", src, ")") else "", ": \"", one("quote"), "\"",
-                                     if (identical(found, FALSE)) " [this passage could not be found in the document -- verify it]" else ""))
+                                     if (identical(found, FALSE)) " [not located in the extracted text -- that is not evidence it is misquoted; check it by hand]" else ""),
+    tf_date_line(r$doc_date))
   list(text = text, background = paste(bg, collapse = "\n"),
        origin = list(source = "Topic Finder", document = src, issue = if (nzchar(one("title"))) one("title") else text,
                      rank = suppressWarnings(as.integer(one("rank"))), quote_found = found, at = format(Sys.time(), "%Y-%m-%d %H:%M")))

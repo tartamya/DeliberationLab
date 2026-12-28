@@ -12,7 +12,7 @@ test_that("an issue becomes the problem text, its evidence the background, its s
   expect_equal(x$text, "The city should fund groundwater recharge before any new reservoir.")
   expect_equal(strsplit(x$background, "\n")[[1]],
                c("Why it matters: Shortages recur every summer.", "Case for: Recharge is cheaper and faster.", "Case against: Aquifers may not hold enough.",
-                 "From the source document (water_plan.pdf): \"recharge projects cost a third of storage\" [this passage could not be found in the document -- verify it]"))
+                 "From the source document (water_plan.pdf): \"recharge projects cost a third of storage\" [not located in the extracted text -- that is not evidence it is misquoted; check it by hand]"))
   expect_equal(x$origin$document, "water_plan.pdf"); expect_equal(x$origin$issue, "Groundwater first?"); expect_equal(x$origin$rank, 3L)
   expect_false(x$origin$quote_found)
   expect_equal(prob_origin_line(x$origin), "From the Topic Finder: issue 3, \u201cGroundwater first?\u201d, in water_plan.pdf.")
