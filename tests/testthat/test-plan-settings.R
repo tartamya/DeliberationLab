@@ -24,15 +24,45 @@ test_that("with nothing chosen the planner's own recommendation stands", {
   expect_equal(free$objective, "")
 })
 
-test_that("the five-role panel still fixes mode and moderator", {
-  # Its four seated roles ARE the Adversarial Scrutiny protocol, so a choice
-  # cannot be honoured. The report must say that rather than echo the choice.
+test_that("the five-role panel fixes the mode but keeps the chosen moderator", {
+  # Its four seated roles ARE the Adversarial Scrutiny protocol, so a mode choice
+  # cannot be honoured. The moderator can (2026-12-28: it was reset to Neutral,
+  # so "Apply recommended" undid the Topic Finder's suggested moderator).
   five <- .normalize_plan_five_role(list(experts = list()), CFG,
             settings = list(mode = "Oxford", moderator = "Judge", objective = "Truth Seeking"))
   expect_equal(five$recommended_mode, "Adversarial Scrutiny")
-  expect_equal(five$recommended_moderator, "Neutral")
+  expect_equal(five$recommended_moderator, "Judge")
   expect_equal(five$objective, "Truth Seeking")      # objective still applies
-  expect_equal(.setting_origin(five, "mode"), "five_role")
+  expect_equal(.setting_origin(five, "mode"), "five_role"); expect_equal(.setting_origin(five, "moderator"), "user")
+  none <- .normalize_plan_five_role(list(experts = list()), CFG, settings = list())
+  expect_equal(none$recommended_moderator, "Neutral"); expect_equal(.setting_origin(none, "moderator"), "five_role")
+  h <- .apply_chosen(planner_heuristic_five_role("rooftop solar", CFG), list(moderator = "Scientific"), five = TRUE)
+  expect_equal(h$recommended_moderator, "Scientific"); expect_equal(h$recommended_mode, "Adversarial Scrutiny")
+})
+
+test_that("the Topic Finder's structure survives the Planner, and the plan says where it came from (testServer)", {
+  e <- load_app_env()
+  real <- get("llm_json", envir = e); withr::defer(assign("llm_json", real, envir = e))
+  assign("llm_json", function(cfg, provider_id, messages, key, ...) {
+    list(ok = TRUE, provider = provider_id, model = "m", usage = list(prompt_tokens = 1, completion_tokens = 1),
+         parsed = list(experts = list(list(role = "Economist", lens = "economics")), dimensions = list(list(name = "Cost")),
+                       recommended_mode = "Oxford", recommended_moderator = "Neutral", mode_rationale = "Oxford suits a yes/no motion."))
+  }, envir = e)
+  rows <- list(list(topic = "Should the city meter household water?", panel = "free", mode = "Policy Hearing", moderator = "Policy Expert", objective = "Policy Recommendation", rounds = 4),
+               list(topic = "Is the new metformin guidance sound?", panel = "five_role", mode = "Adversarial Scrutiny", moderator = "Scientific", objective = "Truth Seeking", rounds = 4))
+  for (r in rows) shiny::testServer(e$server, {
+    session$setInputs(meta_provider = "mistral", use_cache = FALSE)
+    tf_use_apply(as.data.frame(c(r, list(why = "", source = "", saved_at = "")), stringsAsFactors = FALSE))
+    session$setInputs(topic = r$topic, panel_design = r$panel, mode = r$mode, moderator = r$moderator, objective = r$objective, n_rounds = r$rounds)
+    session$setInputs(run_planner = 1)
+    expect_equal(rv$plan$recommended_mode, r$mode); expect_equal(rv$plan$recommended_moderator, r$moderator)
+    expect_equal(.setting_origin(rv$plan, "moderator"), "topic_finder")
+    v <- paste(as.character(output$planner_view$html), collapse = "")
+    expect_match(v, "the Topic Finder's suggested structure", fixed = TRUE)
+    if (r$panel == "free") expect_match(v, "Planner's comment: Oxford suits", fixed = TRUE)
+    session$setInputs(moderator = "Neutral", run_planner = 2)                      # changed after: your own selection
+    expect_equal(.setting_origin(rv$plan, "moderator"), "user")
+  })
 })
 
 test_that("the origin of each setting is recorded", {

@@ -12,13 +12,13 @@
 # diagnose and solve, deliver; then the checks and the settings. Dimensions is
 # a card on the Planner tab now.
 APP_TABS <- c("Home", "Topic Finder", "Problem", "Workbench", "Planner", "Participants", "Debate Setup", "Live Debate",
-              "Knowledge Graph", "Consensus", "Root Cause", "Hypotheses", "Invention", "Export", "Prompt Preview", "Tokens",
+              "Knowledge Graph", "Consensus", "Root Cause", "Hypotheses", "Invention", "Options", "Export", "Prompt Preview", "Tokens",
               "Call timings", "Billing", "Settings")
 # Tabs added after a prefs file could have been saved without them. A file
 # records the tabs that existed when it was saved (known_tabs); one written
 # before that field existed knew every tab except these. A tab the file did not
 # know is shown -- a new tab never starts hidden.
-TABS_ADDED_LATER <- c("Call timings", "Root Cause", "Problem", "Billing", "Tokens", "Hypotheses")
+TABS_ADDED_LATER <- c("Call timings", "Root Cause", "Problem", "Billing", "Tokens", "Hypotheses", "Options")
 # Never hidden: Home is where the app opens, Settings holds the tab switches --
 # hiding it would leave no way back.
 ALWAYS_TABS <- c("Home", "Settings")
@@ -29,7 +29,7 @@ TAB_PRESETS <- list(
   all = OPTIONAL_TABS,
   none = character(0),                         # only Home and Settings remain
   debate = c("Problem", "Planner", "Participants", "Debate Setup", "Prompt Preview", "Live Debate",
-             "Knowledge Graph", "Consensus", "Root Cause", "Hypotheses", "Export", "Billing"),
+             "Knowledge Graph", "Consensus", "Root Cause", "Hypotheses", "Options", "Export", "Billing"),
   invention = c("Invention", "Billing"))          # Billing: its fees and author go on every stage's reports
 
 # The folder for preference files; DELIB_PREFS_DIR overrides it (the tests use a temp folder).

@@ -76,8 +76,9 @@ caching, and **Run Deliberation** / **Stop**. The tabs, in working order (find a
 | **Knowledge Graph** | The moderator's notes after each round: claims, evidence and links, as a graph or an argument map; GraphML, CSV and map export |
 | **Consensus** | Generate the synthesis; the argument map and position matrix; claim adjudication; **Run Integrity** and **Debate Quality** cards |
 | **Root Cause** | The debate's effects and their root causes: analyst, challenger and judge, under fixed rules |
-| **Hypotheses** | Competing explanations tested against the evidence: a matrix of consistent and inconsistent evidence, statuses set by fixed rules, the most informative next check |
+| **Hypotheses** | Competing explanations tested against the evidence: a matrix of consistent and inconsistent evidence, statuses set by fixed rules, the most informative next check; diagnosis approval |
 | **Invention** | Generate and test ideas for the problem: seats, methods, prior art, votes and a shortlist |
+| **Options** | Compare interventions against your criteria: two raters, must-haves, calculated scores, Pareto, sensitivity; approve one |
 | **Export** | Transcript as PDF / TXT / JSON or a chosen format; save every report to `reports/` |
 | **Prompt Preview** | See the exact prompt each agent will receive before spending anything |
 | **Tokens** and **Call timings** | The debate's token budget and warnings; how long each call took |
@@ -243,7 +244,10 @@ cannot browse audits from memory.
 The five-role panel fixes the mode at *Adversarial Scrutiny* in the plan, and
 **Apply recommended mode/moderator** writes that into Debate Setup. To run the
 five-role panel under a different mode, change the mode *after* applying the
-plan.
+plan. The moderator is not fixed: the plan keeps the one selected (Neutral only
+when none is). The plan shows where its mode and moderator came from: your selection,
+the Topic Finder's suggested structure, the five-role panel or the planner's own
+choice. When the mode is yours, the planner's note on it is labelled *Planner's comment*.
 
 ### Debate modes (16)
 
@@ -1193,10 +1197,46 @@ section 3.3 and step 1 of
 You can add, edit and remove hypotheses and evidence, and say which pairs exclude each other.
 After adding either, *Rate the evidence again* runs one call.
 
-The register is not saved with the debate yet: that comes with plan step 2, together with
-the diagnosis approval and its report. A new debate, loading another one, or *Start a new
-problem* clears it. A typical build costs about one US cent; a live check on a saved Root
-Cause analysis took 3 calls, 26 seconds and /usr/bin/bash.009.
+**Diagnosis approval** (step 5 on the tab, plan step 2):
+- You answer *"Are the proposed causes sufficiently supported?"*: tick the hypotheses accepted as causes and the contributing ones, then **Accept**, **Accept with changes**, **Reject** or **Defer**. Saying why is required to reject or to accept with changes.
+- The decision log records who decided (the Billing tab's author by default), when, why, and a fingerprint of the evidence the decision rested on.
+- When that evidence changes, the approval is shown **for review** on the tab and on Home. This covers a new mark, a recorded result, or a claim adjudicated again. It is never undone silently.
+- After a re-adjudication, evidence that came from a claim follows the claim's new status, matched by its text; one no longer in the register stops counting as reliable.
+- **Send the accepted causes to the Invention brief** adds them to the Invention tab's problem.
+
+The register, the options and the decision log are saved with the debate. *Hypothesis register (PDF)* prints the register, the evidence matrix, the checks and the decision; it also goes into the report bundle. A new debate or *Start a new problem* clears all three. A typical build costs about one US cent; a live check on a saved Root
+Cause analysis took 3 calls, 26 seconds and $0.009.
+
+### Options (its own tab, after Invention)
+
+The Options tab compares interventions against your criteria. This is blueprint section 3.5 and plan step 3. The engine is `R/solution_evaluator.R`, and **no AI sets a score**.
+
+1. **Gather the options** from:
+   - the Invention run's ideas (its shortlist, when it has one);
+   - the consensus's recommendations and the panel's pros and cons;
+   - Root Cause's suggested actions;
+   - your own options.
+
+   *Generate options* (one call) proposes options for the causes accepted on the Hypotheses tab, each linked to the cause it addresses. You can edit which hypotheses an option addresses. An option that addresses only weak or rejected hypotheses is flagged.
+2. **Criteria, weights and must-haves.**
+   - Criteria come from the Problem tab's success criteria (their metric and target become the rating guide), plus any of cost, time to impact, feasibility, risk and equity, plus your own.
+   - Each criterion has a weight slider from 0 to 100.
+   - Must-haves come from the Problem tab's constraints and yours, and are checked first: an option that fails one is **filtered out**, never deleted.
+3. **Rate the options** (three calls):
+   - a first rater rates every option on every criterion from 1 to 5 (5 always means better) and checks the must-haves;
+   - a second rater, on another provider, rates them too;
+   - a challenger lists the load-bearing assumptions behind the leader.
+4. **Results, all calculated in R:**
+   - the weighted score S = Σ w×r with normalised weights;
+   - the **Pareto** set (★), the options no other beats on every criterion;
+   - how often the leader stays first when the weights vary randomly by up to 25% (1,000 seeded draws);
+   - each criterion's **flip point**, the weight at which the leader changes;
+   - whether a disputed rating moved by 1 would change the leader.
+
+   Where the raters are more than 1 point apart, the cell is flagged ⚑ for you to settle with *Settle a rating*. Your rating wins and is marked ✎. Changing a weight recalculates at once, with no call.
+5. **Solution approval** answers *"Which intervention should be pursued?"*. It is logged like the diagnosis, and shown **for review** when the weights, the ratings or the statuses of the hypotheses it addresses change.
+
+*Options report (PDF)* holds the table, the sensitivity, the must-haves, the assumptions and the decision. Both tabs show the blueprint's scorecard measures from the records: hypothesis discrimination, solution diversity and robustness. Home's project status has a *Hypotheses and diagnosis* step and an *Options and solution* step. When the Problem tab's approach names competing hypotheses, multi-criteria analysis or Pareto analysis, Home and the two tabs say the tab is recommended. The Billing tab has fees for both stages.
 
 ## Token usage and cost
 
@@ -1348,7 +1388,7 @@ written**; the topic, background and rules are.
 ## Billing
 
 The **Billing** tab keeps the fee for each project stage, in rupees -- Problem,
-Topic finding, Planner, Deliberation, Consensus, Root Cause, Invention -- with
+Topic finding, Planner, Deliberation, Consensus, Root Cause, Hypotheses, Invention, Options -- with
 the author's name, organisation, email and phone, and who requested the report.
 Every report of a stage then carries, under its title:
 
@@ -1379,7 +1419,7 @@ restored when it is loaded. **Import from a text file** reads lines such as
 ## Layout
 
 ```
-app.R                   Integration layer: UI (bslib navbar, 13 tabs; Consensus has Synthesis + Claims pages) + server wiring + round loop
+app.R                   Integration layer: UI (bslib navbar, 20 tabs; Consensus has Synthesis, Argument map and Claims pages) + server wiring + round loop
 R/
   config_loader.R       Loads config/ into CONFIG; keys.txt reader; accessors
   llm_api.R             Provider abstraction (openai_chat / anthropic / gemini), token clamp, cache
@@ -1419,7 +1459,7 @@ R/
   memory.R              Agent memory + session save/load (keys never persisted)
   ui_helpers.R          bslib theme + small UI building blocks
 config/
-  providers.json        11 providers, 50 models, token limits, timeouts, web_search capability
+  providers.json        12 providers (10 cloud, 2 local), 55 models, token limits, timeouts, web_search capability
   pricing.json          per-1M-token rates, with sources
   roles.json            your role library (roles.backup-*.json are automatic backups, never loaded)
   debate_modes.json  moderators.json  objectives.json  domains.json (dimensions)
@@ -1454,7 +1494,7 @@ A genuinely new API *shape* needs one handler plus an `api_type` in
 Rscript --vanilla run_tests.R
 ```
 
-The offline suite (about 580 tests, under a minute) makes no API calls.
+The offline suite (more than 700 tests; a full run takes about 25 minutes on this machine) makes no API calls.
 `run_tests.R live` adds live provider checks and **spends money**;
 `run_tests.R <pattern>` runs matching files only, e.g. `integrity`. The suite
 also replays real saved sessions where they exist on the machine, and skips
@@ -1472,7 +1512,7 @@ those tests where they don't.
   clamped in one place (`effective_output_tokens`) to the provider's cap and
   its context window. Planner, moderator and synthesis calls use their own
   6,000-token budget (`META_MAX_TOKENS`).
-- **A reply cut off by its budget is retried on the same provider.** When a
+- **A reply cut off by its budget is retried on the same provider** (this is the rule when the Token Management Engine's recovery is switched off in `config/tme.json`; otherwise step 2 of *Tokens and reasoning* applies). When a
   provider says it stopped at the output limit (`finish_reason` "length",
   Claude's `max_tokens`, Gemini's `MAX_TOKENS`), whether the reply came back
   empty after hidden reasoning or stopped mid-sentence or mid-JSON, `llm_chat`

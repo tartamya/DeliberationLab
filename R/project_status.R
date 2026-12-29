@@ -156,6 +156,18 @@ project_status <- function(s) {
         paste0(.ps_n(length(r$effects), "effect"), " listed, ", na, " analysed"))
   } else add("rca", "Root cause analysis", "Root Cause", FALSE, "not used", "Optional: analyse the causes of the problems and risks the debate raised.")
 
+  # 12b -- Hypotheses and Options (optional; plan steps 2-4): summaries made by
+  # the app; recommended when the Problem tab's approach names their methods.
+  m <- s$methods %||% character(0); sl <- s$stages %||% list()
+  if (!is.null(sl$hypotheses)) add("hypotheses", "Hypotheses and diagnosis", "Hypotheses", FALSE, sl$hypotheses$state, sl$hypotheses$detail)
+  else add("hypotheses", "Hypotheses and diagnosis", "Hypotheses", FALSE, "not used",
+           if ("hypotheses" %in% m) "Recommended by the Problem tab's approach: test the competing explanations against the evidence."
+           else "Optional: test competing explanations against the evidence, then approve the diagnosis.")
+  if (!is.null(sl$options)) add("options", "Options and solution", "Options", FALSE, sl$options$state, sl$options$detail)
+  else add("options", "Options and solution", "Options", FALSE, "not used",
+           if (any(c("mcda", "pareto") %in% m)) "Recommended by the Problem tab's approach: compare the interventions against your criteria."
+           else "Optional: compare the interventions against your criteria, then approve one.")
+
   # 13 -- Saved and reported
   add("saved", "Saved debate", "Home", FALSE, if (inherits(s$saved_at, "POSIXt")) "done" else "not done yet",
       if (inherits(s$saved_at, "POSIXt")) paste0("Saved as \u201c", s$saved_as %||% "", "\u201d, ", .ps_when(s$saved_at)) else "Not saved yet (Saved debates, below).")
@@ -168,7 +180,7 @@ project_status <- function(s) {
   out
 }
 PS_ORDER <- c("topics", "problem", "topic", "planner", "dimensions", "panel", "setup", "debate", "kg", "consensus",
-              "claims", "amap", "rca", "invention", "saved", "reports")
+              "claims", "amap", "rca", "hypotheses", "invention", "options", "saved", "reports")
 
 #' The first required step not done (or out of date), NULL when all are done.
 project_next_step <- function(st) {

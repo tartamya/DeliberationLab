@@ -7,7 +7,7 @@ ps_detail <- function(st, key) st$detail[st$key == key]
 test_that("an empty project: the required steps are not done, the optional ones not used; the topic is next", {
   st <- project_status(list())
   expect_equal(st$key, c("topics", "problem", "topic", "planner", "dimensions", "panel", "setup", "debate",   # the tabs' order (2026-12-28)
-                         "kg", "consensus", "claims", "amap", "rca", "invention", "saved", "reports"))
+                         "kg", "consensus", "claims", "amap", "rca", "hypotheses", "invention", "options", "saved", "reports"))
   expect_equal(st$tab[st$key == "dimensions"], "Planner")                                    # a card on the Planner tab now
   expect_true(all(st$state[st$required] == "not done yet"))
   expect_true(all(st$state[st$key %in% c("problem", "topics", "invention", "claims", "rca")] == "not used"))

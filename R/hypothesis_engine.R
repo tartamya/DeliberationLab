@@ -485,3 +485,80 @@ hyp_matrix_html <- function(reg) {
          paste(sprintf("<td style='text-align:center;font-weight:600'>%d</td>", as.integer(nI)), collapse = ""), "</tr></tbody></table>",
          "<p style='color:#6b7280;font-size:0.85em'>C consistent &middot; I inconsistent &middot; N says nothing &middot; <sup>+</sup> strong. Hover a mark for its reason.</p>")
 }
+
+# ---- approval, re-adjudication, scorecard, report (plan steps 2 and 4) -----------------------------
+#' What a diagnosis rests on, for its fingerprint: the chosen hypotheses' wording
+#' and status, and every evidence item and mark bearing on them.
+hyp_evidence_basis <- function(reg, ids) {
+  ids <- intersect(ids, names(reg$hypotheses))
+  list(h = lapply(reg$hypotheses[ids], function(h) list(h$statement, h$status)),
+       e = lapply(reg$evidence, function(e) list(e$text, e$kind, e$reliable)),
+       m = reg$marks[grepl(paste0("\\|(", paste(ids, collapse = "|"), ")$"), names(reg$marks))])
+}
+#' After the claim register is adjudicated again (claims numbered afresh, some
+#' statuses changed): items that came from a claim are relinked by their text,
+#' and their reliability follows the claim's NEW status. One that is no longer
+#' in the register stops counting as reliable. @return the register (attr
+#' "relinked" = c(kept, lost))
+hyp_relink_claims <- function(reg, cae) {
+  if (!hyp_present(reg) || !length(reg$evidence)) return(reg)
+  cl <- if (is.list(cae)) cae$claims %||% list() else list()
+  key <- function(x) .hyp_norm(sub("\\s*\\[sources:[^]]*\\]\\s*$", "", .hyp_str(x)))
+  by_text <- stats::setNames(names(cl), vapply(cl, function(c) key(c$current_text %||% c$claim_text), ""))
+  kept <- 0L; lost <- 0L
+  for (id in names(reg$evidence)) {
+    e <- reg$evidence[[id]]
+    if (!e$kind %in% c("claim_supported", "claim_other") && !grepl("CLM-", e$ref, fixed = TRUE)) next
+    gone <- " (no longer in the claim register)"; e$label <- sub(gone, "", .hyp_str(e$label), fixed = TRUE)   # said once; unsaid if the claim is back
+    cid <- by_text[key(e$text)]
+    if (length(cid) && !is.na(cid)) {
+      st <- .hyp_str(cl[[cid]]$resolution_status)
+      e$kind <- if (identical(st, "SUPPORTED")) "claim_supported" else "claim_other"
+      e$ref <- sub("CLM-[0-9]+", cid, e$ref); if (!grepl("CLM-", e$ref, fixed = TRUE)) e$ref <- cid
+      kept <- kept + 1L
+    } else { e$kind <- "claim_other"; e$label <- paste0(e$label, gone); lost <- lost + 1L }
+    e$reliable <- e$kind %in% HYP_RELIABLE_KINDS
+    reg$evidence[[id]] <- e
+  }
+  reg <- hyp_update_statuses(reg)
+  attr(reg, "relinked") <- c(kept = kept, lost = lost)
+  reg
+}
+#' Hypothesis discrimination (blueprint 7), from the records: the share of live
+#' hypotheses that have discriminating evidence, and the checks recorded.
+hyp_scorecard <- function(reg) {
+  if (!hyp_present(reg) || !length(reg$hypotheses)) return(NULL)
+  live <- hyp_live(reg)
+  disc <- vapply(live, function(h) any(vapply(names(reg$evidence), function(e)
+    !is.null(reg$marks[[paste0(e, "|", h)]]) && reg$marks[[paste0(e, "|", h)]]$mark != "N" && .hyp_discriminating(reg, e, h), NA)), NA)
+  done <- sum(vapply(reg$checks, function(k) !is.null(k$result), NA))
+  list(live = length(live), discriminated = sum(disc), share = if (length(live)) round(100 * mean(disc)) else NA_integer_,
+       checks = length(reg$checks), checks_done = done,
+       line = sprintf("Hypothesis discrimination: %d of %d live hypotheses have discriminating evidence (%s%%); %d of %d checks recorded.",
+                      sum(disc), length(live), if (length(live)) round(100 * mean(disc)) else "-", done, length(reg$checks)))
+}
+#' The register as an HTML report body (statuses with reasons, the matrix, the
+#' checks and their results). `decision_html`: the diagnosis decision, written
+#' by the caller (R/decision_log.R).
+hyp_report_html <- function(reg, decision_html = "") {
+  esc <- function(x) htmltools::htmlEscape(as.character(x))
+  hs <- reg$hypotheses[order(match(vapply(reg$hypotheses, function(h) h$status, ""), HYP_STATUSES), names(reg$hypotheses))]
+  rows <- vapply(hs, function(h) paste0("<tr><td><b>", h$id, "</b></td><td>", esc(h$statement), "</td><td>", esc(HYP_STATUS_LABELS[[h$status]]),
+                                        if (!is.null(h$disposition)) paste0("<br><i>", esc(h$disposition), "</i>") else "",
+                                        "</td><td>", esc(h$reasons), if (nzchar(h$if_true)) paste0("<br><span class='text-muted'>If true: ", esc(h$if_true), "</span>") else "",
+                                        "</td><td>", esc(.hyp_str(h$origin$label)), "</td></tr>"), "")
+  k <- hyp_rank_checks(reg)
+  checks <- if (nrow(k)) paste0("<ol>", paste(vapply(seq_len(nrow(k)), function(i) { ck <- reg$checks[[k$id[i]]]
+    paste0("<li><b>", ck$id, "</b> ", esc(ck$test), " <span class='text-muted'>(tells apart ", esc(k$separates[i]), "; cost ", ck$cost, ")</span>",
+           if (!is.null(ck$result)) paste0("<br>Found: ", esc(ck$result$observed)) else "", "</li>") }, ""), collapse = ""), "</ol>") else "<p>None.</p>"
+  sc <- hyp_scorecard(reg)
+  paste0("<p><b>Explaining:</b> ", esc(reg$question), "</p>",
+         if (!is.null(sc)) paste0("<p class='text-muted'>", esc(sc$line), "</p>") else "",
+         "<h2>Hypotheses</h2><table class='dm'><tr><th>#</th><th>Hypothesis</th><th>Status</th><th>Why (the rules)</th><th>Origin</th></tr>",
+         paste(rows, collapse = ""), "</table>",
+         "<h2>Evidence against each hypothesis</h2>", hyp_matrix_html(reg),
+         "<h2>Checks that tell them apart</h2>", checks,
+         if (length(reg$data_gaps)) paste0("<h2>Missing data</h2><ul>", paste0("<li>", esc(reg$data_gaps), "</li>", collapse = ""), "</ul>") else "",
+         "<h2>Diagnosis decision</h2>", if (nzchar(decision_html)) decision_html else "<p class='text-muted'>Not decided yet.</p>",
+         "<p class='text-muted' style='font-size:0.85em'>Statuses are set by fixed rules from the evidence; an AI rater marked the evidence and could only make a status more cautious.</p>")
+}

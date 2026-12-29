@@ -405,14 +405,17 @@ text_to_pdf <- function(text, file, title = NULL, subtitle = NULL) {
 #   "five_role" -- fixed by the panel architecture, no choice possible
 #   "user"      -- the user selected it; the planner was told to design around it
 #   "planner"   -- the planner chose it freely
+#   "topic_finder" -- the user's selection, as the Topic Finder suggested it
 .setting_origin <- function(plan, field) {
-  if (identical(plan$panel %||% "", "five_role")) return("five_role")
-  if (nzchar(as.character((plan$chosen %||% list())[[field]] %||% ""))) return("user")
+  chosen <- nzchar(as.character((plan$chosen %||% list())[[field]] %||% ""))
+  if (identical(plan$panel %||% "", "five_role") && (identical(field, "mode") || !chosen)) return("five_role")
+  if (chosen) return(if (field %in% (plan$structure_from_tf %||% character(0))) "topic_finder" else "user")
   "planner"
 }
 .origin_note <- function(origin) switch(origin,
   five_role = "fixed by the five-role panel",
   user      = "your selection",
+  topic_finder = "the Topic Finder's suggested structure",
   planner   = "planner's choice",
   "")
 

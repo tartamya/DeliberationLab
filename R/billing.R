@@ -15,7 +15,7 @@
 # =============================================================================
 
 BILL_STAGES <- c(problem = "Problem", topic = "Topic finding", planner = "Planner", deliberation = "Deliberation",
-                 consensus = "Consensus", rootcause = "Root Cause", invention = "Invention")
+                 consensus = "Consensus", rootcause = "Root Cause", hypotheses = "Hypotheses", invention = "Invention", options = "Options")
 BILL_AUTHOR <- c(name = "Author", organisation = "Organisation", email = "Email", phone = "Phone")
 
 billing_defaults <- function() list(fees = stats::setNames(rep(NA_real_, length(BILL_STAGES)), names(BILL_STAGES)),
@@ -67,7 +67,8 @@ format_inr <- function(x) {
   k <- gsub("[^a-z]", "", tolower(k))
   stage <- c(problem = "problem", problemdefinition = "problem", topic = "topic", topicfinding = "topic", topicfinder = "topic",
              planner = "planner", plan = "planner", deliberation = "deliberation", debate = "deliberation",
-             consensus = "consensus", rootcause = "rootcause", rca = "rootcause", invention = "invention")
+             consensus = "consensus", rootcause = "rootcause", rca = "rootcause", invention = "invention",
+             hypotheses = "hypotheses", hypothesisregister = "hypotheses", options = "options", optionevaluation = "options")
   author <- c(author = "name", name = "name", authorname = "name", organisation = "organisation", organization = "organisation",
               email = "email", phone = "phone", mobile = "phone", telephone = "phone")
   if (k %in% names(stage)) return(list(kind = "fee", key = stage[[k]]))

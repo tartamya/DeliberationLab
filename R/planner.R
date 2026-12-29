@@ -64,14 +64,16 @@ plan_tidy <- function(plan) {
   g <- function(k) trimws(as.character(settings[[k]] %||% ""))
   mode <- g("mode"); mod <- g("moderator"); obj <- g("objective")
   plan$objective <- obj
+  # The five-role panel fixes only the MODE (its four seats are the Adversarial
+  # Scrutiny protocol). The moderator is a free choice there too: the debate runs
+  # with the selected one, so the plan keeps it -- replacing it with Neutral made
+  # "Apply recommended" undo the Topic Finder's suggested moderator (2026-12-28).
   plan$chosen <- list(
     mode = if (!five && nzchar(mode)) mode else "",
-    moderator = if (!five && nzchar(mod)) mod else "",
+    moderator = if (nzchar(mod)) mod else "",
     objective = obj)
-  if (!five) {
-    if (nzchar(mode)) plan$recommended_mode <- mode
-    if (nzchar(mod))  plan$recommended_moderator <- mod
-  }
+  if (!five && nzchar(mode)) plan$recommended_mode <- mode
+  if (nzchar(mod)) plan$recommended_moderator <- mod
   plan
 }
 

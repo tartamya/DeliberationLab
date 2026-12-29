@@ -55,7 +55,7 @@ for (f in c("config_loader.R", "llm_api.R", "prompt_templates.R", "planner.R",
             "synthesis_engine.R", "integrity.R", "memory.R", "ui_helpers.R", "reports.R",
             "topic_finder.R", "issue_map.R", "workbench.R",
             "claim_registry.R", "evidence_grader.R", "claim_adjudicator.R", "methodology_auditor.R", "invention_engine.R", "bg_jobs.R",
-            "speech.R", "ui_prefs.R", "usage_ledger.R", "timings.R", "desktop.R", "rca_engine.R", "hypothesis_engine.R", "problem_engine.R", "problem_structure.R", "resolution_check.R", "argument_check.R", "tme_registry.R", "tme_recovery.R", "tme_estimate.R", "tme_quality.R", "tme_budget.R", "tme_dashboard.R", "tme_compress.R", "argument_map.R", "amap_cards.R", "project_status.R", "settings_snapshot.R", "billing.R", "provider_credits.R")) {
+            "speech.R", "ui_prefs.R", "usage_ledger.R", "timings.R", "desktop.R", "rca_engine.R", "hypothesis_engine.R", "decision_log.R", "solution_evaluator.R", "problem_engine.R", "problem_structure.R", "resolution_check.R", "argument_check.R", "tme_registry.R", "tme_recovery.R", "tme_estimate.R", "tme_quality.R", "tme_budget.R", "tme_dashboard.R", "tme_compress.R", "argument_map.R", "amap_cards.R", "project_status.R", "settings_snapshot.R", "billing.R", "provider_credits.R")) {
   # local = TRUE sources into THIS (the app's) environment. Under runApp the
   # app body runs in its own env, not globalenv -- so sourcing modules/secrets
   # here (rather than into globalenv with local = FALSE) is what lets
@@ -338,17 +338,20 @@ ui <- page_navbar(
         card_header("Generic Multi-LLM Deliberation Laboratory"),
         card_body(
           p("Run structured intellectual deliberations among multiple LLM agents ",
-            "(OpenAI, Claude, Grok, Sarvam, Gemini, or any OpenAI-compatible endpoint)."),
+            "(OpenAI, Claude, Grok, Sarvam, Gemini, Celeris, Mistral, DeepSeek, GLM, Perplexity, or a local or other OpenAI-compatible server)."),
           tags$ol(
+            tags$li(strong("Topic Finder (optional):"), " upload a PDF, Word or text file; get up to 20 ranked debatable issues, or a map of the questions they depend on, and save the ones you want as debate topics."),
             tags$li(strong("Problem (optional):"), " define a messy problem precisely first -- ambiguities, hidden assumptions, symptoms vs the problem, scope, measurable success criteria -- and send the precise statement to the Planner."),
-            tags$li(strong("Topic Finder (optional):"), " upload a PDF, Word or text file; get ten ranked debatable issues and save the ones you want as debate topics."),
             tags$li(strong("Planner:"), " enter a topic; the planner infers dimensions, experts, questions, a debate mode and a moderator."),
             tags$li(strong("Participants:"), " build the roster from the plan, or design agents by hand."),
             tags$li(strong("Debate Setup / sidebar:"), " choose mode, moderator, objective, rounds and models."),
             tags$li(strong("Prompt Preview:"), " inspect the exact prompt any agent will receive."),
             tags$li(strong("Live Debate:"), " run it; watch turns, confidence and moderation stream in."),
-            tags$li(strong("Knowledge Graph / Consensus / Export:"), " analyze and export the outcome."),
-            tags$li(strong("Root Cause:"), " list the effects the debate raised -- problems, risks, weaknesses, disagreements -- and analyse their causes.")
+            tags$li(strong("Knowledge Graph / Consensus:"), " the moderator's notes, the synthesis, the adjudicated claims and the argument map."),
+            tags$li(strong("Root Cause:"), " list the effects the debate raised -- problems, risks, weaknesses, disagreements -- and analyse their causes."),
+            tags$li(strong("Hypotheses:"), " test competing explanations against the evidence, then approve the diagnosis."),
+            tags$li(strong("Invention / Options:"), " generate and check ideas; compare the interventions against your criteria, then approve one."),
+            tags$li(strong("Export:"), " the transcript and every report, alone or as a bundle.")
           ),
           p(class = "text-muted",
             "Everything is config-driven: add a provider, role, mode, dimension or output format ",
@@ -1135,7 +1138,11 @@ ui <- page_navbar(
       uiOutput("hyp_result_form"),
       tags$hr(),
       h5("Which hypotheses exclude each other"),
-      uiOutput("hyp_pairs")
+      uiOutput("hyp_pairs"),
+      tags$hr(),
+      h5("5. Diagnosis approval"),
+      uiOutput("hyp_approval"),
+      div(style = "margin-top:8px;", downloadButton("hyp_pdf", "Hypothesis register (PDF)", class = "btn-sm"))
     )
   ),
 
@@ -1237,6 +1244,66 @@ ui <- page_navbar(
           uiOutput("inv_comb_status")),
         uiOutput("inv_detail")
       )
+    )
+  ),
+
+  # ---- Options (R/solution_evaluator.R; plan step 3, blueprint 3.5) ---------
+  # Interventions compared against your criteria: AI raters give the ratings,
+  # R calculates the scores, the Pareto set and how robust the ranking is.
+  nav_panel(
+    "Options", icon = icon("scale-balanced"),
+    div(class = "opt-page",
+      p(class = "text-muted small",
+        "Compares the possible interventions against your criteria (multi-criteria decision analysis). Options come from the ",
+        "Invention shortlist, the consensus, Root Cause's actions, a generator for the causes you accepted on the Hypotheses tab, or ",
+        "you. Must-haves are checked first: an option that fails one is filtered out, never deleted. Two raters on different providers ",
+        "rate every option on every criterion; R calculates the weighted scores, the Pareto set and how robust the ranking is to changes ",
+        "in the weights. A challenger lists the assumptions behind the leader. No AI sets a score."),
+      uiOutput("opt_method_note"),
+      h5("1. Gather the options"),
+      layout_columns(col_widths = c(6, 6),
+        div(uiOutput("opt_sources"),
+            textAreaInput("opt_user_text", "Your own options, one per line (optional)", rows = 3, width = "100%"),
+            actionButton("opt_gather", "Gather the options", icon = icon("layer-group"), class = "btn-sm btn-primary")),
+        div(p(class = "small", tags$b("Options for the accepted causes"), " (one AI call; needs a diagnosis accepted on the Hypotheses tab)"),
+            layout_columns(col_widths = c(7, 5), selectInput("opt_generator", "Generator", choices = NULL),
+                           div(style = "padding-top:1.9rem;", actionButton("opt_generate", "Generate options", class = "btn-sm"))),
+            uiOutput("opt_generate_note"))),
+      uiOutput("opt_job_status_generate"),
+      DT::DTOutput("opt_options_table"),
+      uiOutput("opt_option_edit"),
+      tags$hr(),
+      h5("2. Criteria, weights and must-haves"),
+      uiOutput("opt_criteria_ui"),
+      layout_columns(col_widths = c(5, 5, 2),
+        textInput("opt_new_crit", NULL, placeholder = "Add a criterion", width = "100%"),
+        textInput("opt_new_crit_guide", NULL, placeholder = "What a 5 means (optional)", width = "100%"),
+        actionButton("opt_crit_add", "Add", class = "btn-sm")),
+      uiOutput("opt_musts_ui"),
+      layout_columns(col_widths = c(10, 2),
+        textInput("opt_new_must", NULL, placeholder = "Add a must-have: a hard limit such as a budget, a law or a deadline", width = "100%"),
+        actionButton("opt_must_add", "Add", class = "btn-sm")),
+      tags$hr(),
+      h5("3. Rate the options"),
+      layout_columns(col_widths = c(3, 3, 3, 3),
+        selectInput("opt_rater_a", "First rater (and the must-haves)", choices = NULL),
+        selectInput("opt_rater_b", "Second rater (another provider)", choices = NULL),
+        selectInput("opt_challenger", "Challenger (assumptions)", choices = NULL),
+        div(style = "padding-top: 1.9rem;", actionButton("opt_rate", "Rate the options", class = "btn-primary"))),
+      uiOutput("opt_estimate"),
+      uiOutput("opt_job_status_rate"),
+      tags$hr(),
+      h5("4. Results"),
+      uiOutput("opt_results"),
+      layout_columns(col_widths = c(4, 4, 2, 2),
+        selectInput("opt_ov_option", "Settle a rating: option", choices = NULL, width = "100%"),
+        selectInput("opt_ov_crit", "criterion", choices = NULL, width = "100%"),
+        numericInput("opt_ov_score", "your score (1-5)", 3, min = 1, max = 5, step = 1),
+        div(style = "padding-top:1.9rem;", actionButton("opt_ov_set", "Set", class = "btn-sm"))),
+      tags$hr(),
+      h5("5. Solution approval"),
+      uiOutput("opt_approval"),
+      div(style = "margin-top:8px;", downloadButton("opt_pdf", "Options report (PDF)", class = "btn-sm"))
     )
   ),
 
@@ -1368,11 +1435,13 @@ ui <- page_navbar(
           numericInput("bill_fee_deliberation", "Deliberation", value = NA, min = 0, step = 500, width = "100%"),
           numericInput("bill_fee_consensus", "Consensus", value = NA, min = 0, step = 500, width = "100%"),
           numericInput("bill_fee_rootcause", "Root Cause", value = NA, min = 0, step = 500, width = "100%"),
+          numericInput("bill_fee_hypotheses", "Hypotheses", value = NA, min = 0, step = 500, width = "100%"),
           numericInput("bill_fee_invention", "Invention", value = NA, min = 0, step = 500, width = "100%"),
+          numericInput("bill_fee_options", "Options", value = NA, min = 0, step = 500, width = "100%"),
           div()),
         p(class = "small text-muted", "Reports: Problem -> the problem definition; Topic finding -> the Topic Finder's issues report; ",
           "Planner -> the plan; Deliberation -> the transcript; Consensus -> the consensus; Root Cause -> the root cause analysis; ",
-          "Invention -> the invention report (PDF and Markdown)."))),
+          "Hypotheses -> the hypothesis register; Invention -> the invention report (PDF and Markdown); Options -> the options report."))),
       card(card_header("Author and client"), card_body(fillable = FALSE,
         textInput("bill_name", "Author", width = "100%"),
         textInput("bill_organisation", "Organisation", width = "100%"),
@@ -1605,7 +1674,7 @@ server <- function(input, output, session) {
       return(FALSE)
     }
     # The job's AI calls go to the strict ledger under its debate / invention run / Topic Finder.
-    uctx <- usage_ctx_for(switch(kind, inv = "invention", tf = "topic", rca = "root cause analysis", hyp = "hypotheses", prob = "problem definition", "claim adjudication"))
+    uctx <- usage_ctx_for(switch(kind, inv = "invention", tf = "topic", rca = "root cause analysis", hyp = "hypotheses", opt = "options", prob = "problem definition", "claim adjudication"))
     job <- tryCatch(bg_start(task, args, secrets, app_dir = APP_DIR, label = label, usage_ctx = uctx), error = function(e) e)
     if (inherits(job, "error")) {
       showNotification(paste0("Could not start ", label, ": ", conditionMessage(job)), type = "error"); return(FALSE)
@@ -1900,7 +1969,8 @@ server <- function(input, output, session) {
       active_dimensions = dims_active(),
       mode = input$mode, moderator = input$moderator, objective = input$objective, n_rounds = input$n_rounds,
       history = rv$history, running = rv$running, kg = rv$kg, cae = rv$cae, consensus = rv$consensus, rca = rv$rca,
-      saved_as = rv$saved_as, saved_at = rv$saved_at, reports_at = rv$reports_at))
+      saved_as = rv$saved_as, saved_at = rv$saved_at, reports_at = rv$reports_at,
+      stages = ps_stage_lines(), methods = prob_methods()))
   })
   output$project_status <- renderUI({
     nm <- rv$saved_as %||% ""
@@ -2007,6 +2077,13 @@ server <- function(input, output, session) {
       out$plan$mode_rationale <- paste("Fixed by the narrative target you set: the myth-engineering",
                                        "loop only operates in this mode.")
     }
+    # Settings still as the Topic Finder suggested them (this topic, not changed since):
+    # the plan names that as their origin rather than a bare "your selection".
+    ts <- rv$topic_source
+    if (!is.null(out$plan) && identical(ts$source, "topic_finder") && !is.null(ts$structure) &&
+        identical(trimws(ts$text %||% ""), trimws(input$topic %||% "")))
+      out$plan$structure_from_tf <- Filter(function(k) identical(as.character(input[[k]] %||% ""), as.character(ts$structure[[k]] %||% "")),
+                                            c("mode", "moderator", "objective"))
     if (!is.null(out$plan)) out$plan$topic_planned <- trimws(input$topic %||% "")   # the Home status flags a plan whose topic has changed since
     rv$plan <- plan_tidy(out$plan)
     rv$plan_msg <- out$error
@@ -2414,6 +2491,7 @@ server <- function(input, output, session) {
       updateSelectInput(session, "moderator", selected = s$moderator)
       updateSelectInput(session, "objective", selected = s$objective)
       updateSliderInput(session, "n_rounds", value = s$rounds)
+      rv$topic_source$structure <- s[c("panel", "mode", "moderator", "objective", "rounds")]   # so the plan can say these came from here
       applied <- paste0(" Structure applied: ", structure_label(s), ".")
     }
     go_tab("Planner")
@@ -2788,12 +2866,14 @@ server <- function(input, output, session) {
       info_card("Experts", tags$ul(expert_items)),
       info_card("Debate questions", tags$ul(lapply(unlist(p$debate_questions), tags$li))),
       layout_columns(col_widths = c(6, 6),
-        info_card("Recommended", tags$p(tags$b("Mode: "), p$recommended_mode),
+        info_card("Mode and moderator",
+                  tags$p(tags$b("Mode: "), p$recommended_mode, tags$span(class = "text-muted", paste0(" (", .origin_note(.setting_origin(p, "mode")), ")"))),
                   # Why that mode. Without it a considered choice is
-                  # indistinguishable from a fallback default.
+                  # indistinguishable from a fallback default. When the mode is your
+                  # selection, the planner may only comment on it, so it is labelled so.
                   if (nzchar(p$mode_rationale %||% ""))
-                    tags$p(class = "text-muted", em(p$mode_rationale)) else NULL,
-                  tags$p(tags$b("Moderator: "), p$recommended_moderator)),
+                    tags$p(class = "text-muted", em(paste0(if (.setting_origin(p, "mode") %in% c("user", "topic_finder")) "Planner's comment: " else "", p$mode_rationale))) else NULL,
+                  tags$p(tags$b("Moderator: "), p$recommended_moderator, tags$span(class = "text-muted", paste0(" (", .origin_note(.setting_origin(p, "moderator")), ")")))),
         info_card("Evidence required", tags$ul(lapply(unlist(p$required_evidence), tags$li)))),
       layout_columns(col_widths = c(6, 6),
         info_card("Expected agreements", tags$ul(lapply(unlist(p$expected_agreements), tags$li)), accent = "#1E8449"),
@@ -3708,6 +3788,8 @@ server <- function(input, output, session) {
     rv$rca <- NULL; rv$rca_edit <- NULL                   # ... and so do its effects and root causes
     rv$rca_sel_ids <- character(0); rv$rca_focus <- NULL  # (EFF-01 of the next debate is another effect)
     rv$hyp <- NULL; if (job_running("hyp")) job_cancel("hyp")   # the hypothesis register belongs to the previous debate too
+    rv$opt <- NULL; rv$decisions <- list(); if (job_running("opt")) job_cancel("opt")   # ... and so do its options and decisions
+    hyp_bump(); opt_bump()                                # their tabs redraw empty (the sliders and editors redraw only on a bump)
     rca_topic_set(input$topic)                            # the Root Cause tab's topic: this debate's
     rv$work_topic <- trimws(input$topic %||% "")          # the problem the tabs' work now belongs to
     if (job_running("rca")) job_cancel("rca")
@@ -4905,6 +4987,11 @@ server <- function(input, output, session) {
       r <- rca_relink_claims(rv$rca, cae); n <- attr(r, "relinked"); attr(r, "relinked") <- NULL
       rv$rca <- r
       if (isTRUE(n[["lost"]] > 0)) log_event("WARN", sprintf("Root cause: %d of the effects' claim links were not found in the new adjudication and were dropped.", n[["lost"]]))
+    }
+    if (hyp_present(rv$hyp) && length(rv$hyp$evidence)) {   # the register's claim evidence follows the new statuses (plan step 2.3)
+      h <- hyp_relink_claims(rv$hyp, cae); k <- attr(h, "relinked"); attr(h, "relinked") <- NULL
+      rv$hyp <- h; if (exists("hyp_bump", mode = "function")) hyp_bump()
+      if (isTRUE(k[["lost"]] > 0)) log_event("WARN", sprintf("Hypotheses: %d evidence item(s) came from claims no longer in the register and no longer count as reliable.", k[["lost"]]))
     }
     if (length(rv$mth_attachments)) {   # source ids were reassigned: match the attached texts again
       rv$mth_attachments <- lapply(rv$mth_attachments, function(a) { a$evidence_id <- method_match_attachment(cae, a$text); a })
@@ -6576,7 +6663,11 @@ server <- function(input, output, session) {
     r <- rv$hyp
     if (!hyp_present(r) || !length(r$hypotheses)) return(p(class = "text-muted", "No register yet: choose where to start (step 1) and press Build the register."))
     st <- table(factor(vapply(r$hypotheses, function(h) h$status, ""), levels = HYP_STATUSES)); st <- st[st > 0]
-    tagList(p(tags$b("Explaining: "), r$question),
+    sc <- hyp_scorecard(r); dg <- hyp_diag_state()
+    tagList(if ("hypotheses" %in% prob_methods()) p(class = "small", style = "color:#1f3a5f;", icon("compass"), " Recommended by the Problem tab's approach (competing hypotheses)."),
+            if (identical(dg, "for review")) p(class = "small text-warning", icon("triangle-exclamation"), " The accepted diagnosis rests on evidence that has changed since: review it (step 5)."),
+            p(tags$b("Explaining: "), r$question),
+            if (!is.null(sc)) p(class = "small text-muted", sc$line),
             p(class = "small", paste(paste0(as.integer(st), " ", tolower(HYP_STATUS_LABELS[names(st)])), collapse = " \u00b7 "),
               if (length(r$data_gaps)) span(class = "text-muted", paste0(" \u00b7 Missing data: ", paste(utils::head(r$data_gaps, 3), collapse = "; "))) ))
   })
@@ -6692,6 +6783,338 @@ server <- function(input, output, session) {
   })
   observeEvent(input$hyp_pair_set, { if (hyp_busy() || !hyp_present(rv$hyp)) return()
     rv$hyp <- hyp_set_pair(rv$hyp, input$hyp_pair_a, input$hyp_pair_b, input$hyp_pair_rel %||% "exclusive") })
+
+  # The Hypotheses and Options steps for Home's project status (plan steps 2-4):
+  # worked out here, so R/project_status.R needs neither engine.
+  ps_stage_lines <- function() {
+    r <- rv$hyp; o <- rv$opt
+    h <- if (hyp_present(r) && length(r$hypotheses)) {
+      st <- table(factor(vapply(r$hypotheses, function(x) x$status, ""), levels = HYP_STATUSES)); st <- st[st > 0]
+      dg <- hyp_diag_state()
+      list(state = switch(dg, current = "done", `for review` = "out of date", "in progress"),
+           detail = paste0(length(r$hypotheses), " hypotheses (", paste(paste0(as.integer(st), " ", tolower(HYP_STATUS_LABELS[names(st)])), collapse = ", "), "); diagnosis ",
+                           switch(dg, none = "not decided yet", current = "accepted", `for review` = "accepted, but its evidence has changed: review it", deferred = "deferred", rejected = "rejected"), "."))
+    }
+    p <- if (opt_present(o) && length(o$options)) {
+      res <- opt_res(); sl <- opt_sol_state()
+      list(state = switch(sl, current = "done", `for review` = "out of date", "in progress"),
+           detail = paste0(length(o$options), " options on ", length(o$criteria), " criteria",
+                           if (!is.null(res) && !is.na(res$leader)) paste0("; ", if (length(res$tied)) paste0(paste(res$tied, collapse = " and "), " tie for the lead") else paste0(res$leader, " leads"), if (!is.na(res$stability)) paste0(" (", res$stability, "% stable)") else "") else "; not rated yet",
+                           "; solution ", switch(sl, none = "not decided yet", current = "accepted", `for review` = "accepted, but its basis has changed: review it", deferred = "deferred", rejected = "rejected"), "."))
+    }
+    list(hypotheses = h, options = p)
+  }
+  # ---- Approval gates and the Options tab (plan steps 2-4) ------------------
+  # The decision log (R/decision_log.R) holds both gates; each decision keeps a
+  # fingerprint of the evidence it rested on and is shown FOR REVIEW when that
+  # changes -- never undone silently (blueprint 6).
+  bill_author_name <- function() trimws(input$bill_name %||% "")
+  prob_methods <- function(p = rv$prob) {
+    ap <- if (prob_present(p)) p$structure$approach else NULL
+    if (is.null(ap)) return(character(0))
+    c(.cae_str(ap$primary$id), vapply(ap$secondary %||% list(), function(m) .cae_str(m$id), ""))
+  }
+  hyp_diag_fp <- reactive({ e <- dl_latest(rv$decisions, "diagnosis"); if (is.null(e) || !hyp_present(rv$hyp)) "" else dl_fingerprint(hyp_evidence_basis(rv$hyp, e$items)) })
+  hyp_diag_state <- reactive(dl_state(rv$decisions, "diagnosis", hyp_diag_fp()))
+  hyp_accepted <- function() {   # the causes of the latest accepted diagnosis, id -> statement
+    e <- dl_latest(rv$decisions, "diagnosis"); r <- rv$hyp
+    if (is.null(e) || !e$action %in% c("accept", "modify") || !hyp_present(r)) return(character(0))
+    ids <- intersect(c(e$detail$causes %||% character(0), e$detail$contributing %||% character(0)), names(r$hypotheses))
+    stats::setNames(vapply(ids, function(i) r$hypotheses[[i]]$statement, ""), ids)
+  }
+  output$hyp_approval <- renderUI({
+    r <- rv$hyp; if (!hyp_present(r) || length(r$hypotheses) < 2) return(p(class = "text-muted small", "Build the register first."))
+    rv$hyp_rev
+    hs <- r$hypotheses; ids <- names(hs); labs <- paste0(ids, " (", tolower(vapply(hs, function(h) HYP_STATUS_LABELS[[h$status]], "")), "): ", substr(vapply(hs, function(h) h$statement, ""), 1, 80))
+    e <- dl_latest(rv$decisions, "diagnosis")
+    sel_c <- if (!is.null(e)) e$detail$causes else ids[vapply(hs, function(h) h$status %in% c("VERIFIED", "STRONGLY_SUPPORTED"), NA)]
+    sel_k <- if (!is.null(e)) e$detail$contributing else ids[vapply(hs, function(h) identical(h$status, "PLAUSIBLE"), NA)]
+    st <- isolate(hyp_diag_state())
+    tagList(
+      p(class = paste("small", if (identical(st, "for review")) "text-warning" else "text-muted"), icon(if (identical(st, "for review")) "triangle-exclamation" else "gavel"), " ",
+        dl_state_line(rv$decisions, "diagnosis", isolate(hyp_diag_fp()))),
+      p(tags$b(DL_QUESTIONS[["diagnosis"]])),
+      layout_columns(col_widths = c(6, 6),
+        checkboxGroupInput("hyp_dec_cause", "Accepted as causes", choices = stats::setNames(ids, labs), selected = intersect(sel_c, ids), width = "100%"),
+        checkboxGroupInput("hyp_dec_contrib", "Contributing (can coexist with them)", choices = stats::setNames(ids, labs), selected = intersect(sel_k, ids), width = "100%")),
+      layout_columns(col_widths = c(8, 4),
+        textAreaInput("hyp_dec_why", "Why (needed to reject or to accept with changes)", rows = 2, width = "100%"),
+        textInput("hyp_dec_who", "Decided by", value = if (!is.null(e) && nzchar(e$who)) e$who else bill_author_name(), width = "100%")),
+      div(actionButton("hyp_dec_accept", "Accept", class = "btn-sm btn-primary"), actionButton("hyp_dec_modify", "Accept with changes", class = "btn-sm"),
+          actionButton("hyp_dec_reject", "Reject", class = "btn-sm"), actionButton("hyp_dec_defer", "Defer", class = "btn-sm"),
+          if (length(hyp_accepted())) actionButton("hyp_to_invention", "Send the accepted causes to the Invention brief", icon = icon("lightbulb"), class = "btn-sm")))
+  })
+  hyp_decide <- function(action) {
+    r <- rv$hyp; if (!hyp_present(r)) return()
+    cs <- intersect(input$hyp_dec_cause %||% character(0), names(r$hypotheses)); ks <- setdiff(intersect(input$hyp_dec_contrib %||% character(0), names(r$hypotheses)), cs)
+    why <- trimws(input$hyp_dec_why %||% "")
+    if (action %in% c("accept", "modify") && !length(cs)) { showNotification("Tick at least one hypothesis as a cause.", type = "warning"); return() }
+    if (action %in% c("reject", "modify") && !nzchar(why)) { showNotification("Say why.", type = "warning"); return() }
+    items <- c(cs, ks)
+    for (id in names(r$hypotheses))   # a rejected or deferred diagnosis leaves none standing from an earlier acceptance
+      r$hypotheses[[id]]$disposition <- if (!action %in% c("accept", "modify")) NULL else if (id %in% cs) "accepted as a cause" else if (id %in% ks) "contributing" else "set aside"
+    sm <- if (action %in% c("accept", "modify")) paste0("causes ", paste(cs, collapse = ", "), if (length(ks)) paste0("; contributing ", paste(ks, collapse = ", ")) else "") else ""
+    rv$hyp <- r
+    rv$decisions <- dl_add(rv$decisions, "diagnosis", action, items, input$hyp_dec_who %||% "", why,
+                           dl_fingerprint(hyp_evidence_basis(r, items)), sm, list(causes = cs, contributing = ks))
+    hyp_bump(); log_event("INFO", paste0("Diagnosis ", tolower(DL_ACTIONS[[action]]), if (nzchar(sm)) paste0(": ", sm) else "", "."))
+    showNotification(paste0("Diagnosis ", tolower(DL_ACTIONS[[action]]), "."), type = "message")
+  }
+  observeEvent(input$hyp_dec_accept, hyp_decide("accept"))
+  observeEvent(input$hyp_dec_modify, hyp_decide("modify"))
+  observeEvent(input$hyp_dec_reject, hyp_decide("reject"))
+  observeEvent(input$hyp_dec_defer, hyp_decide("defer"))
+  observeEvent(input$hyp_to_invention, {   # plan step 4.2: accepted causes into the Invention brief
+    cs <- hyp_accepted(); if (!length(cs)) return()
+    cur <- trimws(input$inv_problem %||% "")
+    add <- paste0("Causes to address (accepted on the Hypotheses tab):\n", paste0("- ", names(cs), ": ", cs, collapse = "\n"))
+    updateTextAreaInput(session, "inv_problem", value = if (nzchar(cur)) paste0(cur, "\n\n", add) else add)
+    go_tab("Invention"); showNotification("The accepted causes are in the Invention brief.", type = "message")
+  })
+  output$hyp_pdf <- downloadHandler(filename = function() out_filename("Hypotheses", "pdf"), content = function(file) {
+    ensure_writable(file); r <- rv$hyp
+    body <- if (hyp_present(r)) hyp_report_html(r, dl_html(rv$decisions, "diagnosis")) else "<p>No register yet.</p>"
+    pdf_or_text(file, function() billed_html(.html_doc("Hypothesis register", body, meta = format(Sys.time(), "%Y-%m-%d %H:%M")), "hypotheses"),
+                function() billed_text(html_to_plain(body), "hypotheses"), title = "Hypothesis register", subtitle = if (hyp_present(r)) r$question else "",
+                plain = isTRUE(rv$running) || !hyp_present(r))
+  })
+
+  # Options tab
+  opt_bump <- function() rv$opt_rev <- (isolate(rv$opt_rev) %||% 0) + 1
+  observe({
+    ch <- rca_choices()
+    d <- prob_default_roles(unname(ch), isolate(input$meta_provider) %||% "", PROVIDER_PRIORITY)
+    third <- setdiff(c(intersect(PROVIDER_PRIORITY, ch), ch), c(d$drafter, d$challenger, "perplexity"))
+    def <- list(rater_a = d$drafter, rater_b = d$challenger, challenger = if (length(third)) third[1] else d$challenger, generator = d$drafter)
+    for (r in names(def)) {
+      id <- paste0("opt_", r); cur <- isolate(input[[id]])
+      updateSelectInput(session, id, choices = ch, selected = if (!is.null(cur) && cur %in% ch) cur else def[[r]])
+    }
+  })
+  opt_roles <- function(which = c("rater_a", "rater_b", "challenger")) {
+    mk <- function(p) list(provider = p, model = NULL, key = resolve_api_key(cfg, p, rv$ui_keys), fallbacks = meta_fallbacks(p))
+    stats::setNames(lapply(which, function(r) mk(input[[paste0("opt_", r)]] %||% "")), which)
+  }
+  output$opt_method_note <- renderUI({
+    m <- prob_methods(); hit <- intersect(m, c("mcda", "pareto"))
+    if (length(hit)) p(class = "small", style = "color:#1f3a5f;", icon("compass"), " Recommended by the Problem tab's approach (",
+                       paste(vapply(hit, function(x) .cae_str(pst_method(cfg, x)$name) %||% x, ""), collapse = ", "), ").")
+  })
+  output$opt_sources <- renderUI({
+    ni <- if (inv_present(rv$inv)) length(Filter(function(i) is.null(i$merged_into), rv$inv$ideas %||% list())) else 0L
+    nc <- if (is.list(rv$consensus)) length(rv$consensus$recommendations %||% list()) + length(rv$consensus$decision_matrix %||% list()) else 0L
+    nr <- if (rca_present(rv$rca)) sum(vapply(rv$rca$analyses %||% list(), function(a) length(a$actions$root %||% character(0)) + length(a$actions$prevention %||% character(0)), 0)) else 0
+    np <- if (prob_analysed(rv$prob)) length(rv$prob$analysis$criteria %||% list()) else 0L
+    tagList(
+      checkboxInput("opt_src_inv", sprintf("The Invention run's ideas (%d)", ni), ni > 0),
+      checkboxInput("opt_src_con", sprintf("The consensus's recommendations and the panel's pros and cons (%d)", nc), nc > 0),
+      checkboxInput("opt_src_rca", sprintf("Root Cause's suggested actions (%d)", as.integer(nr)), FALSE),
+      checkboxInput("opt_src_prob", sprintf("The Problem tab's success criteria (%d) and constraints, as criteria and must-haves", np), np > 0),
+      checkboxGroupInput("opt_general", "General criteria", choices = stats::setNames(names(OPT_GENERAL), vapply(OPT_GENERAL, `[[`, "", "name")),
+                         selected = c("cost", "time", "feasibility", "risk"), inline = TRUE))
+  })
+  opt_busy <- function() { if (!job_running("opt")) return(FALSE); showNotification("Wait for the options job to finish (or cancel it).", type = "warning"); TRUE }
+  observeEvent(input$opt_gather, {
+    if (opt_busy()) return()
+    q <- if (prob_analysed(rv$prob)) rv$prob$analysis$statement %||% "" else ""
+    if (!nzchar(q)) q <- if (hyp_present(rv$hyp)) rv$hyp$question else trimws(input$topic %||% "")
+    reg <- if (opt_present(rv$opt)) rv$opt else opt_new(q, input$topic %||% "", rv$debate_id %||% "")
+    n0 <- length(reg$options)
+    if (isTRUE(input$opt_src_inv)) reg <- opt_from_inventions(reg, rv$inv)
+    if (isTRUE(input$opt_src_con)) reg <- opt_from_consensus(reg, rv$consensus)
+    if (isTRUE(input$opt_src_rca) && rca_present(rv$rca)) reg <- opt_from_rca(reg, rv$rca)
+    if (isTRUE(input$opt_src_prob) && prob_analysed(rv$prob)) reg <- opt_from_problem(reg, rv$prob)
+    reg <- opt_add_general(reg, input$opt_general %||% character(0))
+    for (ln in strsplit(input$opt_user_text %||% "", "\n", fixed = TRUE)[[1]]) reg <- opt_add_option(reg, ln, "", list(source = "user", label = "You"))
+    attr(reg, "id") <- NULL
+    rv$opt <- reg; opt_bump()
+    showNotification(sprintf("%d option%s, %d criteria, %d must-have%s.", length(reg$options), if (length(reg$options) == 1) "" else "s",
+                             length(reg$criteria), length(reg$musts), if (length(reg$musts) == 1) "" else "s"), type = "message")
+  })
+  output$opt_generate_note <- renderUI({
+    cs <- hyp_accepted()
+    if (!length(cs)) return(p(class = "small text-muted", "No diagnosis accepted yet (Hypotheses tab, step 5)."))
+    e <- opt_estimate(cfg, opt_roles("generator"), rv$opt, generate = TRUE)
+    p(class = "small text-muted", sprintf("For %s. About $%.3f.", paste(names(cs), collapse = ", "), e$high))
+  })
+  opt_status_at <- function(where) renderUI(if (identical(rv$opt_job_where %||% "rate", where)) job_status_ui("opt", "Options"))
+  output$opt_job_status_generate <- opt_status_at("generate")
+  output$opt_job_status_rate <- opt_status_at("rate")
+  observeEvent(input$cancel_job_opt, { job_cancel("opt"); showNotification("Options job stopped.", type = "message") })
+  opt_apply <- function(js, token, what) {
+    if (!identical(token, rv$debate_token)) { log_event("INFO", "Options result discarded: the debate changed."); return(invisible()) }
+    if (identical(js$state, "cancelled")) return(invisible())
+    r <- if (identical(js$state, "done")) js$result else list(ok = FALSE, error = paste("unexpected error --", js$error %||% "?"), usage = list())
+    record_job_usage("opt", r$usage %||% list())
+    for (n in r$notes %||% character(0)) log_event("WARN", paste0("Options: ", n))
+    jrows <- tryCatch({ job <- job_last[["opt"]]; d <- usage_read(since = job$started); d[d$job_id == job$id, , drop = FALSE] }, error = function(e) NULL)
+    if (!opt_present(r) || !isTRUE(r$ok)) {
+      log_event("ERROR", paste0("Options ", what, " failed: ", r$error %||% "?"))
+      showNotification(paste0("Options ", what, " failed: ", r$error %||% "?"), type = "error", duration = 10); return(invisible())
+    }
+    cur <- isolate(rv$opt)
+    if (opt_present(cur)) for (id in intersect(names(r$criteria), names(cur$criteria))) r$criteria[[id]]$weight <- cur$criteria[[id]]$weight   # weights moved while it ran
+    r$cost <- rca_cost_add(cur$cost, rca_cost(jrows, r$usage, cfg)); r$usage <- list()
+    rv$opt <- r; opt_bump()
+    showNotification(if (identical(what, "generate")) sprintf("%d options now.", length(r$options)) else paste0("Rated. ", opt_compute(r)$line), type = "message", duration = 10)
+  }
+  observeEvent(input$opt_generate, {
+    if (opt_busy()) return()
+    cs <- hyp_accepted(); if (!length(cs)) { showNotification("Accept a diagnosis on the Hypotheses tab first.", type = "warning"); return() }
+    rl <- opt_roles("generator"); if (!nzchar(rl$generator$provider)) { showNotification("Choose a generator.", type = "warning"); return() }
+    reg <- if (opt_present(rv$opt)) rv$opt else opt_new(if (hyp_present(rv$hyp)) rv$hyp$question else input$topic %||% "", input$topic %||% "", rv$debate_id %||% "")
+    sec <- bg_keys_roles(rl); token <- rv$debate_token; reg$usage <- list()
+    if (job_start("opt", "opt_job_generate", list(reg = reg, cfg = cfg, roles = sec$roles, causes = cs, language = input$language %||% ""), sec$secrets,
+                  label = "Options: generating", on_done = function(js) opt_apply(js, token, "generate"))) rv$opt_job_where <- "generate"
+  })
+  output$opt_options_table <- DT::renderDT({
+    r <- rv$opt
+    t <- if (opt_present(r) && length(r$options)) data.frame(ID = names(r$options), Option = vapply(r$options, `[[`, "", "title"),
+                                                              From = vapply(r$options, function(o) .cae_str(o$origin$label), ""),
+                                                              Addresses = vapply(r$options, function(o) paste(o$addresses, collapse = ", "), ""), check.names = FALSE, stringsAsFactors = FALSE)
+         else data.frame(Message = "No options yet: choose the sources and press Gather the options.")
+    DT::datatable(t, rownames = FALSE, selection = if ("ID" %in% names(t)) "single" else "none", options = list(dom = "t", pageLength = 20, ordering = FALSE))
+  })
+  opt_selected <- reactive({ r <- rv$opt; s <- input$opt_options_table_rows_selected
+    if (!opt_present(r) || !length(s) || s > length(r$options)) NULL else names(r$options)[s] })
+  output$opt_option_edit <- renderUI({
+    id <- opt_selected(); r <- isolate(rv$opt); if (is.null(id)) return(NULL)
+    o <- r$options[[id]]; hs <- if (hyp_present(rv$hyp)) names(rv$hyp$hypotheses) else character(0)
+    card(card_header(paste0(id, ": ", o$title)), card_body(
+      if (nzchar(o$description)) p(class = "small", o$description),
+      selectInput("opt_ed_addresses", "Hypotheses (causes) it addresses", choices = hs, selected = intersect(o$addresses, hs), multiple = TRUE, width = "100%"),
+      div(actionButton("opt_ed_save", "Save", class = "btn-sm btn-primary"), actionButton("opt_ed_remove", "Remove this option", class = "btn-sm btn-outline-danger"))))
+  })
+  observeEvent(input$opt_ed_save, { id <- opt_selected(); if (is.null(id) || opt_busy()) return()
+    rv$opt <- opt_set_addresses(rv$opt, id, input$opt_ed_addresses %||% character(0)); showNotification("Saved.", type = "message") })
+  observeEvent(input$opt_ed_remove, { id <- opt_selected(); if (is.null(id) || opt_busy()) return()
+    rv$opt <- opt_remove_option(rv$opt, id); opt_bump(); showNotification(paste(id, "removed."), type = "message") })
+  # The weight sliders are named per drawing (opt_w_<rev>_<criterion>): after a load or a
+  # new gather the old sliders still hold their values for a moment, and under the same
+  # names those values were written into the new register.
+  opt_w_id <- function(cid, rev = isolate(rv$opt_rev) %||% 0) paste0("opt_w_", rev, "_", cid)
+  output$opt_criteria_ui <- renderUI({
+    rv$opt_rev; r <- isolate(rv$opt)
+    if (!opt_present(r) || !length(r$criteria)) return(p(class = "text-muted small", "No criteria yet: gather the options, or add one below."))
+    tagList(lapply(r$criteria, function(c) layout_columns(col_widths = c(5, 6, 1),
+      div(tags$b(c$name), tags$br(), span(class = "small text-muted", c$guide)),
+      sliderInput(opt_w_id(c$id), NULL, min = 0, max = 100, value = c$weight, step = 5, width = "100%"),
+      tags$a(href = "#", title = "Remove", onclick = sprintf("Shiny.setInputValue('opt_crit_remove', '%s', {priority:'event'}); return false;", c$id), icon("xmark")))))
+  })
+  observe({   # weights from the sliders (no AI: the results recalculate at once)
+    rv$opt_rev                            # re-run when the criteria change, so the new sliders are read
+    r <- isolate(rv$opt); if (!opt_present(r) || !length(r$criteria)) return()
+    w <- vapply(names(r$criteria), function(id) { v <- input[[opt_w_id(id)]]; if (is.null(v)) NA_real_ else as.numeric(v) }, 0)
+    cur <- vapply(r$criteria, function(c) as.numeric(c$weight), 0)
+    ch <- names(w)[!is.na(w) & w != cur]
+    if (length(ch)) { for (id in ch) r <- opt_set_weight(r, id, w[[id]]); rv$opt <- r }
+  })
+  observeEvent(input$opt_crit_remove, { if (opt_busy() || !opt_present(rv$opt)) return(); rv$opt <- opt_remove_criterion(rv$opt, input$opt_crit_remove); opt_bump() })
+  observeEvent(input$opt_crit_add, { if (opt_busy()) return()
+    r <- if (opt_present(rv$opt)) rv$opt else opt_new(trimws(input$topic %||% ""), input$topic %||% "", rv$debate_id %||% "")
+    rv$opt <- opt_add_criterion(r, input$opt_new_crit, input$opt_new_crit_guide %||% "", 50); opt_bump()
+    updateTextInput(session, "opt_new_crit", value = ""); updateTextInput(session, "opt_new_crit_guide", value = "") })
+  output$opt_musts_ui <- renderUI({
+    r <- rv$opt; if (!opt_present(r) || !length(r$musts)) return(p(class = "small text-muted", "No must-haves."))
+    tagList(p(class = "small", tags$b("Must-haves"), " (checked before scoring):"),
+            tags$ul(class = "small", lapply(r$musts, function(m) tags$li(tags$b(m$id), " ", m$text, " ",
+              tags$a(href = "#", title = "Remove", onclick = sprintf("Shiny.setInputValue('opt_must_remove', '%s', {priority:'event'}); return false;", m$id), icon("xmark"))))))
+  })
+  observeEvent(input$opt_must_remove, { if (opt_busy() || !opt_present(rv$opt)) return(); rv$opt <- opt_remove_must(rv$opt, input$opt_must_remove) })
+  observeEvent(input$opt_must_add, { if (opt_busy()) return()
+    r <- if (opt_present(rv$opt)) rv$opt else opt_new(trimws(input$topic %||% ""), input$topic %||% "", rv$debate_id %||% "")
+    rv$opt <- opt_add_must(r, input$opt_new_must); updateTextInput(session, "opt_new_must", value = "") })
+  output$opt_estimate <- renderUI({
+    rl <- opt_roles(); if (!nzchar(rl$rater_a$provider)) return(span(class = "text-danger small", "No provider with a key (Settings)."))
+    e <- opt_estimate(cfg, rl, rv$opt)
+    p(class = "small", sprintf("Three AI calls, about $%.3f-$%.3f.", e$low, e$high),
+      if (identical(rl$rater_a$provider, rl$rater_b$provider)) span(class = "text-warning", " The two raters should be different providers."),
+      if (!is.null(rv$opt$cost)) span(class = "text-muted", paste0(" So far: ", rca_cost_line(rv$opt$cost), ".")))
+  })
+  observeEvent(input$opt_rate, {
+    if (opt_busy()) return()
+    r <- rv$opt; if (!opt_present(r) || !length(r$options) || !length(r$criteria)) { showNotification("Gather the options and criteria first.", type = "warning"); return() }
+    rl <- opt_roles(); if (!all(nzchar(c(rl$rater_a$provider, rl$rater_b$provider, rl$challenger$provider)))) { showNotification("Choose a provider for each role.", type = "warning"); return() }
+    sec <- bg_keys_roles(rl); token <- rv$debate_token; r$usage <- list()
+    log_event("INFO", sprintf("Options: rating %d options on %d criteria (raters %s and %s, challenger %s).", length(r$options), length(r$criteria),
+                              rl$rater_a$provider, rl$rater_b$provider, rl$challenger$provider))
+    if (job_start("opt", "opt_job_rate", list(reg = r, cfg = cfg, roles = sec$roles, language = input$language %||% ""), sec$secrets,
+                  label = "Options: rating", on_done = function(js) opt_apply(js, token, "rating"))) rv$opt_job_where <- "rate"
+  })
+  opt_res <- reactive(if (opt_present(rv$opt)) opt_compute(rv$opt) else NULL)
+  observe({   # the rating picker
+    r <- rv$opt; if (!opt_present(r)) return()
+    oi <- as.character(names(r$options) %||% character(0)); ci <- as.character(names(r$criteria) %||% character(0))   # names() of an empty list is NULL
+    updateSelectInput(session, "opt_ov_option", choices = stats::setNames(oi, paste0(oi, ": ", substr(vapply(r$options, `[[`, "", "title"), 1, 50))),
+                      selected = isolate(input$opt_ov_option))
+    updateSelectInput(session, "opt_ov_crit", choices = stats::setNames(ci, vapply(r$criteria, `[[`, "", "name")), selected = isolate(input$opt_ov_crit))
+  })
+  observeEvent(input$opt_ov_set, { if (opt_busy() || !opt_present(rv$opt)) return()
+    o <- input$opt_ov_option %||% ""; c <- input$opt_ov_crit %||% ""; if (!nzchar(o) || !nzchar(c)) return()
+    rv$opt <- opt_set_rating(rv$opt, o, c, input$opt_ov_score %||% 3); showNotification(paste0("Your rating for ", o, " on ", rv$opt$criteria[[c]]$name, " is set."), type = "message") })
+  output$opt_results <- renderUI({
+    r <- rv$opt; res <- opt_res()
+    if (!opt_present(r) || is.null(res)) return(p(class = "text-muted", "No results yet: gather the options, then rate them."))
+    sc <- opt_scorecard(r, res); weak <- opt_weak_targets(r, rv$hyp)
+    tagList(
+      HTML(opt_table_html(r, res, rv$hyp)),
+      p(tags$b("Sensitivity: "), res$line),
+      if (length(res$flips)) tags$ul(class = "small", lapply(names(res$flips), function(c) tags$li(sprintf("%s: the leader changes to %s at a weight of %d (now %d).",
+        r$criteria[[c]]$name, res$flips[[c]]$to, as.integer(res$flips[[c]]$at), as.integer(r$criteria[[c]]$weight))))),
+      if (!is.null(sc)) p(class = "small text-muted", sc$line),
+      if (length(weak)) p(class = "small text-warning", "Address only weak or rejected hypotheses: ", paste(weak, collapse = ", "), "."),
+      if (length(r$assumptions)) tagList(p(tags$b("Assumptions behind the leader"), span(class = "small text-muted", " (the challenger; no score changed)")),
+        tags$ol(class = "small", lapply(r$assumptions, function(a) tags$li(a$text, if (length(a$cells)) span(class = "text-muted", paste0(" (", paste(a$cells, collapse = ", "), ")")),
+                                                                            if (nzchar(a$if_wrong)) tagList(tags$br(), "If wrong: ", a$if_wrong))))),
+      if (length(r$notes)) p(class = "small text-muted", paste(r$notes, collapse = " ")))
+  })
+  opt_basis <- function(r, items) {   # what a solution decision rests on
+    res <- opt_compute(r)
+    list(w = vapply(r$criteria, function(c) c$weight, 0), cells = lapply(items, function(o) vapply(names(r$criteria), function(c) opt_cell(r, o, c)$value, 0)),
+         leader = res$leader, filtered = names(res$filtered),
+         hyp = if (hyp_present(rv$hyp)) lapply(unique(unlist(lapply(r$options[intersect(items, names(r$options))], `[[`, "addresses"))), function(h) rv$hyp$hypotheses[[h]]$status) else NULL)
+  }
+  opt_sol_fp <- reactive({ e <- dl_latest(rv$decisions, "solution"); if (is.null(e) || !opt_present(rv$opt)) "" else dl_fingerprint(opt_basis(rv$opt, e$items)) })
+  opt_sol_state <- reactive(dl_state(rv$decisions, "solution", opt_sol_fp()))
+  output$opt_approval <- renderUI({
+    r <- rv$opt; res <- opt_res(); if (!opt_present(r) || is.null(res) || is.na(res$leader)) return(p(class = "text-muted small", "Rate the options first."))
+    st <- opt_sol_state(); e <- dl_latest(rv$decisions, "solution")
+    ch <- c(res$ranked, res$unrated)
+    tagList(
+      p(class = paste("small", if (identical(st, "for review")) "text-warning" else "text-muted"), icon(if (identical(st, "for review")) "triangle-exclamation" else "gavel"), " ",
+        dl_state_line(rv$decisions, "solution", opt_sol_fp())),
+      p(tags$b(DL_QUESTIONS[["solution"]])),
+      layout_columns(col_widths = c(4, 5, 3),
+        selectInput("opt_dec_option", "Option", choices = stats::setNames(ch, paste0(ch, ": ", substr(vapply(r$options[ch], `[[`, "", "title"), 1, 60))),
+                    selected = if (!is.null(e) && length(e$items)) e$items[1] else res$leader, width = "100%"),
+        textAreaInput("opt_dec_why", "Why (needed to reject or to accept with changes)", rows = 2, width = "100%"),
+        textInput("opt_dec_who", "Decided by", value = if (!is.null(e) && nzchar(e$who)) e$who else bill_author_name(), width = "100%")),
+      div(actionButton("opt_dec_accept", "Accept", class = "btn-sm btn-primary"), actionButton("opt_dec_modify", "Accept with changes", class = "btn-sm"),
+          actionButton("opt_dec_reject", "Reject", class = "btn-sm"), actionButton("opt_dec_defer", "Defer", class = "btn-sm")))
+  })
+  opt_decide <- function(action) {
+    r <- rv$opt; o <- input$opt_dec_option %||% ""; if (!opt_present(r) || is.null(r$options[[o]])) return()
+    why <- trimws(input$opt_dec_why %||% "")
+    if (action %in% c("reject", "modify") && !nzchar(why)) { showNotification("Say why.", type = "warning"); return() }
+    res <- opt_compute(r)
+    sm <- paste0(o, " (", r$options[[o]]$title, ")", if (!identical(o, res$leader)) paste0(", not the calculated leader ", res$leader) else ", the calculated leader")
+    rv$decisions <- dl_add(rv$decisions, "solution", action, o, input$opt_dec_who %||% "", why, dl_fingerprint(opt_basis(r, o)), sm,
+                           list(leader = res$leader, stability = res$stability))
+    log_event("INFO", paste0("Solution ", tolower(DL_ACTIONS[[action]]), ": ", sm, "."))
+    showNotification(paste0("Solution ", tolower(DL_ACTIONS[[action]]), ": ", sm, "."), type = "message")
+  }
+  observeEvent(input$opt_dec_accept, opt_decide("accept"))
+  observeEvent(input$opt_dec_modify, opt_decide("modify"))
+  observeEvent(input$opt_dec_reject, opt_decide("reject"))
+  observeEvent(input$opt_dec_defer, opt_decide("defer"))
+  output$opt_pdf <- downloadHandler(filename = function() out_filename("Options", "pdf"), content = function(file) {
+    ensure_writable(file); r <- rv$opt; res <- if (opt_present(r)) opt_compute(r) else NULL
+    body <- if (!is.null(res)) opt_report_html(r, res, rv$hyp, dl_html(rv$decisions, "solution")) else "<p>No options yet.</p>"
+    pdf_or_text(file, function() billed_html(.html_doc("Options", body, meta = format(Sys.time(), "%Y-%m-%d %H:%M")), "options"),
+                function() billed_text(html_to_plain(body), "options"), title = "Options", subtitle = if (opt_present(r)) r$question else "",
+                plain = isTRUE(rv$running) || is.null(res))
+  })
+
 
   # ---- Problem tab (R/problem_engine.R) ---------------------------------------
   # Works on its own record (rv$prob); "Use for the debate" is the only thing
@@ -7410,6 +7833,8 @@ server <- function(input, output, session) {
       cae = rv$cae,   # claim adjudication (NULL if never adjudicated)
       inv = rv$inv,   # the invention run (NULL if none); documents are not saved
       rca = rca_with_topic(rv$rca),   # the Root Cause tab: effects and their analyses, with its topic (NULL if none)
+      hyp = rv$hyp, opt = rv$opt,     # the Hypotheses and Options tabs (plan steps 2-3; NULL if none)
+      decisions = rv$decisions,       # the approval gates' decision log (R/decision_log.R)
       prob = prob_now(rv$prob), # the Problem tab: the problem definition (NULL if none), with answers typed in Clarify
       billing_requested_by = input$bill_requested_by %||% "",   # the client this debate's reports are for
       topic_source = rv$topic_source,   # where the topic came from (Home > Project status)
@@ -7490,6 +7915,22 @@ server <- function(input, output, session) {
         r <- rca_with_topic(rv$rca)   # headed by the Root Cause tab's own topic, as its download is
         pdf_or_text(fp("root_cause.pdf"), function() billed_html(rca_report_html(r), "rootcause"), function() billed_text(rca_report_text(r), "rootcause"),
                     title = "Root cause analysis", subtitle = rca_topic_now(), plain = isTRUE(rv$running))
+      })
+    }
+    # -- the Hypotheses and Options tabs, if any (plan steps 2-4) --
+    if (hyp_present(rv$hyp) && length(rv$hyp$hypotheses)) {
+      put("hypotheses.pdf", {
+        body <- hyp_report_html(rv$hyp, dl_html(rv$decisions, "diagnosis"))
+        pdf_or_text(fp("hypotheses.pdf"), function() billed_html(.html_doc("Hypothesis register", body, meta = format(Sys.time(), "%Y-%m-%d %H:%M")), "hypotheses"),
+                    function() billed_text(html_to_plain(body), "hypotheses"), title = "Hypothesis register", subtitle = rv$hyp$question, plain = isTRUE(rv$running))
+      })
+    }
+    if (opt_present(rv$opt) && length(rv$opt$options)) {
+      put("options.pdf", {
+        res <- opt_compute(rv$opt)
+        body <- if (!is.null(res)) opt_report_html(rv$opt, res, rv$hyp, dl_html(rv$decisions, "solution")) else "<p>No options scored.</p>"
+        pdf_or_text(fp("options.pdf"), function() billed_html(.html_doc("Options", body, meta = format(Sys.time(), "%Y-%m-%d %H:%M")), "options"),
+                    function() billed_text(html_to_plain(body), "options"), title = "Options", subtitle = rv$opt$question, plain = isTRUE(rv$running))
       })
     }
     # -- the Problem tab's definition, if any --
@@ -7596,7 +8037,11 @@ server <- function(input, output, session) {
     if (job_running("rca")) job_cancel("rca")
     rv$rca <- if (rca_present(state$rca)) state$rca else NULL
     rv$rca_edit <- NULL; rv$rca_sel_ids <- character(0); rv$rca_focus <- NULL
-    if (job_running("hyp")) job_cancel("hyp"); rv$hyp <- NULL   # not saved with debates yet (plan step 2)
+    for (k in c("hyp", "opt")) if (job_running(k)) job_cancel(k)
+    rv$hyp <- if (hyp_present(state$hyp)) state$hyp else NULL      # none in debates saved before them
+    rv$opt <- if (opt_present(state$opt)) state$opt else NULL
+    rv$decisions <- if (is.list(state$decisions)) state$decisions else list()
+    if (exists("hyp_bump", mode = "function")) { hyp_bump(); opt_bump() }
     rt <- trimws(if (rca_present(state$rca)) .cae_str(state$rca$topic) else "")   # its own topic, else the debate's
     if (!nzchar(rt)) rt <- trimws(state$topic %||% "")
     rca_topic_set(rt, manual = !identical(rt, trimws(state$topic %||% "")))
@@ -7700,6 +8145,8 @@ server <- function(input, output, session) {
       if (rca_present(rv$rca)) sprintf("the root cause analysis (%d effect%s)", length(rv$rca$effects), if (length(rv$rca$effects) == 1) "" else "s"),
       if (!keep_prob && prob_present(rv$prob)) "the problem definition (Problem tab)",
       if (hyp_present(rv$hyp) && length(rv$hyp$hypotheses)) sprintf("the hypothesis register (%d hypotheses)", length(rv$hyp$hypotheses)),
+      if (opt_present(rv$opt) && length(rv$opt$options)) sprintf("the options and their ratings (%d options)", length(rv$opt$options)),
+      if (length(rv$decisions)) sprintf("the decision log (%d decision%s)", length(rv$decisions), if (length(rv$decisions) == 1) "" else "s"),
       if (inv_present(rv$inv)) "the invention run",
       if (length(rv$usage_log)) "the debate's cost meter (the permanent ledger keeps every call)")
   }
@@ -7738,7 +8185,7 @@ server <- function(input, output, session) {
   }
   fresh_slate <- function(keep_prob = FALSE) {
     if (isTRUE(rv$running)) { step_block("A deliberation is running. Stop it first, then start a new problem."); return(FALSE) }
-    for (k in c("cae", "rca", "hyp", "inv", if (!keep_prob) "prob")) if (job_running(k)) job_cancel(k)
+    for (k in c("cae", "rca", "hyp", "opt", "inv", if (!keep_prob) "prob")) if (job_running(k)) job_cancel(k)
     old <- work_topic_now()
     rv$debate_token <- rv$debate_token + 1; rv$inv_token <- rv$inv_token + 1   # any late job result is discarded
     rv$plan <- NULL; rv$plan_msg <- NULL
@@ -7749,7 +8196,7 @@ server <- function(input, output, session) {
     rv$debate_id <- NULL; rv$next_debate_id <- new_debate_id(); rv$work_topic <- NULL
     rv$cae <- NULL; rv$mth_attachments <- list()
     rv$rca <- NULL; rv$rca_edit <- NULL; rv$rca_sel_ids <- character(0); rv$rca_focus <- NULL; rv$rca_job_where <- NULL
-    rv$hyp <- NULL; rv$hyp_job_where <- NULL
+    rv$hyp <- NULL; rv$hyp_job_where <- NULL; rv$opt <- NULL; rv$opt_job_where <- NULL; rv$decisions <- list(); hyp_bump(); opt_bump()
     rv$inv <- NULL; rv$inv_docs <- list(); rv$inv_custom <- NULL; rv$inv_brief_rev <- rv$inv_brief_rev + 1
     updateTextAreaInput(session, "inv_problem", value = "")
     if (!keep_prob) {
