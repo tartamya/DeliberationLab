@@ -32,6 +32,8 @@ Sys.setenv(DELIB_PROBLEMS_DIR = file.path(tempdir(), "delib_problems"))
 Sys.setenv(DELIB_DIAG_DIR = file.path(tempdir(), "delib_diagnostics"))      # settings snapshots: never the project's diagnostics/   # saved problem definitions: never the project's problems/
 # The token/cost ledger (R/usage_ledger.R) likewise: a temp folder, never usage/.
 Sys.setenv(DELIB_USAGE_DIR = file.path(tempdir(), "delib_usage"))
+Sys.setenv(DELIB_SESSIONS_DIR = file.path(tempdir(), "delib_sessions"))   # saved debates: never the project's sessions/
+Sys.setenv(DELIB_REPORTS_DIR = file.path(tempdir(), "delib_reports"))     # report bundles: never the project's reports/
 Sys.setenv(DELIB_CREDITS_FILE = file.path(tempdir(), "delib_credits.rds"))   # out-of-credits notes: a temp file
 Sys.setenv(DELIB_SOURCE_OFFLINE = "1",
            DELIB_SOURCE_CACHE = file.path(tempdir(), "delib_source_cache"))

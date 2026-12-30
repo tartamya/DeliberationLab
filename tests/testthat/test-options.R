@@ -267,3 +267,18 @@ test_that("a tie at the top is reported as a tie, not as a leader", {
   expect_false(grepl("leads with", res$line, fixed = TRUE))
   expect_length(opt_compute(op_reg())$tied, 0)
 })
+
+test_that("tests never write saved debates or reports into the project (integrity check, 29 Dec 2026)", {
+  e <- load_app_env()
+  tmp <- normalizePath(tempdir(), winslash = "/")
+  expect_true(startsWith(normalizePath(e$sessions_dir(), winslash = "/"), tmp))
+  expect_true(startsWith(normalizePath(Sys.getenv("DELIB_REPORTS_DIR"), winslash = "/", mustWork = FALSE), tmp))
+  expect_true(startsWith(e$REPORTS_DIR %||% Sys.getenv("DELIB_REPORTS_DIR"), Sys.getenv("DELIB_REPORTS_DIR")))
+})
+
+test_that("the Participants table survives a seat with a missing or multi-valued field", {
+  ag <- list(list(name = "A", role = "Proposer", provider = "mistral", reasoning = NULL, evidence = c("RCTs", "Reviews")),
+             list(name = "B", role = NULL, provider = "deepseek", reasoning = "Skeptic", evidence = NA))
+  d <- agents_to_df(ag)
+  expect_equal(nrow(d), 2); expect_equal(d$Reasoning, c("", "Skeptic")); expect_equal(d$Evidence, c("RCTs, Reviews", "")); expect_equal(d$Role, c("Proposer", ""))
+})

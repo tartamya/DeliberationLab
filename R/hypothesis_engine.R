@@ -480,9 +480,9 @@ hyp_matrix_html <- function(reg) {
   nI <- vapply(hs, function(h) sum(vapply(names(ev), function(e) identical((reg$marks[[paste0(e, "|", h)]] %||% list(mark = ""))$mark, "I"), NA)), 0)
   paste0("<table class='table table-sm hyp-matrix'><thead><tr><th>Evidence</th>",
          paste(vapply(hs, function(h) sprintf("<th style='text-align:center' title='%s'>%s</th>", .hyp_esc(reg$hypotheses[[h]]$statement), h), ""), collapse = ""),
-         "</tr></thead><tbody>", paste(rows, collapse = ""),
-         "<tr><td style='color:#6b7280'>Inconsistent items (counted in R)</td>",
-         paste(sprintf("<td style='text-align:center;font-weight:600'>%d</td>", as.integer(nI)), collapse = ""), "</tr></tbody></table>",
+         "</tr></thead><tbody>", paste(rows, collapse = ""), "</tbody>",
+         "<tfoot><tr><td style='color:#6b7280'>Inconsistent items (counted in R)</td>",   # a footer: stays last when the table is sorted
+         paste(sprintf("<td style='text-align:center;font-weight:600'>%d</td>", as.integer(nI)), collapse = ""), "</tr></tfoot></table>",
          "<p style='color:#6b7280;font-size:0.85em'>C consistent &middot; I inconsistent &middot; N says nothing &middot; <sup>+</sup> strong. Hover a mark for its reason.</p>")
 }
 

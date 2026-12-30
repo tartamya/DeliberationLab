@@ -48,7 +48,7 @@ if (!dir.exists(file.path(APP_DIR, "R"))) APP_DIR <- getwd()
 CONFIG_DIR <- file.path(APP_DIR, "config")
 # Root for saved report bundles (#2/#3). Fixed under the app folder so every
 # debate's artifacts land in one predictable place.
-REPORTS_DIR <- file.path(APP_DIR, "reports")
+REPORTS_DIR <- Sys.getenv("DELIB_REPORTS_DIR", unset = file.path(APP_DIR, "reports"))   # tests redirect it to a temporary folder
 
 for (f in c("config_loader.R", "llm_api.R", "prompt_templates.R", "planner.R",
             "agent_factory.R", "moderator.R", "knowledge_graph.R", "debate_engine.R",
@@ -221,6 +221,9 @@ ui <- page_navbar(
               href = paste0("custom.css?v=", as.integer(tryCatch(
                 as.numeric(file.info(file.path(APP_DIR, "www", "custom.css"))$mtime),
                 error = function(e) 0)))),
+    # Click-to-sort for the app's own HTML tables (DT tables sort themselves).
+    tags$script(src = paste0("sortable_tables.js?v=", as.integer(tryCatch(
+      as.numeric(file.info(file.path(APP_DIR, "www", "sortable_tables.js"))$mtime), error = function(e) 0)))),
     # Client-side clipboard copy. Triggered from the server via
     # session$sendCustomMessage("clipboard_copy", <text>). Uses the async
     # Clipboard API in a secure context (localhost counts) and falls back to
@@ -2301,14 +2304,14 @@ server <- function(input, output, session) {
                                       ifelse(iss$structure_source == "default", " (default)", "")), "")
       else rep("", nrow(iss))
     disp <- data.frame(Rank = iss$rank, Issue = iss$proposition,
-                       Importance = ifelse(is.na(iss$importance), "", as.character(round(iss$importance))),
+                       Importance = round(iss$importance),
                        `Passage located` = ifelse(iss$quote_found, "yes", "not located"),
                        `Suggested structure` = struct,
                        check.names = FALSE, stringsAsFactors = FALSE)
-    # ordering = FALSE: row selections index this exact order, so the table
-    # must not be re-sortable or a selection could save the wrong issue.
+    # Sortable (2026-12-29): DT reports a selection by the row's index in this
+    # data frame, not its place on screen, so sorting cannot save the wrong issue.
     datatable(disp, selection = "multiple", rownames = FALSE,
-              options = list(dom = "t", ordering = FALSE, pageLength = 50))
+              options = list(dom = "t", pageLength = 50))
   })
 
   output$tf_issue_details <- renderUI({
@@ -2397,7 +2400,7 @@ server <- function(input, output, session) {
   output$tf_order <- renderDT({
     req(tf$map)
     datatable(map_order_table(current_map()), rownames = FALSE, selection = "none",
-              options = list(dom = "t", ordering = FALSE, pageLength = 100))
+              options = list(dom = "t", pageLength = 100))
   })
   observeEvent(input$tf_map_save, {
     m <- current_map(); req(m)
@@ -2460,11 +2463,11 @@ server <- function(input, output, session) {
       return(datatable(data.frame(Message = "No saved debate topics yet."),
                        rownames = FALSE, selection = "none", options = list(dom = "t")))
     disp <- data.frame(Topic = b$topic,
-                       Importance = ifelse(is.na(b$importance), "", as.character(round(b$importance))),
+                       Importance = round(b$importance),
                        Structure = ifelse(nzchar(b$mode), paste0(b$mode, ", ", b$rounds, " rounds"), ""),
                        Source = b$source, Saved = b$saved_at, check.names = FALSE, stringsAsFactors = FALSE)
     datatable(disp, selection = "multiple", rownames = FALSE,
-              options = list(dom = "tp", ordering = FALSE, pageLength = 10))
+              options = list(dom = "tp", pageLength = 10))
   })
 
   observeEvent(input$tf_use, {
@@ -2743,14 +2746,14 @@ server <- function(input, output, session) {
                Question = vapply(m$order, function(id) if (startsWith(id, "S")) m$subs$question[m$subs$id == id]
                                  else m$issues$proposition[m$issues$id == id], ""),
                Verdict = unname(status[m$order]),
-               Conf. = vapply(m$order, function(id) { v <- st$results[[id]]$confidence
-                 if (is.null(v) || is.na(v)) "" else paste0(round(as.numeric(v)), "%") }, ""),
+               `Conf. %` = vapply(m$order, function(id) { v <- st$results[[id]]$confidence
+                 if (is.null(v) || is.na(v)) NA_real_ else round(as.numeric(v)) }, 0),
                Conclusion = vapply(m$order, function(id) substr(st$results[[id]]$conclusion %||% "", 1, 140), ""),
                check.names = FALSE, stringsAsFactors = FALSE)
   })
   output$wb_nodes <- renderDT({
     datatable(wb_table(), rownames = FALSE, selection = "single",
-              options = list(dom = "t", ordering = FALSE, pageLength = 100))
+              options = list(dom = "t", pageLength = 100))
   })
   output$wb_node_detail <- renderUI({
     sel <- input$wb_nodes_rows_selected; st <- wb_state(); m <- wb_run_map()
@@ -5577,10 +5580,10 @@ server <- function(input, output, session) {
   })
   output$inv_table <- renderDT({
     d <- inv_df(); req(d)
-    show <- data.frame(Id = d$id, Rank = ifelse(d$manual, "manual", as.character(d$rank)), Shortlist = ifelse(d$shortlisted, "yes", ""), Idea = d$title, Seats = d$seats,
+    show <- data.frame(Id = d$id, Rank = ifelse(d$manual, NA_integer_, as.integer(d$rank)), Shortlist = ifelse(d$shortlisted, ifelse(d$manual, "yes (your combination)", "yes"), ifelse(d$manual, "your combination", "")), Idea = d$title, Seats = d$seats,
                        Method = inv_method_text(d$method), `Prior art` = tolower(gsub("_", " ", d$prior_art)),
                        `Judge knows it` = tolower(gsub("_", " ", sub("NOT_KNOWN_TO_JUDGE", "", d$known))),
-                       Votes = ifelse(d$manual, "", format(d$votes)),
+                       Votes = ifelse(d$manual, NA_integer_, as.integer(d$votes)),
                        `Problem fit` = ifelse(nzchar(d$problem_fit), d$problem_fit, ifelse(d$shortlisted, "not checked", "")),
                        `Merged into` = d$merged_into, check.names = FALSE)
     datatable(show, selection = "multiple", rownames = FALSE, options = list(pageLength = 15, dom = "tip"))
@@ -6183,7 +6186,7 @@ server <- function(input, output, session) {
     }
     disp <- data.frame(Name = m$name, Topic = substr(m$topic, 1, 60), Saved = m$saved_at,
                        Rounds = m$rounds, Agents = m$agents,
-                       `Cost $` = ifelse(is.na(m$cost), "", sprintf("%.4f", m$cost)),
+                       `Cost $` = round(m$cost, 4),
                        check.names = FALSE, stringsAsFactors = FALSE)
     datatable(disp, selection = "single", rownames = FALSE,
               options = list(dom = "tp", pageLength = 6))
@@ -6352,7 +6355,7 @@ server <- function(input, output, session) {
     if (!nrow(tb)) return(DT::datatable(data.frame(Message = if (length(rv$history)) "No effects yet: press Find effects, or add one."
                                                    else "No debate yet."), rownames = FALSE, selection = "none", options = list(dom = "t")))
     DT::datatable(tb, rownames = FALSE, selection = list(mode = "multiple", selected = which(tb$ID %in% (isolate(rv$rca_sel_ids) %||% character(0)))),
-                  options = list(dom = "tp", pageLength = 15, ordering = FALSE))
+                  options = list(dom = "tp", pageLength = 15))
   })
   output$rca_csv <- downloadHandler(filename = function() out_filename("Effects", "csv"),
                                     content = function(file) utils::write.csv(rca_tb(), file, row.names = FALSE))
@@ -6673,7 +6676,7 @@ server <- function(input, output, session) {
   })
   output$hyp_table <- DT::renderDT({
     t <- if (hyp_present(rv$hyp)) hyp_table(rv$hyp) else hyp_table(hyp_new())
-    DT::datatable(t, rownames = FALSE, selection = "single", options = list(dom = "t", pageLength = 20, ordering = FALSE))
+    DT::datatable(t, rownames = FALSE, selection = "single", options = list(dom = "t", pageLength = 20))
   })
   hyp_selected <- reactive({ t <- if (hyp_present(rv$hyp)) hyp_table(rv$hyp) else NULL; s <- input$hyp_table_rows_selected
     if (is.null(t) || !length(s) || s > nrow(t)) NULL else t$ID[s] })
@@ -6973,7 +6976,7 @@ server <- function(input, output, session) {
                                                               From = vapply(r$options, function(o) .cae_str(o$origin$label), ""),
                                                               Addresses = vapply(r$options, function(o) paste(o$addresses, collapse = ", "), ""), check.names = FALSE, stringsAsFactors = FALSE)
          else data.frame(Message = "No options yet: choose the sources and press Gather the options.")
-    DT::datatable(t, rownames = FALSE, selection = if ("ID" %in% names(t)) "single" else "none", options = list(dom = "t", pageLength = 20, ordering = FALSE))
+    DT::datatable(t, rownames = FALSE, selection = if ("ID" %in% names(t)) "single" else "none", options = list(dom = "t", pageLength = 20))
   })
   opt_selected <- reactive({ r <- rv$opt; s <- input$opt_options_table_rows_selected
     if (!opt_present(r) || !length(s) || s > length(r$options)) NULL else names(r$options)[s] })
@@ -7308,7 +7311,7 @@ server <- function(input, output, session) {
     df <- prob_tables(isolate(rv$prob)$analysis)[[which]]
     dt <- DT::datatable(df, rownames = FALSE, selection = "none", class = "compact",
                         editable = list(target = "cell", disable = list(columns = disable)),
-                        options = list(dom = "t", paging = FALSE, ordering = FALSE, language = list(emptyTable = "None yet.")))
+                        options = list(dom = "t", paging = FALSE, language = list(emptyTable = "None yet.")))
     # the rules' verdict in colour; assumptions in red, as in Root Cause
     if (identical(which, "criteria")) dt <- DT::formatStyle(dt, "Status", fontWeight = "600",
       color = DT::styleEqual(c("measurable", "measurable, no timeframe", "not measurable"), c("#2E7D32", "#B26A00", RCA_ASSUMPTION_RED)))

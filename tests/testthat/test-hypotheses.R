@@ -165,7 +165,7 @@ test_that("the views: the table in status order, the matrix with marks, reasons 
   expect_equal(t$ID, c("H1", "H2", "H0")); expect_equal(t$Status, c("Plausible", "Unknown", "Rejected"))
   h <- hyp_matrix_html(r)
   expect_match(h, "leaks run all night", fixed = TRUE); expect_match(h, "Inconsistent items (counted in R)", fixed = TRUE)
-  expect_match(h, ">1</td></tr></tbody>", fixed = TRUE)                                   # H0 has one I
+  expect_match(h, ">1</td></tr></tfoot>", fixed = TRUE)                                   # H0 has one I; the count is a footer, so it stays last when sorted
   e <- hyp_estimate(CFG, hy_roles(), r); expect_equal(e$calls, 3L); expect_gt(e$high, 0)
   expect_equal(hyp_estimate(CFG, hy_roles(), r, rate_only = TRUE)$calls, 1L)
   r <- hyp_remove(r, "H2"); expect_null(r$hypotheses$H2); expect_false(any(grepl("\\|H2$", names(r$marks))))

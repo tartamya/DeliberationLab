@@ -295,7 +295,10 @@ agents_to_df <- function(agents) {
   }
   do.call(rbind, lapply(seq_along(agents), function(i) {
     a <- agents[[i]]
-    data.frame(Order = i, Name = a$name, Role = a$role, Provider = a$provider,
-               Reasoning = a$reasoning, Evidence = a$evidence, stringsAsFactors = FALSE)
+    # One value per field, "" when missing: a seat without, say, an evidence
+    # preference made data.frame() fail and the whole roster table with it.
+    one <- function(x) { x <- as.character(unlist(x)); if (!length(x) || is.na(x[1])) "" else paste(x, collapse = ", ") }
+    data.frame(Order = i, Name = one(a$name), Role = one(a$role), Provider = one(a$provider),
+               Reasoning = one(a$reasoning), Evidence = one(a$evidence), stringsAsFactors = FALSE)
   }))
 }

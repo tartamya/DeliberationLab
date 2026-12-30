@@ -132,3 +132,10 @@ button.disabled, button:disabled { opacity: 0.55; cursor: not-allowed; }
 .claim-src-kg  .claim-src-label { color: #0F5F58; }
 .claim-src-reg { background: #E6EDF6; border-left-color: #1F3A5F; }
 .claim-src-reg .claim-src-label { color: #1F3A5F; }
+
+/* Click-to-sort headers on the app's own HTML tables (www/sortable_tables.js). */
+table:not(.dataTable):not(.no-sort) > thead > tr:last-child > th,
+table:not(.dataTable):not(.no-sort) > tbody > tr:first-child > th { cursor: pointer; }
+table:not(.dataTable):not(.no-sort) th:hover { text-decoration: underline dotted; }
+th[data-sort-dir="asc"]::after  { content: " \25B2"; font-size: 0.7em; opacity: 0.6; }
+th[data-sort-dir="desc"]::after { content: " \25BC"; font-size: 0.7em; opacity: 0.6; }

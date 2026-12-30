@@ -33,7 +33,10 @@ sessions_dir <- function() {
   # list. Fall back to getwd() only when APP_DIR isn't defined (standalone/tests).
   base <- tryCatch(if (exists("APP_DIR", inherits = TRUE)) get("APP_DIR", inherits = TRUE) else getwd(),
                    error = function(e) getwd())
-  d <- file.path(base, "sessions")
+  # DELIB_SESSIONS_DIR: the tests point it at a temporary folder. Before it (29 Dec
+  # 2026) four test files saved their fixture debates into the user's real
+  # sessions/, where they showed in the load list while the suite ran.
+  d <- Sys.getenv("DELIB_SESSIONS_DIR", unset = file.path(base, "sessions"))
   if (!dir.exists(d)) dir.create(d, recursive = TRUE)
   d
 }
