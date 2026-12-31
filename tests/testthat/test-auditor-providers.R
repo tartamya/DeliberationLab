@@ -71,13 +71,14 @@ run_two_rounds <- function(e, failing) {
   list(auditor = out, hits = rec$hits)
 }
 
-test_that("failover: when Grok fails the auditor moves to Claude -- and to Perplexity if Claude fails too (testServer)", {
+test_that("failover: when Grok fails the auditor moves to Perplexity, which can search -- and to Claude if Perplexity fails too (testServer)", {
+  # The user's decision, 31 Dec 2026 (was Claude first): an evidence role falls back to a provider that can search.
   e <- load_app_env()
   r1 <- run_two_rounds(e, failing = "grok")
-  expect_equal(r1$auditor, c("claude", "claude"))                             # not DeepSeek, the general order's first
-  r2 <- run_two_rounds(e, failing = c("grok", "claude"))
-  expect_equal(r2$auditor, c("perplexity", "perplexity"))
-  expect_true("perplexity" %in% r2$hits)                                      # allowed for the auditor alone
+  expect_equal(r1$auditor, c("perplexity", "perplexity"))                     # not DeepSeek, the general order's first
+  expect_true("perplexity" %in% r1$hits)                                      # allowed for the auditor alone
+  r2 <- run_two_rounds(e, failing = c("grok", "perplexity"))
+  expect_equal(r2$auditor, c("claude", "claude"))                             # then the rest of its own order
 })
 
 # ---- the other three seats (the user's choices, 2026-12-23) ------------------------------------------

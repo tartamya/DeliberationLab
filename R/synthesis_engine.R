@@ -91,6 +91,8 @@ consensus_engine <- function(cfg, topic, full_history_txt, provider_id, api_key,
   r <- llm_json(cfg, provider_id, list(list(role = "user", content = prompt)), api_key,
                 max_tokens = max_out, temperature = 0.3, use_cache = use_cache, fallbacks = fallbacks,
                 model = model, purpose = "synthesis",
+                # a reply with none of these is a fragment (e.g. only its decision_matrix array): retried, never kept
+                required = c("consensus", "minority_report", "recommendations", "final_output"),
                 # a reply still cut off is split by these fields (R/tme_recovery.R)
                 parts = if (exists("tme_schema_fields", mode = "function")) setdiff(tme_schema_fields(schema), "need_originals") else NULL,
                 # what the verdict must not leave empty (R/tme_quality.R): asked for alone if it does.
@@ -553,7 +555,7 @@ moderator_rounds <- function(history) {
 moderator_comments_text <- function(history) {
   mr <- moderator_rounds(history)
   if (length(mr) == 0) return("")
-  j <- function(x) { x <- unlist(x); if (length(x) == 0) "(none)" else paste(x, collapse = "; ") }
+  j <- function(x) { x <- mod_items(x); if (length(x) == 0) "(none)" else paste(x, collapse = "; ") }   # one item per entry (R/moderator.R)
   blocks <- vapply(mr, function(z) { m <- z$m
     paste0("Round ", z$round, "\n",
            "  Group confidence: ", m$group_confidence_pct %||% "NA", "%\n",
@@ -571,7 +573,7 @@ moderator_comments_text <- function(history) {
 moderator_comments_html <- function(history) {
   mr <- moderator_rounds(history)
   if (length(mr) == 0) return("")
-  lbl <- function(label, x) { x <- unlist(x)
+  lbl <- function(label, x) { x <- mod_items(x)
     htmltools::tags$p(htmltools::tags$b(paste0(label, ": ")),
                       if (length(x) == 0) htmltools::tags$em("(none)") else paste(x, collapse = "; ")) }
   cards <- lapply(mr, function(z) { m <- z$m

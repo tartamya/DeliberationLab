@@ -27,7 +27,7 @@ info_card <- function(title, ..., accent = "#2C5F8A") {
 
 # Render a character vector / list as a labelled paragraph or bullet list.
 labelled_list <- function(label, items) {
-  items <- unlist(items)
+  items <- mod_items(items)   # one bullet per entry, even when a model returned objects (R/moderator.R)
   if (length(items) == 0) return(shiny::tags$p(shiny::tags$b(paste0(label, ": ")), shiny::em("(none)")))
   shiny::tags$div(
     shiny::tags$b(paste0(label, ":")),

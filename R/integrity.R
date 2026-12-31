@@ -136,6 +136,23 @@
   }
 }
 
+# An evidence role (an auditor, a quantitative synthesis...) seated on a provider
+# that cannot search works from memory: in the provider-shuffle study such roles
+# sourced none of their turns, against every turn on Perplexity. Checked on the
+# seats as they ran, since a seat's provider can be changed by hand after the
+# participants were built.
+.check_evidence_seats <- function(agents, cfg) {
+  if (length(agents) == 0 || is.null(cfg)) return(NULL)
+  ev <- Filter(function(a) isTRUE(role_needs_web(cfg, a$role %||% "", a$name %||% "")), agents)
+  if (length(ev) == 0) return(NULL)
+  blind <- Filter(function(a) !isTRUE(provider_web_capable(cfg, as.character(a$provider %||% ""))), ev)
+  who <- function(x) paste(vapply(x, function(a) sprintf("%s (%s)", a$name %||% "?", a$provider %||% "?"), ""), collapse = ", ")
+  if (length(blind) == 0)
+    .finding("Evidence seats", "ok", sprintf("%d evidence role(s) on a provider that can search: %s", length(ev), who(ev)))
+  else
+    .finding("Evidence seats", "warn", sprintf("%d evidence role(s) without web access, working from memory: %s", length(blind), who(blind)))
+}
+
 # The run reads input$mode, which stays at its default until "Apply recommended
 # mode/moderator" is clicked -- skipping it silently loses the blind first round.
 .check_protocol <- function(settings, plan) {
@@ -386,6 +403,7 @@ run_integrity <- function(history, agents = list(), cfg = NULL, kg = NULL,
     .check_dropped(history),
     .check_citations(history),
     .check_retrieval(history, cfg),
+    .check_evidence_seats(agents, cfg),
     .check_protocol(settings, plan),
     .check_synthesis(consensus),
     .check_vocabulary(kg),

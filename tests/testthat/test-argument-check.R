@@ -151,7 +151,7 @@ test_that("the Debate Quality scorecard counts checked flags when the free-text 
   fl <- arg_clean(AC_FLAGS, CFG, AC_ROUND, 1)$issues
   raw <- function(h) Filter(function(d) d$name == "Reasoning integrity", debate_quality(h, kg)$dims)[[1]]$raw
   h <- function(m) list(list(round = 1L, agent = "A", text = "t", moderator = m))
-  expect_equal(raw(h(list(fallacies = list(), argument_issues = fl))), "2 fallacies flagged")                 # typed field only
-  expect_equal(raw(h(list(fallacies = list("x", "y", "z"), argument_issues = fl))), "3 fallacies flagged")   # the longer, not the sum
-  expect_equal(raw(h(list(fallacies = list("x")))), "1 fallacies flagged")                                   # before phase 4: as before
+  expect_equal(raw(h(list(fallacies = list(), argument_issues = fl))), "2 fallacies flagged in 1 turn")         # typed field only
+  expect_equal(raw(h(list(fallacies = list("x", "y", "z"), argument_issues = fl))), "3 fallacies flagged in 1 turn")   # the longer, not the sum
+  expect_equal(raw(h(list(fallacies = list("x")))), "1 fallacies flagged in 1 turn")                           # before phase 4: as before
 })

@@ -87,10 +87,49 @@ new_agent <- function(cfg, name, role = "", category = "", expertise = "",
     history_view = "claims_digest", digest_rounds = 2,
     # The user's choice (2026-12-23): Grok by default, then Claude, then Perplexity
     # -- providers that can search, or are least prone to inventing references.
-    # Used when the role is seated and when its provider fails mid-debate. The
+    # Used when it is seated and when its provider fails mid-debate -- though in both
+    # a provider that can SEARCH comes first (needs_web below; the user's decision, 31 Dec 2026),
+    # so with Grok's Live Search off the auditor goes to, or falls back to, Perplexity. The
     # other three five-role seats carry their own orders too (above).
     preferred_providers = c("grok", "claude", "perplexity"),
+    needs_web = TRUE,      # seated on a provider that can search, when one is active (role_needs_web)
     creativity = 0.3, skepticism = 0.7, risk_tolerance = 0.3))
+
+# ---- Evidence roles need the web ------------------------------------------------
+# The provider-shuffle study (31 Dec 2026): the roles seated on Perplexity sourced
+# every turn; the same roles on any other model sourced none, and a third of their
+# turns cited markers with nothing behind them. An evidence role without web access
+# cannot audit -- and the outcome looks just as well-founded either way, so nobody
+# notices. Such a role is therefore seated on a provider that can search, whenever
+# one is active.
+# A role is an evidence role when its library (or built-in) record says
+# `needs_web`; otherwise when its role or seat name names an evidence job --
+# the planner invents roles such as "Quantitative Synthesis Analyst".
+EVIDENCE_ROLE_PATTERN <- paste0("(?i)\\b(auditor|fact[- ]?checker|quantitative synthesis|systematic review(er)?|meta[- ]?analy\\w*|",
+                                "evidence (analyst|reviewer|synthesi\\w*|specialist)|data (analyst|scientist)|statistician|research librarian)\\b")
+role_needs_web <- function(cfg, role_name, seat_name = "") {
+  nm <- as.character(role_name %||% "")
+  r <- cfg_find(cfg$roles, nm) %||% .BUILTIN_ROLES[[nm]]
+  if (!is.null(r$needs_web)) return(isTRUE(r$needs_web))
+  grepl(EVIDENCE_ROLE_PATTERN, paste(nm, as.character(seat_name %||% "")), perl = TRUE)
+}
+#' The order to try when a seat's provider fails mid-debate: the role's own order,
+#' except that for an evidence role the providers that can search come first (its
+#' own searching choices, then any other that can search). The user's decision,
+#' 31 Dec 2026: when Grok (without Live Search) fails, the Source Auditor moves to
+#' Perplexity before Claude.
+seat_fallback_order <- function(cfg, role_name, seat_name = "") {
+  ord <- role_provider_order(cfg, role_name)
+  if (!isTRUE(role_needs_web(cfg, role_name, seat_name))) return(ord)
+  w <- web_providers(cfg, provider_ids(cfg))
+  unique(c(intersect(ord, w), w, ord))
+}
+#' The providers among `providers` that can search the web as configured
+#' (provider_web_capable(): Perplexity always; Grok only with Live Search on).
+web_providers <- function(cfg, providers) {
+  providers <- as.character(providers %||% character(0))
+  providers[vapply(providers, function(p) isTRUE(provider_web_capable(cfg, p)), logical(1))]
+}
 
 #' A role's own provider order (e.g. the Source Auditor's), or character(0). A
 #' library role of the same name that sets none falls back to the built-in's.
@@ -217,10 +256,29 @@ agents_from_plan <- function(cfg, plan, providers) {
   # (Proposer and Steelman both start with GLM) do not both get it if the later
   # one has another of its choices available.
   own <- vector("list", length(experts)); taken <- character(0)
+  # Evidence roles claim first, and claim a provider that can search: the role's own
+  # order where it names one that can (the Source Auditor: Grok when its Live Search
+  # is on, then Perplexity), then any other that can. With more evidence roles than
+  # searching providers they share one: grounding matters more than spreading seats.
+  web <- web_providers(cfg, providers)
+  needs <- vapply(experts, function(e) role_needs_web(cfg, e$role, e$name %||% ""), logical(1))
+  if (length(web)) for (i in which(needs)) {
+    ord <- unique(c(intersect(role_provider_order(cfg, experts[[i]]$role), web), web))
+    free <- setdiff(ord, taken)
+    own[i] <- list(if (length(free)) free[1] else ord[1])
+    taken <- c(taken, own[[i]])
+  }
   for (i in seq_along(experts)) {
+    if (!is.null(own[[i]])) next
     own[i] <- list(preferred_seat_provider(cfg, experts[[i]]$role, providers, taken))
     taken <- c(taken, own[[i]])
   }
+  ev_names <- vapply(experts[needs], function(e) as.character(e$name %||% e$role %||% ""), "")
+  notes <- c(if (any(needs) && !length(web))
+               sprintf("No active provider can search the web, so %s will work without live sources: tick Perplexity (or turn on Grok's Live Search) to ground %s.",
+                       paste(ev_names, collapse = ", "), if (sum(needs) == 1) "it" else "them"),
+             if (length(web) && sum(needs) > length(web))
+               sprintf("%d evidence roles share %d searching provider(s): %s.", sum(needs), length(web), paste(ev_names, collapse = ", ")))
   claimed <- unique(unlist(own))
   rest <- setdiff(providers, claimed); if (!length(rest)) rest <- providers
   k <- 0L
@@ -235,6 +293,8 @@ agents_from_plan <- function(cfg, plan, providers) {
     a$name <- unique_agent_name(a$name, agents)
     agents <- c(agents, list(a))
   }
+  # Read (and removed) by the caller, which shows them to the user.
+  if (length(notes)) attr(agents, "seating_notes") <- notes
   agents
 }
 

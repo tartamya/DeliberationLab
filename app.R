@@ -2891,9 +2891,13 @@ server <- function(input, output, session) {
     # cfg_live(): seat from the live library so a role imported this session
     # arrives with its expertise, constraints and dials rather than as a bare
     # fallback agent.
-    rv$agents <- agents_from_plan(cfg_live(), rv$plan, provs)
+    built <- agents_from_plan(cfg_live(), rv$plan, provs)
+    notes <- attr(built, "seating_notes"); attr(built, "seating_notes") <- NULL
+    rv$agents <- built
     rv$roster_ready <- length(rv$agents) > 0
     showNotification(paste("Built", length(rv$agents), "participants from the plan."), type = "message")
+    # An evidence role that cannot search, or several sharing one searching provider (R/agent_factory.R).
+    if (length(notes)) showNotification(paste(notes, collapse = " "), type = "warning", duration = 15)
     go_tab("Participants")
   })
 
@@ -3927,8 +3931,8 @@ server <- function(input, output, session) {
       vapply(active_agents, function(x) slot_key(x$provider, x$model), character(1))
     pick_replacement <- function(cur_p, cur_m, failed_keys, in_use_keys = character(0), order = character(0)) {
       ck <- slot_key(cur_p, cur_m)
-      # A role with its own provider order (the Source Auditor: Grok, Claude,
-      # Perplexity -- the user's choice) tries those first, in that order, even
+      # A role with its own fallback order (seat_fallback_order(): for the Source
+      # Auditor, providers that can search first -- Perplexity -- then Grok, Claude) tries those first, even
       # if another seat already uses one; Perplexity is allowed here although the
       # general pool leaves it out. Never the claim judge.
       if (length(order)) {
@@ -4015,7 +4019,7 @@ server <- function(input, output, session) {
             # Pre-emptive swap: if this agent's (provider|model) already failed
             # earlier this run, move it before wasting a guaranteed error.
             if (slot_key(a$provider, a$model) %in% run_failed_keys) {
-              rp <- pick_replacement(a$provider, a$model, run_failed_keys, used_slot_keys(), order = role_provider_order(cfg, a$role))
+              rp <- pick_replacement(a$provider, a$model, run_failed_keys, used_slot_keys(), order = seat_fallback_order(cfg, a$role, a$name))   # evidence roles: providers that can search first (R/agent_factory.R)
               if (!is.null(rp)) {
                 old <- slot_key(a$provider, a$model)
                 a$provider <- rp$provider; a$model <- resolve_model(rp$provider, rp$model)
@@ -4074,7 +4078,7 @@ server <- function(input, output, session) {
                                critical_rules = agent_rules(a, crules))
               if (isTRUE(turn$ok)) break
               run_failed_keys <<- union(run_failed_keys, slot_key(a$provider, a$model))
-              rp <- pick_replacement(a$provider, a$model, run_failed_keys, used_slot_keys(), order = role_provider_order(cfg, a$role))
+              rp <- pick_replacement(a$provider, a$model, run_failed_keys, used_slot_keys(), order = seat_fallback_order(cfg, a$role, a$name))   # evidence roles: providers that can search first (R/agent_factory.R)
               if (is.null(rp)) break   # no working alternative -- keep the error turn
               old  <- slot_key(a$provider, a$model)
               a$provider <- rp$provider; a$model <- resolve_model(rp$provider, rp$model)

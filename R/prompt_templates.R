@@ -59,7 +59,8 @@ extract_json_block <- function(txt) {
   # brackets (a stray "]" or a forgotten one -- Sarvam, 2026-12-23, ended a whole
   # plan with '..."]}'). Without this the longest PARSEABLE fragment below wins
   # -- the experts array -- and the caller gets a plan with none of its keys.
-  if (is.null(tryCatch(jsonlite::fromJSON(outer, simplifyVector = FALSE), error = function(e) NULL))) {
+  outer_bad <- is.null(tryCatch(jsonlite::fromJSON(outer, simplifyVector = FALSE), error = function(e) NULL))
+  if (outer_bad) {
     fixed <- .json_repair_brackets(outer)
     if (!is.null(fixed) && !is.null(tryCatch(jsonlite::fromJSON(fixed, simplifyVector = FALSE), error = function(e) NULL)))
       return(fixed)
@@ -68,9 +69,17 @@ extract_json_block <- function(txt) {
   # Otherwise consider the first few openers of each kind -- a stray marker sits
   # in the preamble, so the real payload is always among them -- and keep the
   # longest span that actually parses. The stray is invariably the short one.
+  # But never a span INSIDE the reply's own container when that container does
+  # not parse: that is a fragment of the answer, not the answer. (The debate-mode
+  # study, 31 Dec 2026: three syntheses whose object had a flaw the bracket
+  # mending could not fix came back as their decision_matrix array alone; the
+  # caller kept it, and every other field was lost.) Failing here lets
+  # llm_json's "reply again with valid JSON" retry run.
   K <- 6L
+  starts <- c(utils::head(obs, K), utils::head(ars, K))
   cands <- c(vapply(utils::head(obs, K), function(s) .json_span_at(chars, s, "{", "}"), character(1)),
              vapply(utils::head(ars, K), function(s) .json_span_at(chars, s, "[", "]"), character(1)))
+  if (outer_bad) cands[starts > first & starts < first + nchar(outer)] <- NA
   cands <- unique(cands[!is.na(cands)])
   if (length(cands) == 0) return(txt)
   ok <- vapply(cands, function(b)

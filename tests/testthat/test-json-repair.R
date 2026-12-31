@@ -17,11 +17,14 @@ test_that("a stray or forgotten bracket is mended; a truncated reply still fails
   expect_null(.json_repair_brackets('{"a": 1}'))                           # nothing to mend
   expect_null(parse_json_response('{"experts": [{"role": "Proposer", "lens": "x"'))   # truncated reply: NULL, as before
   expect_equal(parse_json_response('{"a": 1}')$a, 1L)                      # valid replies are untouched
-  expect_true(is.list(parse_json_response(forgot)))
+  # A forgotten bracket the mending cannot turn into valid JSON: NULL, so llm_json retries. It used to
+  # return a fragment from inside the object (the debate-mode study, 31 Dec 2026; test-mode-study-fixes.R).
+  expect_null(parse_json_response(forgot))
 })
 
 test_that("llm_json: a reply without the required fields is retried, then counts as a failure", {
   e <- load_app_env()
+  orig_chat <- e$llm_chat; withr::defer(assign("llm_chat", orig_chat, envir = e))   # the app env is shared by every test file
   replies <- list('[{"role": "Proposer"}]', '{"experts": [{"role": "Proposer"}]}')
   n <- 0
   assign("llm_chat", function(...) { n <<- n + 1
@@ -40,6 +43,7 @@ test_that("llm_json: a reply without the required fields is retried, then counts
 
 test_that("run_planner: the stray-bracket reply gives the full five-role plan; a keyless one falls back openly", {
   e <- load_app_env()
+  orig_chat <- e$llm_chat; withr::defer(assign("llm_chat", orig_chat, envir = e))   # the app env is shared by every test file
   good <- paste0('{"experts": [{"role": "Source Auditor", "lens": "Biostatistics"}, {"role": "Proposer", "lens": "Endocrinology"},',
                  ' {"role": "Challenger", "lens": "Health economics"}, {"role": "Steelman", "lens": "Medical ethics"}],',
                  ' "dimensions": [{"name": "Evidence quality", "importance": 0.9}], "debate_questions": ["Is it genuine?"],',
@@ -59,6 +63,7 @@ test_that("run_planner: the stray-bracket reply gives the full five-role plan; a
 
 test_that("the planner / moderator / synthesis provider starts on Mistral (the user's choice), then Sarvam", {
   e <- load_app_env()
+  orig_chat <- e$llm_chat; withr::defer(assign("llm_chat", orig_chat, envir = e))   # the app env is shared by every test file
   da <- e$DEFAULT_ACTIVE
   expected <- if ("mistral" %in% da) "mistral" else if ("sarvam" %in% da) "sarvam" else da[1]
   expect_equal(e$META_DEFAULT_PROVIDER, expected)

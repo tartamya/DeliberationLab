@@ -235,13 +235,19 @@ debate_quality <- function(history, kg) {
   e_contra <- erel("Contradicts") + erel("Rejects")
   e_dev    <- erel("Extends") + erel("Refines")
 
-  tot   <- function(field) sum(vapply(mods, function(m) length(unlist(m[[field]])), numeric(1)))
+  # Entries, not fields: a fallacy the moderator returned as {type, agent, quote,
+  # why} is ONE fallacy (mod_count(), R/moderator.R). length(unlist()) counted it
+  # four times -- the debate-mode study, 31 Dec 2026.
+  tot   <- function(field) sum(vapply(mods, function(m) mod_count(m[[field]]), numeric(1)))
   n_disagree <- tot("disagreements"); n_newhyp <- tot("new_hypotheses")
   # Fallacies: per round, the free-text list or the checked reasoning flags
   # (R/argument_check.R), whichever is longer -- models given the typed field
   # often leave the free-text one empty, and counting only that would score a
   # flawed round as flawless. Not the sum: the two usually name the same flaws.
-  n_fallacy <- sum(vapply(mods, function(m) max(length(unlist(m$fallacies)), length(m$argument_issues %||% list())), numeric(1)))
+  n_fallacy <- sum(vapply(mods, function(m) max(mod_count(m$fallacies), length(m$argument_issues %||% list())), numeric(1)))
+  # Turns that produced text: the unit for the per-turn rates below.
+  n_turns <- max(1, sum(vapply(history, function(h) !isFALSE(h$ok) && nzchar(trimws(as.character(h$text %||% "")[1])), logical(1))))
+  turns_txt <- paste0(n_turns, if (n_turns == 1) " turn" else " turns")
   # Robust scalar-numeric: moderators may emit confidence as 70, "70" or "70%".
   num1 <- function(x) suppressWarnings(as.numeric(gsub("[^0-9.]", "", as.character((x %||% NA)[1]))))
   confs <- vapply(mods, function(m) num1(m$group_confidence_pct), numeric(1))
@@ -256,9 +262,21 @@ debate_quality <- function(history, kg) {
     length(intersect(unique(kg$edges$to[kg$edges$relation %in% c("Contradicts", "Rejects")]), claim_ids)) else 0
   s_eng <- clamp(100 * (challenged / max(1, n_claim)) / 0.5)               # claims challenged
   if (s_eng == 0 && n_disagree > 0) s_eng <- 25                           # partial credit
-  s_con <- clamp(100 * (ne / max(1, nn)) / 1.0)                           # edges per node
-  s_rea <- clamp(100 * (1 - n_fallacy / max(1, n_claim + n_counter)))     # inverse fallacy rate
-  s_prod <- clamp(100 * ((n_newhyp + e_dev) / max(1, length(mods))) / 1.5) # new/refined ideas per round
+  # Calibration (the debate-mode study, 31 Dec 2026: 32 debates, every mode at 3
+  # and 5 rounds). The old scales read High in all 32 for connectivity and idea
+  # productivity, and measured reasoning against graph claims -- a different
+  # unit, which also marked a debate down merely for being longer.
+  # Connectivity: a bare tree has about one link per node, so 1.0 scores the
+  # middle (50) and 1.5 scores 100. (Study: 0.71 to 1.20, median 0.96.)
+  s_con <- clamp(100 * (ne / max(1, nn) - 0.5))
+  # Reasoning integrity: flagged fallacies per turn; one per turn scores 0.
+  # High below one flagged fallacy in three turns, Low above two in three. (Study: 0 to 1.08 per turn.)
+  s_rea <- clamp(100 * (1 - n_fallacy / n_turns))
+  # Idea productivity: ideas built on (Extends / Refines links) per turn; 1.2 per
+  # turn scores 100. The moderator's new-hypotheses list is reported but not
+  # scored: it lists about one per turn in almost every debate, whatever happens.
+  # (Study: 0.35 to 1.42 links per turn.)
+  s_prod <- clamp(100 * (e_dev / n_turns) / 1.2)
 
   scores <- c(s_evi, s_eng, s_con, s_rea, s_prod)
   index  <- round(mean(scores))
@@ -269,7 +287,7 @@ debate_quality <- function(history, kg) {
   # Coleman debate, 28 Dec 2026: "Robust -- 80/100" with 20 fallacies and no
   # properly sourced citation). The index itself is unchanged.
   cs0 <- citation_summary(history)
-  cap <- c(if (s_rea < 34) sprintf("low reasoning integrity (%d fallacies flagged)", n_fallacy),
+  cap <- c(if (s_rea < 34) sprintf("low reasoning integrity (%d fallacies flagged in %s)", n_fallacy, turns_txt),
            if (isTRUE(cs0$suspect > 0) && !isTRUE(cs0$sourced > 0)) "no properly sourced citation")
   if (length(cap) && identical(label, "Robust")) label <- "Moderate"
   if (length(cap) == 2 && identical(label, "Moderate")) label <- "Shallow"
@@ -281,9 +299,9 @@ debate_quality <- function(history, kg) {
   dims <- list(
     list(name = "Evidence grounding",   band = band(s_evi),  raw = sprintf("%d evidence / %d claims", n_evi, n_claim)),
     list(name = "Critical engagement",  band = band(s_eng),  raw = sprintf("%d of %d claims challenged", challenged, n_claim)),
-    list(name = "Argument connectivity",band = band(s_con),  raw = sprintf("%.1f edges/node", ne / max(1, nn))),
-    list(name = "Reasoning integrity",  band = band(s_rea),  raw = sprintf("%d fallacies flagged", n_fallacy)),
-    list(name = "Idea productivity",    band = band(s_prod), raw = sprintf("%d new + %d refined", n_newhyp, e_dev)))
+    list(name = "Argument connectivity",band = band(s_con),  raw = sprintf("%.2f links per node", ne / max(1, nn))),
+    list(name = "Reasoning integrity",  band = band(s_rea),  raw = sprintf("%d fallacies flagged in %s", n_fallacy, turns_txt)),
+    list(name = "Idea productivity",    band = band(s_prod), raw = sprintf("%d ideas built on in %s (%d new hypotheses listed)", e_dev, turns_txt, n_newhyp)))
   # Citation integrity rides along rather than folding into the index: a run
   # can score High on evidence grounding while its citations are unsourced,
   # and averaging the two would hide exactly that. Reported side by side so

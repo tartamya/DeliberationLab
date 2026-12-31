@@ -63,7 +63,9 @@ moderator_call <- function(cfg, topic, round_texts, round_number, provider_id, a
   # unparseable reply.
   r <- llm_json(cfg, provider_id, list(list(role = "user", content = prompt)),
                 api_key, max_tokens = META_MAX_TOKENS, temperature = 0.2, use_cache = use_cache,
-                fallbacks = fallbacks, model = model, purpose = "moderation")
+                fallbacks = fallbacks, model = model, purpose = "moderation",
+                # a reply with none of these is a fragment of the record (e.g. its nodes array): retried, never kept
+                required = c("agreements", "disagreements", "fallacies", "new_hypotheses", "nodes", "edges", "group_confidence_pct"))
   meta <- list(usage = r$usage, model = r$model, cached = r$cached, provider = r$provider,
                failovers = r$failovers)   # why any earlier provider was passed over
   if (!isTRUE(r$ok)) {
@@ -106,8 +108,45 @@ moderator_call <- function(cfg, topic, round_texts, round_number, provider_id, a
   if (is.na(hit)) x else vocab[hit]
 }
 
+# One readable string for an entry of a moderator list field. The schema asks
+# for strings, but models sometimes return small objects: Mistral returned each
+# fallacy as {type, agent, quote, why} (the debate-mode study, 31 Dec 2026).
+# unlist() turns such an entry into four items, so the scorecard counted every
+# fallacy four times and the transcript printed its parts as separate items.
+# Every reader of these fields counts and prints through mod_items().
+mod_item_text <- function(x) {
+  if (is.null(x)) return("")
+  flat <- function(v) trimws(paste(as.character(unlist(v, use.names = FALSE)), collapse = " "))
+  if (!is.list(x)) return(flat(x))
+  f <- function(k) flat(x[[k]])
+  if (any(c("agent", "quote", "why", "reason", "explanation") %in% names(x))) {
+    ty <- f("type"); if (grepl("^[0-9]+$", ty)) ty <- ""          # a bare code number tells a reader nothing
+    who <- f("agent"); q <- f("quote")
+    why <- if (nzchar(f("why"))) f("why") else if (nzchar(f("reason"))) f("reason") else f("explanation")
+    lead <- paste0(if (nzchar(ty)) paste0(ty, ": ") else "", if (nzchar(who)) paste0(who, if (nzchar(q)) ": " else "") else "",
+                   if (nzchar(q)) paste0("\"", q, "\"") else "")
+    s <- if (nzchar(lead) && nzchar(why)) paste0(lead, " (", why, ")") else paste0(lead, why)
+    if (nzchar(trimws(s))) return(trimws(s))
+  }
+  vals <- vapply(x, flat, "")
+  paste(vals[nzchar(vals)], collapse = " -- ")
+}
+#' The entries of a moderator list field as strings, one per entry (empty ones dropped).
+mod_items <- function(x) {
+  if (is.null(x) || !length(x)) return(character(0))
+  if (!is.list(x)) x <- as.list(x)
+  v <- vapply(x, mod_item_text, "")
+  v[nzchar(trimws(v))]
+}
+#' How many entries a moderator list field has (an object entry counts once).
+mod_count <- function(x) length(mod_items(x))
+.MOD_TEXT_LISTS <- c("agreements", "disagreements", "evidence_used", "fallacies", "new_hypotheses")
+
 canonicalize_extraction <- function(data) {
   if (!is.list(data)) return(data)
+  # Object entries in the string-list fields become one string each.
+  for (k in intersect(.MOD_TEXT_LISTS, names(data)))
+    if (is.list(data[[k]]) && any(vapply(data[[k]], is.list, NA))) data[[k]] <- as.list(mod_items(data[[k]]))
   if (is.list(data$nodes) && length(data$nodes) > 0)
     data$nodes <- lapply(data$nodes, function(n) {
       if (is.list(n) && !is.null(n$type)) n$type <- .canon_token(n$type, .KG_NODE_TYPES)
