@@ -111,7 +111,7 @@ BAD_SYNTH <- paste0('{"consensus": "Pilot "first", then decide", "minority_repor
                     '{"option": "Citywide", "pros": "p", "cons": "c", "verdict": "Rejected"}], "final_output": "Pilot plan"}')
 GOOD_SYNTH <- paste0('{"consensus": "Pilot first, then decide", "minority_report": "None.", "open_questions": ["q"], ',
                      '"confidence_interval": "70-80%", "recommendations": ["r"], "future_experiments": [], ',
-                     '"decision_matrix": [{"option": "Pilot", "pros": "p", "cons": "c", "verdict": "Adopted"}], "final_output": "Pilot plan", "resolution_type": "resolved_with_tradeoffs", "resolution_reason": "A pilot with gates."}')
+                     '"decision_matrix": [{"option": "Pilot", "pros": "p", "cons": "c", "verdict": "Adopted"}], "final_output": "Pilot plan", "resolution_type": "resolved_with_tradeoffs", "resolution_reason": "A pilot with gates.", "verdict": "yes_with_conditions", "verdict_reason": "Only as a pilot."}')
 
 test_that("an object that cannot be parsed or mended does not yield the array inside it", {
   expect_null(parse_json_response(BAD_SYNTH))                                   # was the decision_matrix array

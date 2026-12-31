@@ -379,6 +379,39 @@ Planner's topic, including a loaded debate or a topic sent from the Problem, Top
 Invention tab. Past two lines the full topic is in the tooltip; with no topic, the band says
 where to set one.
 
+## Verdict and replicates (Consensus tab)
+
+From the combined study report *What Shapes a Debate?* (31 Dec 2026): across 47 debates the
+**substance** of the recommendation held, while the **verdict label** did not -- an identical
+rerun changed it in four modes of five. Two features follow (`R/resolution_check.R`, `R/replicates.R`).
+
+- **Verdict.** Every synthesis now answers the question on a fixed scale -- *Yes*, *Yes, with
+  conditions*, *Partly / limited*, *Not now*, *No*, or *No single answer* -- with a one-sentence
+  reason. It heads the Resolution section (app, PDF, text). A reply without one is asked for it
+  alone; one off the scale, or at odds with the resolution type, is flagged. The resolution type
+  (how far the question was settled) is kept: the two answer different questions.
+- **Replicates** (Consensus > Replicates): run the same debate 1-4 more times and compare. The
+  repeats use the app's own loop and synthesis, so each follows exactly the same procedure
+  (blind round, digest, checks, compression, failover). The page shows each run's verdict,
+  resolution, confidence, dissent and cost; the verdict's agreement in one line; and the
+  recommendations found in **every** run (the robust core), in most, in some, and in **one run
+  only** (may be chance), plus the dissents. One AI call (the meta provider) groups items that
+  say the same thing; which runs each group came from is counted in code from the item ids, never
+  taken from the model. If that call fails, items are grouped by shared words, and the page says so.
+- **This debate stays as it was.** Run 1 is the debate on screen. Before the repeats its state --
+  transcript, graph, consensus, claim adjudication, root causes, hypotheses, options, decisions --
+  is put aside, and afterwards put back. The repeats' calls stay on the session's meter (each
+  under its own debate id) and in the permanent ledger. Replicates are saved with the debate,
+  go into the Consensus PDF and text, and are cleared by a new run of the debate.
+- **Guards.** Refused without a consensus, while a deliberation or background job runs, or when
+  the topic box or the Rounds setting no longer match the debate (the repeats would not be the
+  same debate). Stop ends the current repeat after its turn; finished repeats are still compared.
+  The Run button and loading or clearing a debate wait for replicates to end.
+- **Cost.** Each repeat costs about what the debate cost; the page shows the estimate first.
+
+Tests: `test-replicates.R` (stubbed models: the whole flow in the server, stopping, guards,
+save and reload) and the verdict cases in `test-resolution.R` and `test-tme-quality.R`.
+
 ## Project status (Home tab)
 
 The Home tab's **Project status** card shows where the current project stands, one

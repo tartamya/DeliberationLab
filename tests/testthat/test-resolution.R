@@ -25,7 +25,7 @@ rs_prob <- function(shape = "trade_off", stale = FALSE) {
 }
 RS_GOOD <- list(consensus = "Do both in stages.", minority_report = "Farmers prefer recharge.", open_questions = list("Yield in drought?"),
                 recommendations = list("Stage the reservoir."), decision_matrix = list(list(option = "Reservoir", pros = "p", cons = "c", verdict = "v")),
-                final_output = "", resolution_type = "resolved_with_tradeoffs", resolution_reason = "Staging wins, at a cost to farmers.",
+                final_output = "", resolution_type = "resolved_with_tradeoffs", resolution_reason = "Staging wins, at a cost to farmers.", verdict = "yes_with_conditions", verdict_reason = "Build the reservoir in stages.",
                 criteria_assessment = list(list(n = 1, verdict = "meets", reason = "Storage covers dry years."),
                                            list(n = 2, verdict = "partly", reason = "Tariffs rise about 12%.")),
                 required_outputs = list(list(n = 1, addressed = TRUE, where = "decision_matrix"),
@@ -63,7 +63,7 @@ test_that("the prompt: the five outcomes always; criteria and outputs numbered w
   r0 <- resolution_prompt(NULL)
   expect_match(r0$block, "no single defensible solution", fixed = TRUE)
   expect_match(r0$block, "\"insufficient_evidence\"", fixed = TRUE)
-  expect_equal(r0$fields, ', "resolution_type": string, "resolution_reason": string')
+  expect_equal(r0$fields, ', "resolution_type": string, "resolution_reason": string, "verdict": string, "verdict_reason": string')
   r1 <- resolution_prompt(resolution_context(rs_prob()))
   expect_match(r1$block, "1. Reliable supply", fixed = TRUE); expect_match(r1$block, "2. Who gains and who loses (Stakeholder analysis)", fixed = TRUE)
   expect_match(r1$fields, "criteria_assessment", fixed = TRUE); expect_match(r1$fields, "required_outputs", fixed = TRUE)
@@ -119,7 +119,7 @@ test_that("the audit: each check", {
   expect_match(w(o2), "section that is empty: An options-by-criteria matrix with weights (decision_matrix)", fixed = TRUE)
   expect_match(resolution_html(list(resolution_audit = resolution_audit(o2, ctx))), "Decision matrix (empty)", fixed = TRUE)
   expect_equal(res_where_label("final output and minority_report"), "Final output and Minority report")
-  bare <- resolution_audit(list(resolution_type = "resolved"))                           # not from the Problem tab
+  bare <- resolution_audit(list(resolution_type = "resolved", verdict = "yes"))                           # not from the Problem tab
   expect_length(bare$flags, 0); expect_false(bare$from_problem)
   expect_match(resolution_html(list(resolution_audit = bare)), "Not checked against a Problem tab definition", fixed = TRUE)
 })
@@ -235,8 +235,8 @@ test_that("phase 3b: the sixth outcome, and the categories' usual outcomes as no
   expect_equal(rf$type, "reframed"); expect_false(rf$no_single)
   expect_match(paste(resolution_warnings(rf), collapse = " "), "does not state the better question")
   expect_true(any(grepl("unusual for Objective and value conflicts", vapply(rf$flags, `[[`, "", "text"), fixed = TRUE)))
-  expect_equal(resolution_audit(list(resolution_type = "reframed", final_output = "Ask instead: ..."), list())$flags, list())
-  vd <- resolution_audit(list(resolution_type = "value_disagreement", minority_report = "m"), ctx)
+  expect_equal(resolution_audit(list(resolution_type = "reframed", final_output = "Ask instead: ...", verdict = "no_single_answer"), list())$flags, list())
+  vd <- resolution_audit(list(resolution_type = "value_disagreement", minority_report = "m", verdict = "no_single_answer"), ctx)
   expect_length(vd$flags, 0)
   expect_match(resolution_html(list(resolution_audit = rf)), "#6A3D9A", fixed = TRUE)
 })

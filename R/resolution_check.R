@@ -26,6 +26,38 @@ RES_TYPES <- c(resolved = "Resolved",
                insufficient_evidence = "Insufficient evidence",
                reframed = "Question reframed")          # phase 3b: the honest answer may be a better question
 RES_NO_SINGLE <- c("value_disagreement", "underdetermined", "insufficient_evidence")
+# The VERDICT answers the question itself, on a fixed scale; the resolution type
+# above says how far it was settled. The two studies of 31 Dec 2026 coded every
+# synthesis's verdict by hand, because the resolution type read "resolved with
+# trade-offs" in all 32 debates and the answer itself was only in prose. A fixed
+# field lets the app compare runs (R/replicates.R) without anyone reading them.
+VERDICTS <- c(yes = "Yes", yes_with_conditions = "Yes, with conditions", partial = "Partly / limited",
+              not_now = "Not now", no = "No", no_single_answer = "No single answer")
+VERDICT_HELP <- c(yes = "do it, or the proposition holds, as posed",
+                  yes_with_conditions = "yes, but only with the conditions stated",
+                  partial = "only in a limited or partial form",
+                  not_now = "not on present evidence: prepare or gather evidence first, then decide",
+                  no = "do not, or the proposition does not hold",
+                  no_single_answer = "the question is open-ended, or no single answer is defensible")
+# Words models use for each value; anything else is left unrecognised (and flagged).
+.VERDICT_SYNONYMS <- list(
+  yes = c("yes", "go", "adopt", "approve", "accept", "support", "proceed", "do_it", "affirmative", "true", "holds"),
+  yes_with_conditions = c("yes_with_conditions", "yes_conditionally", "conditional_yes", "conditional", "yes_conditional",
+                          "go_with_conditions", "gated", "yes_but", "qualified_yes", "conditionally"),
+  partial = c("partial", "partly", "limited", "limited_yes", "partially", "narrow", "in_part", "some"),
+  not_now = c("not_now", "not_yet", "defer", "deferred", "postpone", "wait", "later", "not_at_present", "hold"),
+  no = c("no", "reject", "oppose", "do_not", "dont", "negative", "false", "decline"),
+  no_single_answer = c("no_single_answer", "no_single", "none", "no_verdict", "open", "not_applicable", "n_a", "na",
+                       "undecided", "split", "mixed", "it_depends", "depends"))
+#' A model's verdict as one of names(VERDICTS), or "" when it is none of them.
+verdict_norm <- function(x) {
+  v <- gsub("^_+|_+$", "", gsub("[^a-z0-9]+", "_", tolower(.cae_join(x))))
+  if (!nzchar(v)) return("")
+  if (v %in% names(VERDICTS)) return(v)
+  for (k in names(.VERDICT_SYNONYMS)) if (v %in% .VERDICT_SYNONYMS[[k]]) return(k)
+  ""
+}
+verdict_label <- function(v) if (nzchar(v %||% "") && v %in% names(VERDICTS)) VERDICTS[[v]] else "Not given"
 RES_VERDICTS <- c(meets = "Expected to meet", partly = "Partly", fails = "Not expected to meet", unknown = "Cannot tell")
 # The consensus fields a "where" may name.
 RES_FIELDS <- c("consensus", "minority_report", "open_questions", "confidence_interval", "recommendations",
@@ -56,8 +88,12 @@ resolution_prompt <- function(ctx = NULL) {
     "in final_output.\n",
     "\"value_disagreement\", \"underdetermined\" and \"insufficient_evidence\" mean there is no single defensible solution. ",
     "That is a valid, honest finding, not a failure, and so is \"reframed\": report them when true, even if the objective, ",
-    "the moderator or the panel pushed for agreement. Give the reason in \"resolution_reason\" (2-4 sentences).\n")
-  fields <- ', "resolution_type": string, "resolution_reason": string'
+    "the moderator or the panel pushed for agreement. Give the reason in \"resolution_reason\" (2-4 sentences).\n",
+    "VERDICT: Answer the question itself in \"verdict\" as exactly one of:\n",
+    paste0("- \"", names(VERDICTS), "\": ", VERDICT_HELP, ".\n", collapse = ""),
+    "Give the reason in one sentence in \"verdict_reason\". The verdict must agree with the consensus statement: ",
+    "a consensus that recommends a pilot under conditions is \"yes_with_conditions\" or \"partial\", not \"yes\".\n")
+  fields <- ', "resolution_type": string, "resolution_reason": string, "verdict": string, "verdict_reason": string'
   if (length(ctx$criteria)) {
     block <- paste0(block, "SUCCESS CRITERIA (agreed on the Problem tab). For each, judge whether the recommended course, ",
                     "if carried out, would meet it. In \"criteria_assessment\" give its number n, a verdict -- \"meets\", ",
@@ -120,6 +156,14 @@ resolution_audit <- function(con, ctx = NULL, claim_audit = NULL) {
   type <- .res_type(con$resolution_type)
   flags <- list(); flag <- function(level, text) flags[[length(flags) + 1L]] <<- list(level = level, text = text)
   if (!nzchar(type)) flag("warn", "The synthesis did not say how far the question was resolved.")
+  # The verdict: given, one of the fixed values, and consistent with the resolution type.
+  v_raw <- .cae_join(con$verdict); verdict <- verdict_norm(v_raw)
+  if (!nzchar(v_raw)) flag("warn", "The synthesis gave no verdict (yes, yes with conditions, partly, not now, no, or no single answer).")
+  else if (!nzchar(verdict)) flag("warn", paste0("The verdict \"", v_raw, "\" is not one of the fixed values, so it cannot be compared with other runs."))
+  if (identical(verdict, "no_single_answer") && type %in% c("resolved", "resolved_with_tradeoffs"))
+    flag("warn", "The verdict says there is no single answer, but the resolution says the question was resolved. One of them is wrong.")
+  if (verdict %in% c("yes", "yes_with_conditions", "partial", "no") && type %in% RES_NO_SINGLE)
+    flag("note", "The verdict answers the question, though the resolution says no single defensible solution: read both reasons.")
   shape <- ctx$answer_shape %||% ""
   if (identical(shape, "disagreement") && type %in% c("resolved", "resolved_with_tradeoffs"))
     flag("warn", "The Problem tab expected a legitimate disagreement, but the verdict reports one answer. Check that the minority view was not overridden.")
@@ -163,7 +207,8 @@ resolution_audit <- function(con, ctx = NULL, claim_audit = NULL) {
   hollow <- Filter(function(x) x$addressed && x$empty_where, c(outs, rules))
   if (length(hollow)) flag("warn", paste0("Said to be covered in a section that is empty: ",
                                           paste(vapply(hollow, function(x) paste0(x$output %||% x$must_state, " (", x$where, ")"), ""), collapse = "; "), "."))
-  list(type = type, label = if (nzchar(type)) RES_TYPES[[type]] else "Not classified", no_single = type %in% RES_NO_SINGLE,
+  list(verdict = verdict, verdict_label = verdict_label(verdict), verdict_reason = .cae_join(con$verdict_reason),
+       type = type, label = if (nzchar(type)) RES_TYPES[[type]] else "Not classified", no_single = type %in% RES_NO_SINGLE,
        reason = .cae_join(con$resolution_reason), expected = shape, task_kind = ctx$task_kind %||% "",
        types = ctx$types %||% list(), criteria = crit, outputs = outs, rules = rules, flags = flags,
        from_problem = !is.null(ctx), at = Sys.time())
@@ -195,6 +240,19 @@ res_problem_line <- function(a) {
   "<table class='table table-sm dm'><tr><th>Required</th><th style='width:12%;white-space:nowrap;'>Covered</th><th style='width:24%;'>Where</th></tr>",
   .res_cover_rows(items, label_of, sub_of, e), "</table>") else ""
 
+# The verdict line (absent from audits made before the verdict existed).
+.verdict_html <- function(a, e = html_esc) {
+  if (is.null(a$verdict_label)) return("")
+  col <- if (identical(a$verdict, "no_single_answer") || !nzchar(a$verdict %||% "")) "#5B6B7A" else "#14284B"
+  paste0("<p class='verdict-line' style='font-size:1.05em;'><span style='display:inline-block;padding:2px 10px;border-radius:12px;background:", col,
+         ";color:#fff;font-weight:bold;'>Verdict: ", e(a$verdict_label), "</span>",
+         if (nzchar(a$verdict_reason %||% "")) paste0(" &nbsp;", e(a$verdict_reason)) else "", "</p>")
+}
+.verdict_text <- function(a) {
+  if (is.null(a$verdict_label)) return("")
+  paste0("## Verdict\n", a$verdict_label, if (nzchar(a$verdict_reason %||% "")) paste0(" -- ", a$verdict_reason) else "", "\n\n")
+}
+
 #' HTML for the consensus view and report ("" when the consensus has no audit).
 resolution_html <- function(con) {
   a <- con$resolution_audit; if (is.null(a)) return("")
@@ -209,7 +267,7 @@ resolution_html <- function(con) {
   rules <- .res_cover_table("<b>What this kind of problem requires</b> (from its diagnosed categories and types; where each is stated is as the synthesis says)",
                             a$rules, function(x) x$must_state, function(x) x$from, e)
   pl <- res_problem_line(a)
-  paste0("<div class='info-card can-break' style='border-left-color:", .res_accent(a), ";'><h5>Resolution</h5>",
+  paste0("<div class='info-card can-break' style='border-left-color:", .res_accent(a), ";'><h5>Resolution</h5>", .verdict_html(a, e),
          "<p><b>", e(.res_headline(a)), "</b></p>",
          if (nzchar(a$reason)) paste0("<p>", e(a$reason), "</p>") else "",
          if (nzchar(pl)) paste0("<p class='small text-muted'>", e(pl), "</p>") else "",
@@ -228,7 +286,7 @@ resolution_text <- function(con) {
   li <- function(x) paste0("  - ", x, collapse = "\n")
   cov <- function(x, what) paste0(what, ": ", if (x$addressed) paste0("covered", if (nzchar(x$where)) paste0(" in ", res_where_label(x$where), if (isTRUE(x$empty_where)) " (empty)" else "") else "") else "NOT covered")
   pl <- res_problem_line(a)
-  paste0("## Resolution\n", .res_headline(a), "\n",
+  paste0(.verdict_text(a), "## Resolution\n", .res_headline(a), "\n",
          if (nzchar(a$reason)) paste0(a$reason, "\n") else "",
          if (nzchar(pl)) paste0(pl, "\n") else "",
          if (nzchar(a$expected %||% "") && exists("PST_SHAPES") && a$expected %in% names(PST_SHAPES)) paste0("The Problem tab expected: ", PST_SHAPES[[a$expected]], ".\n") else "",

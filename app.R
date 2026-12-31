@@ -55,7 +55,7 @@ for (f in c("config_loader.R", "llm_api.R", "prompt_templates.R", "planner.R",
             "synthesis_engine.R", "integrity.R", "memory.R", "ui_helpers.R", "reports.R",
             "topic_finder.R", "issue_map.R", "workbench.R",
             "claim_registry.R", "evidence_grader.R", "claim_adjudicator.R", "methodology_auditor.R", "invention_engine.R", "bg_jobs.R",
-            "speech.R", "ui_prefs.R", "usage_ledger.R", "timings.R", "desktop.R", "rca_engine.R", "hypothesis_engine.R", "decision_log.R", "solution_evaluator.R", "problem_engine.R", "problem_structure.R", "resolution_check.R", "argument_check.R", "tme_registry.R", "tme_recovery.R", "tme_estimate.R", "tme_quality.R", "tme_budget.R", "tme_dashboard.R", "tme_compress.R", "argument_map.R", "amap_cards.R", "project_status.R", "settings_snapshot.R", "billing.R", "provider_credits.R")) {
+            "speech.R", "ui_prefs.R", "usage_ledger.R", "timings.R", "desktop.R", "rca_engine.R", "hypothesis_engine.R", "decision_log.R", "solution_evaluator.R", "problem_engine.R", "problem_structure.R", "resolution_check.R", "replicates.R", "argument_check.R", "tme_registry.R", "tme_recovery.R", "tme_estimate.R", "tme_quality.R", "tme_budget.R", "tme_dashboard.R", "tme_compress.R", "argument_map.R", "amap_cards.R", "project_status.R", "settings_snapshot.R", "billing.R", "provider_credits.R")) {
   # local = TRUE sources into THIS (the app's) environment. Under runApp the
   # app body runs in its own env, not globalenv -- so sourcing modules/secrets
   # here (rather than into globalenv with local = FALSE) is what lets
@@ -971,6 +971,22 @@ ui <- page_navbar(
         uiOutput("debate_quality_card"),
         uiOutput("consensus_view")
       ),
+      # Repeat runs (R/replicates.R): the same debate run again by the app's own loop and
+      # synthesis, and what the runs agree on. The studies of 31 Dec 2026 found a single
+      # verdict label unreliable (an identical rerun changed it in four modes of five).
+      nav_panel("Replicates", div(class = "claims-page",
+        p(class = "text-muted small",
+          "Runs this debate again, with the same plan, participants and settings, and compares the syntheses. ",
+          "A single debate is one sample: in our tests an identical rerun often changed the verdict while the substance held. ",
+          "What every run recommends is the robust core; what appears in one run only may be chance. ",
+          "This debate (run 1) is kept as it is, with any work done on it; the repeats are stored with it and go into the Consensus PDF."),
+        layout_columns(col_widths = c(3, 9),
+          numericInput("rep_n", "Extra runs", value = 2, min = 1, max = REP_MAX_EXTRA, step = 1),
+          uiOutput("rep_estimate")),
+        div(actionButton("run_replicates", "Run replicates", class = "btn-primary", icon = icon("clone")),
+            actionButton("stop_replicates", "Stop", class = "btn-outline-danger", icon = icon("stop"))),
+        uiOutput("rep_progress"),
+        uiOutput("rep_view"))),
       # The page sits in a fillable card (navset_card_underline). Left as fill
       # items, its parts -- the claims table above all -- were squeezed to the
       # height they had before adjudication, and once the claims arrived the table
@@ -3791,6 +3807,7 @@ server <- function(input, output, session) {
     # the id this debate now takes, and stay in its record (the user's choice,
     # 2026-12-22). The permanent ledger (usage/) keeps every call regardless.
     rv$history <- list(); rv$kg <- empty_kg(); rv$analytics <- NULL; rv$consensus <- NULL
+    if (!isTRUE(repl$active)) rv$replicates <- NULL   # replicates belong to the previous debate (a replicate run keeps them)
     rv$cae <- NULL   # claim adjudication belongs to the previous debate
     rv$rca <- NULL; rv$rca_edit <- NULL                   # ... and so do its effects and root causes
     rv$rca_sel_ids <- character(0); rv$rca_focus <- NULL  # (EFF-01 of the next debate is another effect)
@@ -4321,6 +4338,7 @@ server <- function(input, output, session) {
     session$sendCustomMessage("set_disabled", list(ids = list("run_consensus"), disabled = !isTRUE(consensus_gate()$ok)))
   })
   handle_run_click <- function(source) {
+    if (isTRUE(repl$active)) { showNotification("Replicates are running. Stop them on the Consensus tab (Replicates) first.", type = "warning"); return(invisible()) }
     g <- delib_gate()
     if (!isTRUE(rv$running) && !g$ok) {
       log_event("WARN", paste0("Run deliberation clicked (", source, ") before the steps it needs: ", paste(g$missing, collapse = "; "), " -- not started."))
@@ -4724,6 +4742,11 @@ server <- function(input, output, session) {
       announce(paste("The consensus is not available yet.", cg$why))
       return()
     }
+    generate_consensus()
+  })
+  # The synthesis itself: used by Generate Consensus and by the replicate runs (R/replicates.R).
+  # TRUE when a consensus was produced.
+  generate_consensus <- function() {
     res_ctx <- resolution_context_for(rv$prob, input$topic, input$problem_details, cfg)
     # Compression (R/tme_compress.R): a transcript too long for the consensus has
     # its older turns summarised -- each checked in code, the original kept where
@@ -4823,6 +4846,154 @@ server <- function(input, output, session) {
     cnote <- if (length(res$recovery$kind) && exists("tme_recovery_note", mode = "function")) tme_recovery_note(res$recovery) else ""
     if (nzchar(cnote)) log_event(attr(cnote, "level") %||% "INFO", paste0("Consensus: ", cnote))
     log_usage("consensus", res$provider %||% input$meta_provider, res$model, res$usage, res$cached)
+    isTRUE(res$ok)
+  }
+
+  # ---- Replicates (R/replicates.R) -------------------------------------------------
+  # The same debate run again by the app's own loop (start_run) and synthesis
+  # (generate_consensus), so every repeat follows exactly the same procedure. The
+  # original run's state -- and any work done on it -- is put aside first and put
+  # back afterwards; the repeats are kept in rv$replicates and saved with the debate.
+  repl <- reactiveValues(active = FALSE, target = 0L, runs = list(), base = NULL, cancel = FALSE, phase = "", stage = "", settings = NULL, usage = list())
+  rep_env <- new.env()   # the overall progress bar in the corner (a shiny::Progress, not reactive)
+  # How far the whole set has got: finished repeats plus the share of the current one
+  # (its turns, then its synthesis). Reactive: it follows the turns as they arrive.
+  rep_fraction <- function() {
+    reps <- max(1L, repl$target - 1L); done <- max(0L, length(repl$runs) - 1L)
+    expected <- max(1, length(rv$agents) * suppressWarnings(as.numeric(input$n_rounds %||% 1)), na.rm = TRUE)
+    turns <- if (identical(repl$stage, "deliberating")) min(length(rv$history), expected) else expected
+    f <- switch(repl$stage, deliberating = 0.9 * turns / expected, synthesising = 0.95, comparing = 1, 0)
+    overall <- if (identical(repl$stage, "comparing")) 0.99 else min(0.99, (done + f) / reps)
+    label <- if (identical(repl$stage, "comparing")) "comparing the runs"
+             else sprintf("repeat %d of %d -- %s", min(done + 1L, reps), reps,
+                          if (identical(repl$stage, "synthesising")) "synthesising" else sprintf("turn %d of %d", as.integer(turns), as.integer(expected)))
+    list(overall = overall, label = label)
+  }
+  rep_take_state <- function() isolate(setNames(lapply(REP_STATE_FIELDS, function(k) rv[[k]]), REP_STATE_FIELDS))
+  rep_put_state <- function(s) for (k in names(s)) rv[[k]] <- s[[k]]
+  rep_record_now <- function(label) isolate(rep_run_record(label, rv$history, rv$consensus, rv$usage_log, rv$debate_id, rv$agents))
+  rep_settings_now <- function() isolate(list(mode = input$mode %||% "", rounds = input$n_rounds, moderator = input$moderator %||% "",
+    objective = input$objective %||% "", meta = paste0(input$meta_provider %||% "", " / ", meta_model() %||% "default"),
+    seats = vapply(rv$agents, function(a) paste0(a$name %||% "?", "@", a$provider %||% "?"), "")))
+  rep_busy_job <- function() { k <- Filter(job_running, c("cae", "rca", "hyp", "opt", "inv", "prob", "tf")); if (length(k)) k[1] else "" }
+  observeEvent(input$run_replicates, {
+    if (isTRUE(repl$active)) return(showNotification("Replicates are already running.", type = "warning"))
+    if (isTRUE(rv$running)) return(step_block("A deliberation is running. Wait for it to finish, or stop it, before running replicates."))
+    if (is.null(rv$consensus) || !length(rv$history))
+      return(step_block("The repeats are compared with this debate's consensus: run the deliberation and generate the consensus first.",
+                        c(DELIB_STEPS, "Consensus tab: Generate Consensus.")))
+    if (nzchar(rep_busy_job())) return(step_block("A background job is running for this debate. Wait for it to finish, or stop it, before running replicates."))
+    # The repeats must be the same debate: the topic box and the number of rounds as this run had them.
+    wt <- trimws(rv$work_topic %||% "")
+    if (nzchar(wt) && !identical(trimws(input$topic %||% ""), wt))
+      return(step_block(paste0("The topic box no longer matches this debate's topic (\"", wt, "\"). Put it back before running replicates, so that the repeats are the same debate.")))
+    ran <- max(vapply(rv$history, function(h) suppressWarnings(as.numeric(h$round %||% 0)), 0), na.rm = TRUE)
+    want <- suppressWarnings(as.numeric(input$n_rounds %||% NA))
+    if (!isTRUE(input$auto_stop) && is.finite(ran) && !is.na(want) && want != ran)
+      return(step_block(sprintf("This debate ran %d round%s, but the Rounds setting is now %d. Set it back to %d before running replicates, so that the repeats are the same debate.",
+                                as.integer(ran), if (ran == 1) "" else "s", as.integer(want), as.integer(ran))))
+    n <- suppressWarnings(as.integer(input$rep_n)); if (!length(n) || is.na(n) || n < 1) n <- 1L; n <- min(n, REP_MAX_EXTRA)
+    repl$base <- rep_take_state(); repl$usage <- list()
+    repl$runs <- list(rep_record_now("Run 1 (original)"))
+    repl$target <- n + 1L; repl$cancel <- FALSE; repl$settings <- rep_settings_now(); repl$active <- TRUE
+    rep_env$prog <- shiny::Progress$new(session, min = 0, max = 1); rep_env$prog$set(message = "Replicates", detail = "starting", value = 0)
+    log_event("INFO", sprintf("Replicates: %d more run%s of this debate started.", n, if (n == 1) "" else "s"))
+    rep_launch_next()
+  })
+  # Started by a later::later callback after each repeat, where there is NO reactive
+  # context: every read of a reactive value must be isolated, or Shiny stops the app
+  # ("Can't access reactive value 'running' outside of reactive consumer" -- found by
+  # the user, 31 Dec 2026; testServer runs callbacks in a reactive context, so the tests
+  # did not see it). The whole body is therefore inside isolate().
+  rep_launch_next <- function() isolate({
+    if (isTRUE(repl$cancel)) return(rep_finish("stopped"))
+    k <- length(repl$runs) + 1L
+    repl$phase <- sprintf("run %d of %d: deliberating", k, repl$target); repl$stage <- "deliberating"
+    start_run(sprintf("Replicate %d of %d", k, repl$target))
+    if (!isTRUE(rv$running)) rep_finish("the run could not start; see the Run log")
+  })
+  # A run has ended: synthesise it, keep it, and start the next or compare.
+  observeEvent(rv$running, {
+    if (!isTRUE(repl$active) || isTRUE(rv$running)) return()
+    k <- length(repl$runs) + 1L
+    if (isTRUE(rv$stop_requested) || isTRUE(repl$cancel)) return(rep_finish("stopped"))
+    if (!length(rv$history)) return(rep_finish(sprintf("run %d produced no turns", k)))
+    repl$phase <- sprintf("run %d of %d: synthesising", k, repl$target); repl$stage <- "synthesising"
+    ok <- tryCatch(generate_consensus(), error = function(e) { log_event("ERROR", paste("Replicate synthesis:", conditionMessage(e))); FALSE })
+    if (!isTRUE(ok) || is.null(rv$consensus)) return(rep_finish(sprintf("the synthesis of run %d failed", k)))
+    repl$usage <- c(repl$usage, Filter(function(r) identical(r$debate_id, rv$debate_id), rv$usage_log))
+    repl$runs <- c(repl$runs, list(rep_record_now(sprintf("Run %d", k))))
+    if (length(repl$runs) < repl$target && !isTRUE(repl$cancel))
+      later::later(function() if (!session_closed()) shiny::withReactiveDomain(session, isolate(rep_launch_next())), delay = 0)   # nothing more once the browser has gone
+    else rep_finish()
+  }, ignoreInit = TRUE)
+  # Compare the runs (two or more), put the original run back, keep the repeats' costs on the meter.
+  rep_finish <- function(aborted = "") {
+    isolate({
+      base <- repl$base; cur <- rv$debate_id
+      if (!is.null(base) && !identical(cur, base$debate_id) && !any(vapply(repl$usage, function(r) identical(r$debate_id, cur), NA)))
+        repl$usage <- c(repl$usage, Filter(function(r) identical(r$debate_id, cur), rv$usage_log))   # a stopped run's calls cost too
+      runs <- repl$runs; rep <- NULL; al <- NULL
+      if (length(runs) >= 2) {
+        repl$stage <- "comparing"
+        items <- rep_items(runs)
+        al <- withProgress(message = "Comparing the runs...", value = 0.5,
+                           rep_align(cfg, items, input$meta_provider, meta_key(), model = meta_model(), fallbacks = meta_fallbacks(input$meta_provider)))
+        if (!isTRUE(al$ok)) log_event("WARN", paste0("Replicates: the grouping call failed (", al$error %||% "?", "); items were grouped by shared words."))
+        themes <- rep_validate_themes(if (isTRUE(al$ok)) al$themes else rep_group_lexical(items), items)
+        rep <- list(runs = runs, agreement = replicate_agreement(runs, themes, method = if (isTRUE(al$ok)) "model" else "words"),
+                    settings = repl$settings, at = Sys.time(), aborted = aborted)
+      }
+      if (!is.null(base)) rep_put_state(base)
+      if (length(repl$usage)) rv$usage_log <- c(rv$usage_log, repl$usage)   # each under its own debate id
+      if (!is.null(al$usage)) log_usage("replicate comparison", al$provider %||% input$meta_provider, al$model, al$usage, FALSE)
+      if (!is.null(rep)) rv$replicates <- rep
+      n_done <- length(runs)
+      repl$active <- FALSE; repl$base <- NULL; repl$runs <- list(); repl$usage <- list(); repl$phase <- ""; repl$cancel <- FALSE; repl$stage <- ""
+      if (!is.null(rep_env$prog)) { try(rep_env$prog$close(), silent = TRUE); rep_env$prog <- NULL }
+      msg <- if (!is.null(rep)) sprintf("Replicates %s: %d runs compared.", if (nzchar(aborted)) paste0("stopped (", aborted, ")") else "done", n_done)
+             else sprintf("Replicates stopped (%s) before a repeat was finished; this debate is unchanged.", if (nzchar(aborted)) aborted else "no runs")
+      log_event(if (nzchar(aborted)) "WARN" else "INFO", msg)
+      showNotification(msg, type = if (nzchar(aborted)) "warning" else "message", duration = 10)
+      announce(msg)
+    })
+    go_tab("Consensus"); nav_select("consensus_pages", "Replicates")
+  }
+  observeEvent(input$stop_replicates, {
+    if (!isTRUE(repl$active)) return(showNotification("No replicates are running.", type = "message"))
+    repl$cancel <- TRUE
+    if (isTRUE(rv$running)) stop_click()
+  })
+  observe({
+    session$sendCustomMessage("set_disabled", list(ids = list("run_replicates"), disabled = isTRUE(repl$active) || isTRUE(rv$running)))
+    session$sendCustomMessage("set_disabled", list(ids = list("stop_replicates"), disabled = !isTRUE(repl$active)))
+  })
+  output$rep_estimate <- renderUI({
+    if (!length(rv$history) || is.null(rv$consensus)) return(p(class = "text-muted small", style = "margin-top:30px;", "Run the deliberation and generate its consensus first."))
+    n <- suppressWarnings(as.integer(input$rep_n)); if (!length(n) || is.na(n) || n < 1) n <- 1L; n <- min(n, REP_MAX_EXTRA)
+    cost <- rep_debate_cost(rv$usage_log, rv$debate_id); secs <- rep_debate_seconds(rv$usage_log, rv$debate_id)
+    p(class = "small", style = "margin-top:30px;",
+      if (cost > 0) sprintf("Each repeat costs about $%.3f, like this debate: %d more about $%.2f", cost, n, cost * n) else "This debate's cost is not on record; each repeat costs what the debate cost",
+      if (!is.na(secs)) sprintf(", and takes about %s each.", if (secs < 90) paste0(round(secs), " seconds") else paste0(round(secs / 60, 1), " minutes")) else ".",
+      " The app stays busy while they run.")
+  })
+  observe({
+    if (!isTRUE(repl$active) || is.null(rep_env$prog)) return()
+    p <- rep_fraction(); try(rep_env$prog$set(value = p$overall, message = "Replicates", detail = p$label), silent = TRUE)
+  })
+  output$rep_progress <- renderUI({
+    if (!isTRUE(repl$active)) return(NULL)
+    p <- rep_fraction(); pct <- round(100 * p$overall)
+    tags$div(class = "gate-box gate-run",
+      tags$div(style = "margin-bottom:6px;", icon("spinner"), " Replicates: ", p$label,
+               if (isTRUE(rv$running) && length(rv$current_speaker)) paste0(" (", rv$current_speaker, ")") else "", "."),
+      tags$div(class = "progress", style = "height:18px;",
+        tags$div(class = "progress-bar progress-bar-striped progress-bar-animated", role = "progressbar",
+                 style = sprintf("width:%d%%;", pct), `aria-valuenow` = pct, `aria-valuemin` = 0, `aria-valuemax` = 100, paste0(pct, "%"))))
+  })
+  output$rep_view <- renderUI({
+    if (is.null(rv$replicates)) return(p(class = "text-muted", style = "margin-top:10px;", "No replicates yet."))
+    HTML(replicate_html(rv$replicates))
   })
   # Coordinator line shown under the heading of every exported PDF.
   coord_meta <- function() {
@@ -5853,7 +6024,7 @@ server <- function(input, output, session) {
     if (is.null(rv$consensus)) { return(step_block("There is no consensus to copy yet.", c(DELIB_STEPS, "Consensus tab: Generate Consensus."))) }
     session$sendCustomMessage("clipboard_copy",
                               consensus_to_text(rv$consensus, input$topic, plan = consensus_plan(),
-                                                quality = dq(), plan_inputs = plan_inputs(), cae = rv$cae, kg = rv$kg))
+                                                quality = dq(), plan_inputs = plan_inputs(), cae = rv$cae, kg = rv$kg, replicates = rv$replicates))
     showNotification("Consensus copied to clipboard.", type = "message")
   })
   output$dl_consensus_pdf <- downloadHandler(
@@ -5878,9 +6049,9 @@ server <- function(input, output, session) {
       pdf_or_text(file,
         function() billed_html(consensus_html(input$topic, rv$consensus, meta = meta, plan = plan, kg_png = kg_png, quality = quality,
                                   synthesiser = identical(rv$plan$panel %||% "", "five_role"),
-                                  plan_inputs = if (is.null(plan)) NULL else plan_inputs(), cae = rv$cae, kg = rv$kg), "consensus"),
+                                  plan_inputs = if (is.null(plan)) NULL else plan_inputs(), cae = rv$cae, kg = rv$kg, replicates = rv$replicates), "consensus"),
         function() billed_text(consensus_to_text(rv$consensus, input$topic, plan = plan, quality = quality,
-                                     plan_inputs = if (is.null(plan)) NULL else plan_inputs(), cae = rv$cae, kg = rv$kg), "consensus"),
+                                     plan_inputs = if (is.null(plan)) NULL else plan_inputs(), cae = rv$cae, kg = rv$kg, replicates = rv$replicates), "consensus"),
         title = paste("Consensus:", input$topic), subtitle = meta, plain = isTRUE(rv$running))
       if (!is.null(kg_png)) unlink(kg_png)
     })
@@ -7842,6 +8013,7 @@ server <- function(input, output, session) {
       rca = rca_with_topic(rv$rca),   # the Root Cause tab: effects and their analyses, with its topic (NULL if none)
       hyp = rv$hyp, opt = rv$opt,     # the Hypotheses and Options tabs (plan steps 2-3; NULL if none)
       decisions = rv$decisions,       # the approval gates' decision log (R/decision_log.R)
+      replicates = rv$replicates,     # repeat runs and what they agree on (R/replicates.R; NULL if none)
       prob = prob_now(rv$prob), # the Problem tab: the problem definition (NULL if none), with answers typed in Clarify
       billing_requested_by = input$bill_requested_by %||% "",   # the client this debate's reports are for
       topic_source = rv$topic_source,   # where the topic came from (Home > Project status)
@@ -7909,10 +8081,10 @@ server <- function(input, output, session) {
     # -- consensus (if present) --
     if (!is.null(rv$consensus)) {
       cp <- tryCatch(consensus_plan(), error = function(e) NULL)
-      put("consensus.txt", writeLines(billed_text(consensus_to_text(rv$consensus, topic, plan = cp, cae = rv$cae, kg = rv$kg), "consensus"), fp("consensus.txt"), useBytes = TRUE))
+      put("consensus.txt", writeLines(billed_text(consensus_to_text(rv$consensus, topic, plan = cp, cae = rv$cae, kg = rv$kg, replicates = rv$replicates), "consensus"), fp("consensus.txt"), useBytes = TRUE))
       put("consensus.pdf", {
-        pdf_or_text(fp("consensus.pdf"), function() billed_html(consensus_html(topic, rv$consensus, meta = meta, plan = cp, cae = rv$cae, kg = rv$kg), "consensus"),
-                    function() billed_text(consensus_to_text(rv$consensus, topic, plan = cp, cae = rv$cae, kg = rv$kg), "consensus"),
+        pdf_or_text(fp("consensus.pdf"), function() billed_html(consensus_html(topic, rv$consensus, meta = meta, plan = cp, cae = rv$cae, kg = rv$kg, replicates = rv$replicates), "consensus"),
+                    function() billed_text(consensus_to_text(rv$consensus, topic, plan = cp, cae = rv$cae, kg = rv$kg, replicates = rv$replicates), "consensus"),
                     title = paste("Consensus:", topic), subtitle = meta, plain = isTRUE(rv$running))
       })
     }
@@ -8012,7 +8184,7 @@ server <- function(input, output, session) {
   observeEvent(input$btn_save_session2, do_save_session(input$session_name2))
 
   do_load_session <- function() {
-    if (isTRUE(rv$running)) {
+    if (isTRUE(rv$running) || isTRUE(repl$active)) {
       showNotification("Stop the running deliberation before loading a saved debate.", type = "warning"); return()
     }
     m <- sessions_meta(); sel <- input$sessions_table_rows_selected
@@ -8048,6 +8220,7 @@ server <- function(input, output, session) {
     rv$hyp <- if (hyp_present(state$hyp)) state$hyp else NULL      # none in debates saved before them
     rv$opt <- if (opt_present(state$opt)) state$opt else NULL
     rv$decisions <- if (is.list(state$decisions)) state$decisions else list()
+    rv$replicates <- if (length(state$replicates$runs)) state$replicates else NULL   # none in debates saved before them
     if (exists("hyp_bump", mode = "function")) { hyp_bump(); opt_bump() }
     rt <- trimws(if (rca_present(state$rca)) .cae_str(state$rca$topic) else "")   # its own topic, else the debate's
     if (!nzchar(rt)) rt <- trimws(state$topic %||% "")
@@ -8191,13 +8364,13 @@ server <- function(input, output, session) {
     showModal(fresh_modal(incoming = new_topic, keep_prob = keep_prob))
   }
   fresh_slate <- function(keep_prob = FALSE) {
-    if (isTRUE(rv$running)) { step_block("A deliberation is running. Stop it first, then start a new problem."); return(FALSE) }
+    if (isTRUE(rv$running) || isTRUE(repl$active)) { step_block("A deliberation is running. Stop it first, then start a new problem."); return(FALSE) }
     for (k in c("cae", "rca", "hyp", "opt", "inv", if (!keep_prob) "prob")) if (job_running(k)) job_cancel(k)
     old <- work_topic_now()
     rv$debate_token <- rv$debate_token + 1; rv$inv_token <- rv$inv_token + 1   # any late job result is discarded
     rv$plan <- NULL; rv$plan_msg <- NULL
     rv$agents <- default_agents(cfg, DEFAULT_ACTIVE); rv$roster_ready <- FALSE; rv$roster_stale <- FALSE
-    rv$history <- list(); rv$kg <- empty_kg(); rv$analytics <- NULL; rv$consensus <- NULL
+    rv$history <- list(); rv$kg <- empty_kg(); rv$analytics <- NULL; rv$consensus <- NULL; rv$replicates <- NULL
     rv$formatted_output <- ""; rv$current_speaker <- NULL; rv$gate_flash_until <- NULL; rv$loaded_providers <- NULL
     rv$usage_log <- list(); rv$tme_plan <- NULL; rv$tme_plan_args <- NULL; rv$tme_alerts <- list(); rv$tme_fired <- character(0)
     rv$debate_id <- NULL; rv$next_debate_id <- new_debate_id(); rv$work_topic <- NULL

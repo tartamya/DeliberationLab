@@ -60,13 +60,13 @@ test_that("a JSON reply with empty required fields gets one call for those field
 })
 
 test_that("the consensus asks for its essential fields, and says which turns are summaries", {
-  rec <- stub_net(function(body, n) oa_json(if (n == 1) '{"consensus": "c", "minority_report": "m", "recommendations": [], "final_output": "f", "resolution_type": "resolved"}'
+  rec <- stub_net(function(body, n) oa_json(if (n == 1) '{"consensus": "c", "minority_report": "m", "recommendations": [], "final_output": "f", "resolution_type": "resolved", "verdict": "yes"}'
                                             else '{"recommendations": ["r"]}'))
   r <- consensus_engine(CFG, "Water", "[Round 1] A:\nText\n", "mistral", "k", model = "mistral-small-latest", originals_note = "NOTE: turns T1 are summaries.\n")
   expect_true(r$ok); expect_equal(r$data$recommendations, list("r")); expect_true(r$quality$complete)
   p <- rec$bodies[[1]]$messages[[1]]$content
   expect_match(p, '"need_originals": [string]', fixed = TRUE); expect_match(p, "NOTE: turns T1 are summaries.", fixed = TRUE)
-  stub_net(function(body, n) oa_json('{"consensus": "c", "minority_report": "m", "recommendations": ["r"], "final_output": "f", "resolution_type": "partly resolved"}'))
+  stub_net(function(body, n) oa_json('{"consensus": "c", "minority_report": "m", "recommendations": ["r"], "final_output": "f", "resolution_type": "partly resolved", "verdict": "partial"}'))
   r2 <- consensus_engine(CFG, "Water", "x", "mistral", "k", model = "mistral-small-latest")
   expect_true(r2$quality$complete)
 })
@@ -174,10 +174,10 @@ test_that("the app compresses a long transcript for the consensus and honours a 
   })
 })
 
-test_that("the consensus always requires a resolution type (it is always asked for)", {
+test_that("the consensus always requires a resolution type and a verdict (both are always asked for)", {
   stub_net(function(body, n) oa_json('{"consensus": "c", "minority_report": "m", "recommendations": ["r"], "final_output": "f"}'))
   r <- consensus_engine(CFG, "Water", "x", "mistral", "k", model = "mistral-small-latest")
-  expect_false(r$quality$complete); expect_equal(r$quality$missing_fields, "resolution_type")
+  expect_false(r$quality$complete); expect_equal(r$quality$missing_fields, c("resolution_type", "verdict"))
 })
 
 test_that("a summary that rephrases a condition is sent back with the exact clauses to keep", {
