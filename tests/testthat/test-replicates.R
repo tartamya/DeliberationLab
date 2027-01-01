@@ -204,7 +204,7 @@ test_that("replicates: the debate runs again, the runs are compared, and the ori
     expect_true(isTRUE(repl$active))
     # the overall progress: a bar on the page and one in the corner, following the turns
     expect_false(is.null(rep_env$prog))
-    p0 <- rep_fraction(); expect_true(p0$overall >= 0 && p0$overall < 0.5); expect_match(p0$label, "^repeat 1 of 2 -- turn [0-3] of 4$")   # stubbed turns run at once
+    p0 <- rep_fraction(); expect_true(p0$overall >= 0 && p0$overall < 0.5); expect_equal(p0$label, "repeat 1 of 2 -- starting"); expect_false(isTRUE(rv$running))   # the bar shows before the first turn starts
     pg <- paste(as.character(output$rep_progress$html))
     expect_match(pg, "progress-bar", fixed = TRUE); expect_match(pg, "repeat 1 of 2", fixed = TRUE)
     pump_until(session, function() length(rv$history) >= 4 || identical(repl$stage, "synthesising") || length(repl$runs) > 1)
@@ -248,7 +248,7 @@ test_that("replicates: stopping keeps the original run and discards an unfinishe
     session$setInputs(run_discussion = 1); pump_until(session, function() !isTRUE(rv$running))
     session$setInputs(run_consensus = 1); session$flushReact()
     h1 <- rv$history; id1 <- rv$debate_id
-    session$setInputs(run_replicates = 1); expect_true(isTRUE(rv$running))
+    session$setInputs(run_replicates = 1); pump_until(session, function() isTRUE(rv$running)); expect_true(isTRUE(rv$running))
     session$setInputs(stop_replicates = 1)                      # stops after the current turn
     pump_until(session, function() !isTRUE(repl$active))
     expect_false(isTRUE(repl$active)); expect_null(rv$replicates)

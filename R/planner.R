@@ -52,10 +52,11 @@ plan_tidy <- function(plan) {
     e$role <- .plan_one(e$role, "Generalist Facilitator")
     if (!is.null(e$name)) e$name <- .plan_one(e$name)
     for (k in c("expertise", "reasoning", "evidence", "why")) e[[k]] <- .plan_text(e[[k]])
+    if (!is.null(e$dimension)) e$dimension <- .plan_one(e$dimension)   # the dimension-anchored panel: the dimension this expert owns
     e })
   for (k in c("recommended_mode", "recommended_moderator")) if (!is.null(plan[[k]])) plan[[k]] <- .plan_one(plan[[k]])
   for (k in c("rationale", "mode_rationale")) plan[[k]] <- .plan_text(plan[[k]])
-  for (k in c("debate_questions", "expected_agreements", "expected_controversies", "required_evidence"))
+  for (k in c("debate_questions", "expected_agreements", "expected_controversies", "required_evidence", "panel_notes"))
     plan[[k]] <- as.list(.cae_chr(plan[[k]]))
   plan
 }
@@ -213,6 +214,103 @@ planner_heuristic <- function(topic, cfg, n_agents_hint = NULL) {
   )
 }
 
+# ---- the dimension-anchored panel: one expert per dimension (the user's request, 1 Jan 2027) ----
+# Analytical diversity by design: every dimension the plan names has exactly one
+# owner, the experts are kept in the order of the dimensions, and no two of them
+# share a reasoning style. build_planner_messages_dimensions() (R/prompt_templates.R)
+# asks for this; the functions here make it true whatever the model returned.
+.DIM_PANEL_MAX <- 8L
+.dim_key <- function(x) trimws(gsub("[^[:alnum:]]+", " ", tolower(.cae_str(x))))
+# A configured reasoning style not yet taken (the given one if it is still free).
+.dim_free_style <- function(style, cfg, used) {
+  style <- .cae_str(style); used <- tolower(used)
+  if (nzchar(style) && !(tolower(style) %in% used)) return(style)
+  styles <- cfg_names(cfg$reasoning_styles); free <- styles[!(tolower(styles) %in% used)]
+  if (length(free)) free[1] else style
+}
+# A library expert for a dimension no one owns: a role from the dimension's recommended
+# categories (config/domains.json) not yet seated, else any unseated role, else a generalist.
+.dim_owner_for <- function(d, cfg, used_roles, used_styles) {
+  cd <- cfg_find(cfg$dimensions, d$name); cats <- unlist(cd$recommended_categories)
+  pool <- Filter(function(r) !(.cae_str(r$name) %in% used_roles) && !identical(r$category, "Epistemic"), cfg$roles %||% list())
+  hit <- Filter(function(r) .cae_str(r$category) %in% cats, pool)
+  r <- if (length(hit)) hit[[1]] else if (length(pool)) pool[[1]] else NULL
+  list(dimension = .cae_str(d$name), role = .cae_str(r$name %||% "Generalist Facilitator"),
+       expertise = paste0(.cae_str(d$name), if (nzchar(.cae_str(cd$description))) paste0(" -- ", .cae_str(cd$description)) else ""),
+       reasoning = .dim_free_style(r$reasoning %||% "", cfg, used_styles), evidence = .cae_str(r$evidence),
+       why = paste0("Owns the ", .cae_str(d$name), " dimension", if (nzchar(.cae_str(d$why))) paste0(": ", .cae_str(d$why)) else "."),
+       auto = TRUE)
+}
+#' Give every dimension of a dimension-anchored plan an owner, in the order of the
+#' dimensions (also used when the Problem tab adds dimensions to a plan). Other plans pass through.
+plan_fill_dimension_owners <- function(plan, cfg) {
+  if (!is.list(plan) || !identical(plan$panel %||% "", "dimensions")) return(plan)
+  ex <- Filter(function(e) nzchar(.cae_str(e$dimension)), plan$experts %||% list())
+  ex <- ex[!duplicated(vapply(ex, function(e) .dim_key(e$dimension), ""))]
+  keys <- vapply(ex, function(e) .dim_key(e$dimension), "")
+  for (d in plan$dimensions %||% list()) if (!(.dim_key(d$name) %in% keys)) {
+    e <- .dim_owner_for(d, cfg, vapply(ex, function(e) .cae_str(e$role), ""), vapply(ex, function(e) .cae_str(e$reasoning), ""))
+    ex <- c(ex, list(e)); keys <- c(keys, .dim_key(d$name))
+  }
+  dk <- vapply(plan$dimensions %||% list(), function(d) .dim_key(d$name), "")
+  plan$experts <- ex[order(match(keys, dk), na.last = TRUE)]
+  plan$experts <- Filter(function(e) .dim_key(e$dimension) %in% dk, plan$experts)   # an owner of a dimension no longer in the plan goes
+  plan$recommended_num_agents <- length(plan$experts)
+  plan
+}
+.normalize_plan_dimensions <- function(parsed, cfg, settings = list()) {
+  as_chr_list <- function(x) if (is.null(x)) list() else as.list(unlist(x, use.names = FALSE))
+  dims <- lapply(parsed$dimensions %||% list(), function(d)
+    list(name = .plan_one(d$name, "Uncategorized"), importance = .plan_num(d$importance, 0.6), why = .plan_text(d$why)))
+  dims <- dims[!duplicated(vapply(dims, function(d) .dim_key(d$name), ""))]
+  notes <- character(0)
+  if (length(dims) > .DIM_PANEL_MAX) {
+    notes <- c(notes, sprintf("The planner proposed %d dimensions; the first %d were kept (one expert each).", length(dims), .DIM_PANEL_MAX))
+    dims <- dims[seq_len(.DIM_PANEL_MAX)]
+  }
+  got <- parsed$experts %||% list(); taken <- logical(length(got)); experts <- list(); used_s <- character(0)
+  gk <- vapply(got, function(e) .dim_key(e$dimension), "")
+  for (d in dims) {
+    k <- .dim_key(d$name)
+    j <- which(!taken & gk == k)
+    if (!length(j)) j <- which(!taken & nzchar(gk) & (vapply(gk, function(g) grepl(g, k, fixed = TRUE) || grepl(k, g, fixed = TRUE), logical(1))))
+    if (!length(j)) next                                             # filled from the library below
+    j <- j[1]; taken[j] <- TRUE; e <- got[[j]]
+    st <- .plan_one(e$reasoning); st2 <- .dim_free_style(st, cfg, used_s); used_s <- c(used_s, st2)
+    if (nzchar(st) && !identical(st, st2)) notes <- c(notes, sprintf("%s: reasoning style %s was already taken, so this expert reasons as %s.", d$name, st, st2))
+    experts <- c(experts, list(list(dimension = d$name, role = .plan_one(e$role, "Generalist Facilitator"),
+                                    expertise = .plan_text(e$lens %||% e$expertise), reasoning = st2,
+                                    evidence = .plan_text(e$evidence), why = .plan_text(e$why))))
+  }
+  if (any(!taken & length(got))) notes <- c(notes, sprintf("%d expert(s) named a dimension not in the plan and were left out.", sum(!taken)))
+  plan <- list(
+    dimensions = dims, experts = experts,
+    debate_questions = as_chr_list(parsed$debate_questions),
+    recommended_mode = .plan_one(parsed$recommended_mode, "Round Table"),
+    recommended_moderator = .plan_one(parsed$recommended_moderator, "Neutral"),
+    mode_rationale = .plan_text(parsed$mode_rationale),
+    expected_agreements = as_chr_list(parsed$expected_agreements),
+    expected_controversies = as_chr_list(parsed$expected_controversies),
+    required_evidence = as_chr_list(parsed$required_evidence),
+    rationale = .plan_text(parsed$rationale), panel = "dimensions", source = "llm")
+  n_before <- length(plan$experts); plan <- plan_fill_dimension_owners(plan, cfg)
+  if (length(plan$experts) > n_before) notes <- c(notes, sprintf("%d dimension(s) had no expert in the reply and were given one from the role library.", length(plan$experts) - n_before))
+  plan$panel_notes <- as.list(notes)
+  .apply_chosen(plan, settings, five = FALSE) |> plan_tidy()
+}
+# LLM-free fallback: the keyword heuristic's dimensions, one library expert each.
+planner_heuristic_dimensions <- function(topic, cfg, n = NULL) {
+  n <- suppressWarnings(as.integer(n %||% 5L)); if (length(n) != 1 || is.na(n)) n <- 5L
+  n <- max(2L, min(.DIM_PANEL_MAX, n))
+  base <- planner_heuristic(topic, cfg, n_agents_hint = NULL)
+  base$dimensions <- utils::head(base$dimensions, n)
+  base$debate_questions <- utils::head(base$debate_questions, length(base$dimensions))
+  base$experts <- list(); base$panel <- "dimensions"
+  base <- plan_fill_dimension_owners(base, cfg)
+  base$rationale <- "Heuristic fallback (LLM planner unavailable): one library expert per dimension, each with a different reasoning style."
+  base
+}
+
 # Main entry. Tries the LLM planner; falls back to the heuristic on any
 # failure. reasoning_effort is deliberately NULL: this is a structured-JSON
 # call and reasoning tokens would starve the JSON output budget.
@@ -222,12 +320,14 @@ run_planner <- function(topic, cfg, provider_id, api_key, n_agents_hint = NULL, 
   if (is.null(topic) || nchar(trimws(topic)) == 0) {
     return(list(ok = FALSE, error = "Empty topic.", plan = NULL))
   }
-  five <- identical(panel, "five_role")
+  five <- identical(panel, "five_role"); dimp <- identical(panel, "dimensions")
   msgs <- if (five) build_planner_messages_five_role(topic, cfg, problem_details = problem_details)
+          else if (dimp) build_planner_messages_dimensions(topic, cfg, n_agents_hint, problem_details = problem_details, settings = settings)
           else build_planner_messages(topic, cfg, n_agents_hint, problem_details = problem_details,
                                       settings = settings)
   fallback_plan <- function() {
     pl <- if (five) planner_heuristic_five_role(topic, cfg)
+          else if (dimp) planner_heuristic_dimensions(topic, cfg, n_agents_hint)
           else planner_heuristic(topic, cfg, n_agents_hint)
     .apply_chosen(pl, settings, five)
   }
@@ -251,6 +351,7 @@ run_planner <- function(topic, cfg, provider_id, api_key, n_agents_hint = NULL, 
                   plan = fallback_plan()), meta))
   }
   plan <- if (five) .normalize_plan_five_role(parsed = r$parsed, cfg, settings = settings)
+          else if (dimp) .normalize_plan_dimensions(parsed = r$parsed, cfg, settings = settings)
           else .normalize_plan(parsed = r$parsed, cfg, settings = settings)
   c(list(ok = TRUE, error = NULL, plan = plan), meta)
 }

@@ -340,6 +340,10 @@ build_persona <- function(agent, cfg) {
     if (nzchar(agent$category %||% "")) paste0(" (", agent$category, ")") else "", ".\n",
     "Domain expertise: ", agent$expertise, ".\n",
     if (nzchar(agent$goal %||% "")) paste0("Your goal: ", agent$goal, ".\n") else "",
+    # The dimension-anchored panel (R/planner.R): each participant owns one dimension.
+    if (nzchar(agent$dimension %||% "")) paste0("Your lead dimension: ", agent$dimension, ". You were seated to make sure the group ",
+      "weighs this dimension properly: bring its evidence, its questions and its way of reasoning, and say so when the ",
+      "discussion neglects it. Other participants lead on the other dimensions; you may speak to them, but do not drop yours.\n") else "",
     # Custom roles may put free-text prose in `reasoning` rather than a configured
     # style name; emit it plainly instead of a style name followed by an empty fragment.
     if (nzchar(reasoning_fragment)) paste0("Reasoning style -- ", agent$reasoning, ": ", reasoning_fragment, "\n")
@@ -856,6 +860,52 @@ build_planner_messages_five_role <- function(topic, cfg, problem_details = NULL)
   details_block <- if (!is.null(problem_details) && nzchar(trimws(problem_details)))
     paste0("\n\nProblem details / user instructions:\n", trimws(problem_details), "\n") else ""
   user <- paste0("Topic: ", topic, "\n", details_block, "Assign the domain lenses and design the deliberation now.")
+  list(list(role = "system", content = sys), list(role = "user", content = user))
+}
+
+# Dimension-anchored panel (the user's request, 1 Jan 2027): analytical diversity by
+# design. The planner chooses the dimensions the question must be judged on, then
+# seats ONE expert per dimension, each with its own domain lens and a DIFFERENT
+# reasoning style, so no angle is left without an owner and no two participants
+# argue the same way. The mode and moderator stay free choices.
+build_planner_messages_dimensions <- function(topic, cfg, n_dims = NULL, problem_details = NULL, settings = list()) {
+  vocab <- function(items, field = "name") paste(cfg_names(items, field), collapse = ", ")
+  sys <- paste0(
+    "You are the PLANNER for a multi-agent deliberation built for ANALYTICAL DIVERSITY: the panel has ONE expert ",
+    "per discussion dimension. First choose the dimensions -- the distinct angles from which this question must be ",
+    "judged (for example economics, safety, ethics, feasibility). Dimensions must not overlap: two dimensions that ",
+    "would produce the same arguments are one dimension. Then, for EACH dimension, design the one expert who owns it:\n",
+    "- `dimension`: the exact name of the dimension that expert owns (every dimension has exactly one owner);\n",
+    "- `role`: an expert role from the list below where one fits, otherwise a short descriptive role name;\n",
+    "- `lens`: the specific domain expertise that dimension needs for THIS topic (e.g. \"health economics\");\n",
+    "- `reasoning`: a reasoning style from the list below, suited to that dimension. Every expert must have a ",
+    "DIFFERENT reasoning style -- the point of this panel is that no two participants reason the same way;\n",
+    "- `evidence`: the kind of evidence that dimension is judged on; `why`: one sentence on why this dimension matters here.\n\n",
+    "Available vocabulary (prefer these where they fit):\n",
+    "- Discussion dimensions: ", vocab(cfg$dimensions), "\n",
+    "- Expert roles: ", vocab(cfg$roles), "\n",
+    "- Reasoning styles: ", vocab(cfg$reasoning_styles), "\n",
+    "- Debate modes -- choose the one whose SHAPE matches the question:\n",
+    paste(vapply(cfg$debate_modes, function(m) paste0("    * ", m$name, " -- ", m$suited_to %||% m$description %||% ""), character(1)), collapse = "\n"), "\n",
+    "- Moderator types: ", vocab(cfg$moderators), "\n",
+    "- Evidence types: ", vocab(cfg$evidence_types), "\n\n",
+    "HONOUR EXPLICIT DESIGN INSTRUCTIONS in the problem details: if dimensions are named, use exactly those (one ",
+    "expert each); if a number of experts or dimensions is given, use exactly that many; if a mode, moderator or ",
+    "questions are given, use them. Design freely only where the details are silent.\n\n",
+    .planner_chosen_block(settings),
+    "Respond with ONLY a single JSON object (no prose, no markdown fences) with this schema:\n",
+    '{"dimensions": [{"name": string, "importance": number, "why": string}], ',
+    '"experts": [{"dimension": string, "role": string, "lens": string, "reasoning": string, "evidence": string, "why": string}] ',
+    '-- one per dimension, in the same order, ',
+    '"debate_questions": [string], "recommended_mode": string, "recommended_moderator": string, ',
+    '"mode_rationale": string (ONE sentence: why that mode\'s shape fits THIS question), ',
+    '"expected_agreements": [string], "expected_controversies": [string], "required_evidence": [string], "rationale": string}')
+  details_block <- if (!is.null(problem_details) && nzchar(trimws(problem_details)))
+    paste0("\n\nProblem details / user instructions (honour any explicit design directives here):\n", trimws(problem_details), "\n") else ""
+  user <- paste0("Topic: ", topic, "\n", details_block,
+                 if (!is.null(n_dims)) paste0("If the details above do NOT specify a count, choose about ", n_dims,
+                                              " dimensions (so about ", n_dims, " experts).\n") else "",
+                 "Choose the dimensions and seat one expert per dimension now.")
   list(list(role = "system", content = sys), list(role = "user", content = user))
 }
 

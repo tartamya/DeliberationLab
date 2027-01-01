@@ -393,6 +393,20 @@
   .finding("Resolution", "ok", paste0(a$label, if (isTRUE(a$from_problem)) "; checked against the Problem tab" else "", "."))
 }
 
+# Did every dimension in play get a fair share of the debate, and did each owner take up its own
+# (R/dimension_coverage.R, a word count)? settings$active_dimensions: the ticked ones.
+.check_dimension_coverage <- function(history, plan, agents, cfg, active = NULL, judge = NULL) {   # judge: the AI judgement, when current
+  if (is.null(plan) || !exists("dimension_coverage", mode = "function")) return(NULL)
+  cv <- dimension_coverage(history, plan$dimensions, agents, cfg, active)
+  if (!is.null(cv) && !is.null(judge)) cv <- dc_attach_judge(cv, judge)
+  if (is.null(cv)) return(NULL)
+  p <- dc_problems(cv)
+  if (length(p)) return(.finding("Dimension coverage", "warn", paste0(paste(p, collapse = "; "), if (is.null(cv$judge)) " (word count; see the coverage table on the Consensus tab)" else "")))
+  if (!is.null(cv$judge)) return(.finding("Dimension coverage", "ok", sprintf("all %d dimension(s) argued substantially%s (AI judgement)", length(cv$rows), if (cv$owners) ", each by its lead" else "")))
+  .finding("Dimension coverage", "ok", sprintf("each of the %d dimension(s) got at least %.0f%% of an even share of the debate%s (word count)", length(cv$rows), 100 * .DC_LITTLE,
+                                                if (cv$owners) ", each taken up by its lead" else ""))
+}
+
 run_integrity <- function(history, agents = list(), cfg = NULL, kg = NULL,
                           consensus = NULL, usage_log = NULL, plan = NULL,
                           settings = list(), cae = NULL) {
@@ -415,7 +429,8 @@ run_integrity <- function(history, agents = list(), cfg = NULL, kg = NULL,
     .check_sources(cae),
     .check_premature_consensus(consensus, cae),
     .check_argument_flags(history),
-    .check_resolution(consensus))
+    .check_resolution(consensus),
+    .check_dimension_coverage(history, plan, agents, cfg, settings$active_dimensions, settings$dim_judge))
   f <- Filter(Negate(is.null), f)
   st <- vapply(f, function(x) x$status, character(1))
   list(findings = f, n_ok = sum(st == "ok"), n_warn = sum(st == "warn"),

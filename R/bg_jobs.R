@@ -19,7 +19,7 @@
 # Everything a job may need; ui_helpers.R (Shiny UI only) is not.
 BG_MODULES <- c("config_loader.R", "llm_api.R", "prompt_templates.R", "planner.R", "agent_factory.R",
                 "moderator.R", "knowledge_graph.R", "debate_engine.R", "synthesis_engine.R",
-                "integrity.R", "memory.R", "reports.R", "topic_finder.R", "issue_map.R", "workbench.R",
+                "integrity.R", "dimension_coverage.R", "memory.R", "reports.R", "topic_finder.R", "issue_map.R", "workbench.R",
                 "claim_registry.R", "evidence_grader.R", "claim_adjudicator.R", "methodology_auditor.R", "invention_engine.R", "rca_engine.R", "hypothesis_engine.R", "solution_evaluator.R", "problem_engine.R", "problem_structure.R", "resolution_check.R", "replicates.R", "argument_check.R", "argument_map.R", "amap_cards.R", "tme_registry.R", "tme_recovery.R", "tme_estimate.R", "tme_quality.R", "bg_jobs.R", "usage_ledger.R", "provider_credits.R")
 
 #' A placeholder for a secret, resolved inside the job from its environment.

@@ -244,7 +244,7 @@ quality_html <- function(q) {
               q$n_rounds, if (q$n_rounds != 1) "s" else "")))
 }
 
-consensus_to_text <- function(con, topic = "", plan = NULL, quality = NULL, plan_inputs = NULL, cae = NULL, kg = NULL, replicates = NULL) {
+consensus_to_text <- function(con, topic = "", plan = NULL, quality = NULL, plan_inputs = NULL, cae = NULL, kg = NULL, replicates = NULL, coverage = NULL) {
   if (is.null(con)) return("(no consensus generated yet)")
   bullets <- function(x) { x <- unlist(x); if (length(x) == 0) "  (none)" else paste0("  - ", x, collapse = "\n") }
   dm <- con$decision_matrix
@@ -260,6 +260,7 @@ consensus_to_text <- function(con, topic = "", plan = NULL, quality = NULL, plan
     "CONSENSUS SYNTHESIS\n",
     if (nzchar(topic)) paste0("Topic: ", topic, "\n") else "",
     if (!is.null(quality)) paste0("\n", quality_text(quality), "\n") else "",
+    if (!is.null(coverage)) paste0("\n", coverage_text(coverage), "\n") else "",   # R/dimension_coverage.R
     if (nzchar(fo)) paste0("\n## Final Output / Deliverable\n", fo, "\n") else "",
     if (exists("resolution_text", mode = "function") && nzchar(resolution_text(con))) paste0("\n", resolution_text(con)) else "",
     "\n## Consensus\n", con$consensus %||% "",
@@ -457,12 +458,13 @@ plan_html <- function(plan, inputs = NULL) {
     # Five-role plans: e$name is the panel label ("Challenger") and e$expertise
     # its planner-assigned domain lens; free plans fall back to the role name.
     htmltools::tags$b(e$name %||% e$role %||% ""),
+    if (nzchar(e$dimension %||% "")) paste0(" [leads on: ", e$dimension, "]") else "",
     if (nzchar(e$expertise %||% "")) paste0(" [lens: ", e$expertise, "]") else "",
     " — ", e$reasoning %||% "", " / ", e$evidence %||% "", " ",
     htmltools::tags$em(e$why %||% ""))))
   design_line <- paste0(
     "Panel: ", if (identical(plan$panel %||% "", "five_role"))
-      "five-role adversarial scrutiny (Synthesiser verdict at consensus)" else "planner's free choice",
+      "five-role adversarial scrutiny (Synthesiser verdict at consensus)" else if (identical(plan$panel %||% "", "dimensions")) "one expert per dimension (analytical diversity)" else "planner's free choice",
     "   |   Source: ", plan$source %||% "?",
     "   |   Recommended agents: ", plan$recommended_num_agents %||% "?")
   as.character(htmltools::tagList(
@@ -514,6 +516,7 @@ plan_to_text <- function(plan, topic = "", inputs = NULL) {
     "\n")
   experts <- paste(vapply(plan$experts %||% list(), function(e) paste0(
     "  - ", e$name %||% e$role %||% "",
+    if (nzchar(e$dimension %||% "")) paste0(" [leads on: ", e$dimension, "]") else "",
     if (nzchar(e$expertise %||% "")) paste0(" [lens: ", e$expertise, "]") else "",
     " -- ", e$reasoning %||% "", " / ", e$evidence %||% "",
     if (nzchar(e$why %||% "")) paste0(" (", e$why, ")") else ""), character(1)), collapse = "\n")
@@ -524,7 +527,7 @@ plan_to_text <- function(plan, topic = "", inputs = NULL) {
     "DELIBERATION PLAN\n",
     if (nzchar(topic)) paste0("Topic: ", topic, "\n") else "",
     inputs_block,
-    "Panel: ", if (identical(plan$panel %||% "", "five_role")) "five-role adversarial scrutiny" else "free choice",
+    "Panel: ", if (identical(plan$panel %||% "", "five_role")) "five-role adversarial scrutiny" else if (identical(plan$panel %||% "", "dimensions")) "one expert per dimension (analytical diversity)" else "free choice",
     " | Source: ", plan$source %||% "?", " | Recommended agents: ", plan$recommended_num_agents %||% "?", "\n",
     if (nzchar(plan$narrative %||% "")) paste0(plan$narrative, "\n") else "",
     if (nzchar(plan$rationale %||% "")) paste0("Rationale: ", plan$rationale, "\n") else "",
@@ -611,7 +614,7 @@ debate_html <- function(topic, history, meta = NULL, moderator = FALSE) {
 # Full HTML document for the consensus report (mirrors consensus_view). `meta`
 # = coordinator line under the heading; `plan` (optional) appends the plan.
 consensus_html <- function(topic, con, meta = NULL, plan = NULL, kg_png = NULL, quality = NULL,
-                           synthesiser = FALSE, plan_inputs = NULL, cae = NULL, kg = NULL, replicates = NULL) {   # kg: the argument map's fallback without a claim register
+                           synthesiser = FALSE, plan_inputs = NULL, cae = NULL, kg = NULL, replicates = NULL, coverage = NULL) {   # kg: the argument map's fallback without a claim register
   if (is.null(con)) return(.html_doc(paste0("Consensus: ", topic), "<p>No consensus generated.</p>", meta = meta))
   card <- function(title, ..., accent = "#2C5F8A")
     htmltools::tags$div(class = "info-card", style = paste0("border-left-color:", accent, ";"),
@@ -630,6 +633,7 @@ consensus_html <- function(topic, con, meta = NULL, plan = NULL, kg_png = NULL, 
   fo <- trimws(paste(unlist(con$final_output %||% ""), collapse = "\n"))
   body <- htmltools::tagList(
     if (!is.null(quality)) quality_html(quality),
+    if (!is.null(coverage)) coverage_html(coverage),
     # The requested artifact itself, shown first and pre-wrapped so drafted text
     # keeps its line breaks. Omitted entirely for open-ended debates (empty fo).
     if (nzchar(fo)) card("Final output / deliverable",

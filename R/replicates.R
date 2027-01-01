@@ -27,7 +27,7 @@ REP_MAX_EXTRA <- 4L          # at most four extra runs (five in all)
 # hypotheses, options, decisions, claim adjudication) belongs to the original debate.
 REP_STATE_FIELDS <- c("history", "kg", "analytics", "consensus", "cae", "rca", "rca_edit", "rca_sel_ids", "rca_focus",
                       "hyp", "opt", "decisions", "work_topic", "mth_attachments", "debate_id", "usage_log", "run_log",
-                      "tme_alerts", "tme_fired", "tme_plan_args", "tme_plan", "agents")
+                      "tme_alerts", "tme_fired", "tme_plan_args", "tme_plan", "agents", "dim_judge")
 
 #' Does a minority report record an actual dissent (not "None", "No minority emerged"...)?
 rep_has_dissent <- function(text) {

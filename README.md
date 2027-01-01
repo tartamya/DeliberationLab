@@ -240,6 +240,64 @@ cannot browse audits from memory.
   - The orders are set by each role's `preferred_providers` field, and a role in
     your library can carry one too.
 - **Planner's free choice** — the Planner seats experts from your role library.
+- **One expert per dimension** (analytical diversity) — the Planner chooses the
+  dimensions the question must be judged on (about the target number, at most 8),
+  then seats one expert to **lead** on each: its own domain lens, and a reasoning
+  style no other seat has. Fixed rules make this true whatever the model returns:
+  every dimension gets exactly one owner (one missing from the reply is filled
+  from your role library, guided by the dimension's recommended categories in
+  `config/domains.json`), experts follow the dimensions' order, and a repeated
+  reasoning style is swapped for a free one; the plan says what was changed.
+  - Each participant's instructions name its **lead dimension**: bring its
+    evidence and questions and say so when the debate neglects it. Everyone still
+    sees the full list of dimensions.
+  - **Only ticked dimensions get a seat** when you build participants; unticking
+    one after building leaves its expert seated. Dimensions the Problem tab adds
+    get an owner too. The Participants table shows a *Leads on* column, and
+    editing a participant keeps its lead dimension.
+  - The mode and moderator stay free choices. Without the AI planner, the
+    keyword heuristic seats one library expert per chosen dimension.
+
+### Dimension coverage (Consensus tab, Run Integrity and the report)
+
+After a debate, a table on the Consensus tab shows how the debate's attention
+was shared between the dimensions in play (the ticked ones), for any panel design:
+
+- **Share** -- in every turn the words that mark each dimension are counted (its
+  own name counts double; the describing words come from its description and
+  questions in `config/domains.json` and the Planner's reason for choosing it).
+  The turn's attention is split between the dimensions in proportion, and a
+  dimension's share is the average over the turns. A bar against a dashed line
+  at an even share (1 / the number of dimensions).
+- **Status** -- *covered*; *little attention* (under 40% of an even share);
+  *hardly discussed* (under 10%).
+- **Main focus** -- the turns in which it was the leading dimension.
+- **Who gave it attention** -- the participants who supplied its share.
+- **Leads on it** (one expert per dimension) -- the owner, flagged *seldom on it*
+  when it gave its own dimension less than an even share of its turns.
+
+Run Integrity adds a *Dimension coverage* check naming the gaps, and the
+consensus report (PDF, text, clipboard, session folder) carries the table. It
+is a word count, not a judgement: a dimension argued in other words is
+undercounted. A yes/no "was it mentioned" test was tried first and dropped --
+turns of 800-1,000 words "mentioned" every dimension in nearly every turn. No
+AI call; `R/dimension_coverage.R`.
+
+**Judge coverage with AI** (button under the table) -- one call to the meta
+provider reads the debate and says, for each dimension in play, whether it was
+*argued substantially*, *touched in passing* or *not addressed*, by whom and how
+deeply, with a verbatim quote of its best treatment and what a proper treatment
+still lacks, plus a line on the balance of the debate. The button shows the
+estimated tokens and cost (a live check on an 8-turn debate: about 12k tokens,
+$0.0025 on Mistral Small, 15 seconds). The reply is checked: unknown dimensions
+and participants are dropped, and a quote must appear in the debate (verbatim,
+or with at least 80% of its words in one unbroken run) or it is left out --
+models paraphrase, and the report says how many quotes were dropped. When
+judged, the AI verdicts replace the word count's in Run Integrity (a lead who
+did not argue its own dimension is named). The judgement belongs to the debate
+as it was: a later turn or other ticked dimensions mark it stale (*judge
+again*). It is saved with the session, cleared by a new run, and appears in the
+consensus report.
 
 The five-role panel fixes the mode at *Adversarial Scrutiny* in the plan, and
 **Apply recommended mode/moderator** writes that into Debate Setup. To run the
@@ -916,6 +974,15 @@ drafter revises it (3 calls, about $0.01-0.03). You get:
    background (a quote that is not there is dropped), with its possible readings
    and a question for you. Answer what you can and press *Refine* (1 call): your
    answers are authoritative.
+   **No one to answer?** Under the questions, *No one can answer? Ask a chatbot*
+   copies the problem, its background and the numbered questions as a prompt for
+   any chatbot, with a fixed reply form (A1:, A2: ..., UNKNOWN when it cannot tell).
+   Paste the reply and press *Fill the answers*: the boxes are filled (answers you
+   typed are kept unless you tick *Also replace*). The app makes no AI call here.
+   An answer still as filled is the **chatbot's**: *Refine* gives it to the drafter
+   apart from yours, as a working assumption to list, not an authoritative answer,
+   and the report marks it *suggested by an AI chatbot; not confirmed*. Change an
+   answer and it becomes yours. The prompt contains your problem text.
 2. **Analysis** -- editable tables of the symptoms, the scope (in, out,
    constraints, who is affected, time horizon, geography), the success criteria
    and the hidden assumptions (in red). A fixed rule marks each criterion

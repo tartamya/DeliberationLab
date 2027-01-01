@@ -87,13 +87,19 @@ prob_draft_messages <- function(problem, background = "", language = "", previou
     .prob_tasks, .prob_rules(language),
     "Reply with ONLY a JSON object: ", .PROB_SCHEMA)
   ans <- Filter(function(a) nzchar(.cae_str(a$answer)), answers %||% list())
+  # Answers suggested by an outside chatbot (the Clarify step's copy-and-paste) are not the
+  # user's: they go in apart, as working assumptions, never as authoritative answers.
+  bot <- Filter(function(a) identical(a$source, "chatbot"), ans); ans <- Filter(function(a) !identical(a$source, "chatbot"), ans)
+  li <- function(xs) paste(vapply(xs, function(a) paste0("- \"", .cae_str(a$quote), "\" (", .cae_str(a$question), "): ", .cae_str(a$answer)), ""), collapse = "\n")
   usr <- paste0(
     "PROBLEM:\n", problem, "\n",
     if (nzchar(trimws(background %||% ""))) paste0("\nBACKGROUND:\n", background, "\n") else "",
     if (revise) paste0("\nPREVIOUS ANALYSIS:\n", jsonlite::toJSON(.prob_for_json(previous), auto_unbox = TRUE), "\n") else "",
     if (length(critique)) paste0("\nCHALLENGER'S CRITIQUE:\n", jsonlite::toJSON(critique, auto_unbox = TRUE), "\n") else "",
-    if (length(ans)) paste0("\nTHE USER'S ANSWERS:\n", paste(vapply(ans, function(a) paste0("- \"", .cae_str(a$quote), "\" (",
-                             .cae_str(a$question), "): ", .cae_str(a$answer)), ""), collapse = "\n"), "\n") else "",
+    if (length(ans)) paste0("\nTHE USER'S ANSWERS:\n", li(ans), "\n") else "",
+    if (length(bot)) paste0("\nANSWERS SUGGESTED BY AN AI CHATBOT (not confirmed by the user). Treat them as working assumptions: ",
+                            "use them where they help, do not present them as the user's facts, and list among the assumptions any that the ",
+                            "statement, scope or criteria depend on:\n", li(bot), "\n") else "",
     if (nzchar(trimws(corrections %||% ""))) paste0("\nTHE USER'S CORRECTIONS:\n", corrections, "\n") else "")
   list(list(role = "system", content = sys), list(role = "user", content = usr))
 }
@@ -291,7 +297,7 @@ prob_log_round <- function(p, kind, answers = list(), corrections = "", edited =
   a <- p$analysis
   r <- list(n = length(p$iterations %||% list()) + 1L, kind = kind, at = Sys.time(),
             answers = lapply(answers %||% list(), function(x) list(quote = .cae_str(x$quote), question = .cae_str(x$question),
-                                                                    answer = .cae_str(x$answer))),
+                                                                    answer = .cae_str(x$answer), source = .prob_src(x$source))),
             corrections = trimws(corrections %||% ""), edited = isTRUE(edited),
             statement_before = before %||% "", statement = a$statement %||% "",
             raised = lapply(a$ambiguities %||% list(), function(x) list(quote = x$quote, question = x$question)),
@@ -306,12 +312,20 @@ prob_log_round <- function(p, kind, answers = list(), corrections = "", edited =
 # so the report, a saved definition and a session carry them too.
 .prob_qkey <- function(x) paste(.prob_norm(.cae_str(x$quote)), .prob_norm(.cae_str(x$question)), sep = "\r")
 #' The answers typed on the tab for the current questions (typed: one string per question).
-prob_with_pending <- function(p, typed) {
+prob_with_pending <- function(p, typed, sources = NULL) {   # sources: "user" or "chatbot" per question (default user)
   am <- p$analysis$ambiguities %||% list(); if (!length(am)) { p$pending <- NULL; return(p) }
   typed <- vapply(seq_along(am), function(k) trimws(.cae_str(typed[k])), "")
   p$pending <- Filter(function(x) nzchar(x$answer), lapply(seq_along(am), function(k)
-    list(quote = .cae_str(am[[k]]$quote), question = .cae_str(am[[k]]$question), answer = typed[k])))
+    list(quote = .cae_str(am[[k]]$quote), question = .cae_str(am[[k]]$question), answer = typed[k], source = .prob_src(sources[k]))))
   p
+}
+.prob_src <- function(s) if (identical(.cae_str(s), "chatbot")) "chatbot" else "user"
+#' For each current question, whether its pending answer came from a chatbot ("chatbot"/"user"/"").
+prob_pending_source_for <- function(p) {
+  am <- p$analysis$ambiguities %||% list(); pend <- p$pending %||% list()
+  if (!length(pend)) return(rep("", length(am)))
+  pk <- vapply(pend, .prob_qkey, "")
+  vapply(am, function(x) { i <- match(.prob_qkey(x), pk); if (is.na(i)) "" else .prob_src(pend[[i]]$source) }, "")
 }
 #' The typed answer for each current question (for the Clarify boxes after a load).
 prob_pending_for <- function(p) {
@@ -320,23 +334,77 @@ prob_pending_for <- function(p) {
   pk <- vapply(pend, .prob_qkey, "")
   vapply(am, function(x) { i <- match(.prob_qkey(x), pk); if (is.na(i)) "" else pend[[i]]$answer }, "")
 }
+.prob_bot_mark <- function(s) if (identical(.prob_src(s), "chatbot")) " <i>(suggested by an AI chatbot; not confirmed)</i>" else ""
+
+# ---- answering the questions through an outside chatbot (the user's request, 1 Jan 2027) ----
+# When no one can answer the Clarify questions, the user copies them, with the problem, as a
+# prompt for any chatbot, pastes its reply back, and the answers are filled in. Nothing is
+# sent by the app. The answers are marked as the chatbot's: the refinement gets them as
+# working assumptions, and the report says where they came from.
+#' The prompt: the problem, its background and the numbered questions, with a fixed reply form.
+prob_chatbot_prompt <- function(p, statement = NULL) {
+  am <- p$analysis$ambiguities %||% list(); if (!length(am)) return("")
+  st <- trimws(.cae_str(statement %||% p$analysis$statement))
+  bg <- trimws(.cae_str(p$background))
+  qs <- vapply(seq_along(am), function(k) { x <- am[[k]]
+    paste0("Q", k, ". About \"", .cae_str(x$quote), "\": ", .cae_str(x$question),
+           if (length(x$readings)) paste0(" (it could mean: ", paste(.cae_chr(x$readings), collapse = " / "), ")") else "") }, "")
+  paste0(
+    "I am defining a problem precisely, before anyone tries to solve it. Some of its wording is ambiguous, and the person ",
+    "who owns the problem is not available to say what they meant. Please answer each clarifying question below as that ",
+    "person would most reasonably answer, using what the problem and its background say and sound general knowledge.\n\n",
+    "PROBLEM:\n", trimws(.cae_str(p$original)), "\n",
+    if (nzchar(st) && !identical(.prob_norm(st), .prob_norm(p$original))) paste0("\nCURRENT WORKING STATEMENT OF IT:\n", st, "\n") else "",
+    if (nzchar(bg)) paste0("\nBACKGROUND:\n", bg, "\n") else "",
+    "\nQUESTIONS:\n", paste(qs, collapse = "\n"), "\n\n",
+    "HOW TO REPLY: one answer per question, each starting on a new line with its label, exactly like this:\n",
+    paste0("A", seq_len(min(2, length(am))), ": <your answer>", collapse = "\n"), "\n",
+    "Answer every question, in order, from A1 to A", length(am), ". Keep each answer to one to three sentences and say ",
+    "briefly what it assumes. If a question cannot be answered sensibly from the information given, write UNKNOWN as its ",
+    "answer rather than guessing. Write nothing before A1 or after the last answer.")
+}
+#' Read a chatbot's reply: one answer per question ("" where missing or UNKNOWN).
+#' Takes "A1: ...", "**A1.** ...", "Answer 1 -", and, when there are no A labels, "1." / "1)" / "Q1:".
+#' An answer runs on to the next label, over several lines if need be.
+prob_parse_chatbot_answers <- function(text, n) {
+  out <- rep("", max(0L, as.integer(n))); if (!length(out)) return(out)
+  lines <- strsplit(gsub("\r\n?", "\n", paste(.cae_chr(text), collapse = "\n")), "\n", fixed = TRUE)[[1]]
+  if (!length(lines)) return(out)
+  mk <- regmatches(lines, regexec("^[[:space:]>*_#-]*(A|Answer|Q|Question)?[[:space:]]*#?([0-9]{1,2})[[:space:]*_]*([:.)]|[[:space:]]+-|[[:space:]]*\u2013|[[:space:]]*\u2014)[[:space:]*_]*(.*)$", lines, ignore.case = TRUE, perl = TRUE))
+  is_mk <- lengths(mk) > 0
+  kind <- vapply(mk, function(m) if (length(m)) toupper(substr(m[2], 1, 1)) else "", "")
+  use <- if (any(is_mk & kind == "A")) is_mk & kind == "A" else if (any(is_mk & kind == "")) is_mk & kind == "" else is_mk & kind == "Q"   # A labels, else bare numbers, else Q labels
+  idx <- which(use); if (!length(idx)) return(out)
+  all_mk <- which(is_mk)   # an answer ends at the next label of ANY kind (a repeated "Q2:" line ends A1)
+  for (j in seq_along(idx)) {
+    k <- suppressWarnings(as.integer(mk[[idx[j]]][3])); if (is.na(k) || k < 1 || k > length(out) || nzchar(out[k])) next
+    nx <- c(all_mk[all_mk > idx[j]], length(lines) + 1L)[1]
+    body <- c(mk[[idx[j]]][5], if (nx - idx[j] > 1) lines[(idx[j] + 1):(nx - 1)] else character(0))
+    a <- trimws(gsub("[[:space:]]+", " ", gsub("\\*\\*|__", "", paste(body, collapse = " "))))
+    a <- sub("^[\"\u201c]+(.*?)[\"\u201d]+$", "\\1", a, perl = TRUE)
+    if (grepl("^(unknown|n/?a|not known|cannot (be )?(answer(ed)?|tell|determine(d)?)|unclear|no answer)\\b[.!]?", tolower(a), perl = TRUE)) a <- ""
+    out[k] <- a
+  }
+  out
+}
+
 #' Report section: every clarifying question, with the answer given -- used in the
 #' definition, typed but not yet used, or not answered yet.
 prob_qa_html <- function(p) {
   am <- p$analysis$ambiguities %||% list()
   done <- Filter(function(x) nzchar(.cae_str(x$answer)), p$answered %||% list())
   if (length(done)) done <- done[!duplicated(vapply(done, .prob_qkey, ""), fromLast = TRUE)]     # the latest answer to each
-  typed <- prob_pending_for(p)
+  typed <- prob_pending_for(p); srcs <- prob_pending_source_for(p)
   if (!length(done) && !length(am)) return("<h3>Clarifying questions and answers</h3><p><i>No clarifying questions were raised.</i></p>")
   q <- function(x) paste0("&ldquo;<b>", html_esc(x$quote), "</b>&rdquo; -- ", html_esc(x$question))
   paste0("<h3>Clarifying questions and answers</h3>",
     if (length(done)) paste0("<p><b>Answered, and used in this definition</b></p><ul>",
-      paste0(vapply(done, function(x) paste0("<li>", q(x), "<br>Answer: <b>", html_esc(x$answer), "</b></li>"), ""), collapse = ""), "</ul>") else "",
+      paste0(vapply(done, function(x) paste0("<li>", q(x), "<br>Answer: <b>", html_esc(x$answer), "</b>", .prob_bot_mark(x$source), "</li>"), ""), collapse = ""), "</ul>") else "",
     if (length(am)) paste0("<p><b>", if (length(done)) "Questions from the latest round" else "Questions", "</b></p><ul>",
       paste0(vapply(seq_along(am), function(k) { x <- am[[k]]
         paste0("<li>", q(x),
                if (length(x$readings)) paste0("<br><small>Could mean: ", html_esc(paste(x$readings, collapse = " / ")), "</small>") else "",
-               if (nzchar(typed[k])) paste0("<br>Answer: <b>", html_esc(typed[k]), "</b> <i>(given on the Problem tab, not yet used in a refinement)</i>")
+               if (nzchar(typed[k])) paste0("<br>Answer: <b>", html_esc(typed[k]), "</b>", .prob_bot_mark(srcs[k]), " <i>(given on the Problem tab, not yet used in a refinement)</i>")
                else "<br><i>Not answered yet.</i>", "</li>") }, ""), collapse = ""), "</ul>") else "")
 }
 prob_log_html <- function(p) {

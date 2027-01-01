@@ -291,6 +291,8 @@ agents_from_plan <- function(cfg, plan, providers) {
                                           reasoning = e$reasoning %||% "", evidence = e$evidence %||% "",
                                           goal = e$why %||% ""))
     a$name <- unique_agent_name(a$name, agents)
+    # The dimension-anchored panel: the dimension this participant leads on (build_persona says so).
+    dm <- as.character(unlist(e$dimension))[1]; if (length(dm) && !is.na(dm) && nzchar(trimws(dm))) a$dimension <- trimws(dm)
     agents <- c(agents, list(a))
   }
   # Read (and removed) by the caller, which shows them to the user.
@@ -353,7 +355,7 @@ agents_to_df <- function(agents) {
                       Provider = character(), Reasoning = character(), Evidence = character(),
                       stringsAsFactors = FALSE))
   }
-  do.call(rbind, lapply(seq_along(agents), function(i) {
+  d <- do.call(rbind, lapply(seq_along(agents), function(i) {
     a <- agents[[i]]
     # One value per field, "" when missing: a seat without, say, an evidence
     # preference made data.frame() fail and the whole roster table with it.
@@ -361,4 +363,8 @@ agents_to_df <- function(agents) {
     data.frame(Order = i, Name = one(a$name), Role = one(a$role), Provider = one(a$provider),
                Reasoning = one(a$reasoning), Evidence = one(a$evidence), stringsAsFactors = FALSE)
   }))
+  # A dimension-anchored panel: which dimension each participant leads on (only when any does).
+  dims <- vapply(agents, function(a) { v <- as.character(unlist(a$dimension))[1]; if (length(v) && !is.na(v)) v else "" }, "")
+  if (any(nzchar(dims))) d$`Leads on` <- dims
+  d
 }

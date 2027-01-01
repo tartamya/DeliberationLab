@@ -52,7 +52,7 @@ REPORTS_DIR <- Sys.getenv("DELIB_REPORTS_DIR", unset = file.path(APP_DIR, "repor
 
 for (f in c("config_loader.R", "llm_api.R", "prompt_templates.R", "planner.R",
             "agent_factory.R", "moderator.R", "knowledge_graph.R", "debate_engine.R",
-            "synthesis_engine.R", "integrity.R", "memory.R", "ui_helpers.R", "reports.R",
+            "synthesis_engine.R", "integrity.R", "dimension_coverage.R", "memory.R", "ui_helpers.R", "reports.R",
             "topic_finder.R", "issue_map.R", "workbench.R",
             "claim_registry.R", "evidence_grader.R", "claim_adjudicator.R", "methodology_auditor.R", "invention_engine.R", "bg_jobs.R",
             "speech.R", "ui_prefs.R", "usage_ledger.R", "timings.R", "desktop.R", "rca_engine.R", "hypothesis_engine.R", "decision_log.R", "solution_evaluator.R", "problem_engine.R", "problem_structure.R", "resolution_check.R", "replicates.R", "argument_check.R", "tme_registry.R", "tme_recovery.R", "tme_estimate.R", "tme_quality.R", "tme_budget.R", "tme_dashboard.R", "tme_compress.R", "argument_map.R", "amap_cards.R", "project_status.R", "settings_snapshot.R", "billing.R", "provider_credits.R")) {
@@ -661,16 +661,19 @@ ui <- page_navbar(
                     placeholder = "Name shown under the heading of every exported PDF"),
           radioButtons("panel_design", "Panel design",
                        choices = c("Five-role adversarial scrutiny (Proposer / Challenger / Steelman / Source Auditor + Synthesiser verdict)" = "five_role",
-                                   "Planner's free choice of experts" = "free"),
+                                   "Planner's free choice of experts" = "free",
+                                   "One expert per dimension -- analytical diversity (each leads on a different dimension, with a different reasoning style)" = "dimensions"),
                        selected = "five_role"),
           helpText("Five-role: the four debating roles are fixed; the Planner assigns each a ",
                    "topic-specific domain lens, and the consensus step acts as the Synthesiser. ",
                    "The Source Auditor speaks first each round and, for the first two rounds, ",
                    "sees only a claims-and-evidence digest -- not the other participants' ",
                    "conclusions -- so its audit is formed independently. ",
-                   "Free choice: the Planner designs the panel from the full role library (previous behaviour)."),
-          conditionalPanel("input.panel_design == 'free'",
-            numericInput("planner_n_hint", "Target number of agents (hint)", value = 4, min = 2, max = 20)),
+                   "Free choice: the Planner designs the panel from the full role library (previous behaviour). ",
+                   "One per dimension: the Planner chooses the dimensions, then seats one expert to lead on each, no two with the ",
+                   "same reasoning style, so every angle has an owner. Only ticked dimensions get a seat."),
+          conditionalPanel("input.panel_design != 'five_role'",
+            numericInput("planner_n_hint", "Target number of agents (hint; one per dimension: the number of dimensions, at most 8)", value = 4, min = 2, max = 20)),
           actionButton("run_planner", "Run Planner", class = "btn-primary"),
           br(), br(),
           actionButton("apply_plan_agents", "Build participants from plan", class = "btn-success"),
@@ -968,6 +971,8 @@ ui <- page_navbar(
         checkboxInput("include_kg_consensus",
                       "Append the knowledge graph as a landscape page (PDF only; adds a few seconds)", value = FALSE),
         uiOutput("run_integrity_card"),
+        uiOutput("dimension_coverage_card"),
+        uiOutput("dim_judge_box"),
         uiOutput("debate_quality_card"),
         uiOutput("consensus_view")
       ),
@@ -2078,6 +2083,7 @@ server <- function(input, output, session) {
             tryCatch(pst_plan_additions(rv$prob, cfg), error = function(e) NULL)
     if (!is.null(pa)) {
       out$plan <- pst_apply_to_plan(out$plan, pa)
+      out$plan <- plan_fill_dimension_owners(out$plan, cfg_live())   # one-per-dimension panel: the added dimensions get an expert too
       if (length(pa$dimensions)) log_event("INFO", paste0("Planner: dimensions added from the problem's categories: ", paste(vapply(pa$dimensions, function(d) d$name, ""), collapse = "; "), "."))
       if (!is.null(pa$settings)) log_event("INFO", paste0("Planner: mode set by the problem's method (", pa$method, "): ", pa$settings$mode, ", ", pa$settings$objective, "."))
     }
@@ -2876,13 +2882,15 @@ server <- function(input, output, session) {
       # e$expertise its planner-assigned domain lens.
       label <- e$name %||% e$role
       lens <- if (nzchar(e$expertise %||% "")) paste0(" [lens: ", e$expertise, "]") else ""
+      if (nzchar(e$dimension %||% "")) lens <- paste0(" [leads on: ", e$dimension, "]", lens)
       tags$li(strong(label), lens, " -- ", e$reasoning, " / ", e$evidence, " ", em(e$why))
     })
     tags$div(
       info_card(paste0("Source: ", p$source, " | recommended agents: ", p$recommended_num_agents),
                 tags$p(em(p$rationale))),
       info_card("Dimensions", tags$ul(dim_items)),
-      info_card("Experts", tags$ul(expert_items)),
+      info_card(if (identical(p$panel %||% "", "dimensions")) "Experts -- one per dimension" else "Experts", tags$ul(expert_items),
+                if (length(p$panel_notes)) tags$p(class = "small text-muted", paste(unlist(p$panel_notes), collapse = " ")) else NULL),
       info_card("Debate questions", tags$ul(lapply(unlist(p$debate_questions), tags$li))),
       layout_columns(col_widths = c(6, 6),
         info_card("Mode and moderator",
@@ -2907,11 +2915,22 @@ server <- function(input, output, session) {
     # cfg_live(): seat from the live library so a role imported this session
     # arrives with its expertise, constraints and dials rather than as a bare
     # fallback agent.
-    built <- agents_from_plan(cfg_live(), rv$plan, provs)
+    plan_b <- rv$plan; skipped <- character(0)
+    if (identical(plan_b$panel %||% "", "dimensions")) {   # one per dimension: a seat for each TICKED dimension
+      act <- dims_active()
+      if (!is.null(act)) {
+        keep <- vapply(plan_b$experts, function(e) (e$dimension %||% "") %in% act, logical(1))
+        skipped <- vapply(plan_b$experts[!keep], function(e) e$dimension %||% "", "")
+        plan_b$experts <- plan_b$experts[keep]
+        if (!length(plan_b$experts)) return(step_block("Every dimension is unticked, so no one would be seated.", c("Planner tab: tick at least one dimension.")))
+      }
+    }
+    built <- agents_from_plan(cfg_live(), plan_b, provs)
     notes <- attr(built, "seating_notes"); attr(built, "seating_notes") <- NULL
     rv$agents <- built
     rv$roster_ready <- length(rv$agents) > 0
     showNotification(paste("Built", length(rv$agents), "participants from the plan."), type = "message")
+    if (length(skipped)) showNotification(paste0("Not seated (dimension unticked): the expert for ", paste(skipped, collapse = ", "), "."), type = "message", duration = 10)
     # An evidence role that cannot search, or several sharing one searching provider (R/agent_factory.R).
     if (length(notes)) showNotification(paste(notes, collapse = " "), type = "warning", duration = 15)
     go_tab("Participants")
@@ -3084,7 +3103,7 @@ server <- function(input, output, session) {
       # Names key the transcript/analytics; uniquify against the OTHER agents
       # so an edit can keep its own name without being renamed to "(2)".
       a$name <- unique_agent_name(a$name, rv$agents[-idx])
-      a$id <- rv$agents[[idx]]$id; rv$agents[[idx]] <- a
+      a$id <- rv$agents[[idx]]$id; a$dimension <- rv$agents[[idx]]$dimension; rv$agents[[idx]] <- a   # the lead dimension stays with the seat
       showNotification(paste("Saved:", a$name), type = "message")
     } else {
       # First participant of the user's own replaces the starter pair.
@@ -3808,6 +3827,7 @@ server <- function(input, output, session) {
     # 2026-12-22). The permanent ledger (usage/) keeps every call regardless.
     rv$history <- list(); rv$kg <- empty_kg(); rv$analytics <- NULL; rv$consensus <- NULL
     if (!isTRUE(repl$active)) rv$replicates <- NULL   # replicates belong to the previous debate (a replicate run keeps them)
+    rv$dim_judge <- NULL   # the coverage judgement belongs to the previous debate (a replicate run puts it back with the original)
     rv$cae <- NULL   # claim adjudication belongs to the previous debate
     rv$rca <- NULL; rv$rca_edit <- NULL                   # ... and so do its effects and root causes
     rv$rca_sel_ids <- character(0); rv$rca_focus <- NULL  # (EFF-01 of the next debate is another effect)
@@ -4861,12 +4881,13 @@ server <- function(input, output, session) {
   rep_fraction <- function() {
     reps <- max(1L, repl$target - 1L); done <- max(0L, length(repl$runs) - 1L)
     expected <- max(1, length(rv$agents) * suppressWarnings(as.numeric(input$n_rounds %||% 1)), na.rm = TRUE)
-    turns <- if (identical(repl$stage, "deliberating")) min(length(rv$history), expected) else expected
+    turns <- if (identical(repl$stage, "deliberating")) min(length(rv$history), expected) else if (identical(repl$stage, "starting")) 0 else expected
     f <- switch(repl$stage, deliberating = 0.9 * turns / expected, synthesising = 0.95, comparing = 1, 0)
     overall <- if (identical(repl$stage, "comparing")) 0.99 else min(0.99, (done + f) / reps)
     label <- if (identical(repl$stage, "comparing")) "comparing the runs"
              else sprintf("repeat %d of %d -- %s", min(done + 1L, reps), reps,
-                          if (identical(repl$stage, "synthesising")) "synthesising" else sprintf("turn %d of %d", as.integer(turns), as.integer(expected)))
+                          switch(repl$stage, synthesising = "writing its synthesis", starting = "starting",
+                                 sprintf("turn %d of %d under way", as.integer(min(turns + 1, expected)), as.integer(expected))))
     list(overall = overall, label = label)
   }
   rep_take_state <- function() isolate(setNames(lapply(REP_STATE_FIELDS, function(k) rv[[k]]), REP_STATE_FIELDS))
@@ -4898,7 +4919,11 @@ server <- function(input, output, session) {
     repl$target <- n + 1L; repl$cancel <- FALSE; repl$settings <- rep_settings_now(); repl$active <- TRUE
     rep_env$prog <- shiny::Progress$new(session, min = 0, max = 1); rep_env$prog$set(message = "Replicates", detail = "starting", value = 0)
     log_event("INFO", sprintf("Replicates: %d more run%s of this debate started.", n, if (n == 1) "" else "s"))
-    rep_launch_next()
+    # Launched a moment later, not here: the first turn is a model call that can take a minute,
+    # and run inside this click the page could not show the progress bar until it returned --
+    # it looked frozen (the user, 1 Jan 2027). Returning first lets the page draw the bar.
+    repl$stage <- "starting"
+    later::later(function() if (!session_closed()) shiny::withReactiveDomain(session, isolate(rep_launch_next())), delay = 0.3)
   })
   # Started by a later::later callback after each repeat, where there is NO reactive
   # context: every read of a reactive value must be isolated, or Shiny stops the app
@@ -4989,7 +5014,8 @@ server <- function(input, output, session) {
                if (isTRUE(rv$running) && length(rv$current_speaker)) paste0(" (", rv$current_speaker, ")") else "", "."),
       tags$div(class = "progress", style = "height:18px;",
         tags$div(class = "progress-bar progress-bar-striped progress-bar-animated", role = "progressbar",
-                 style = sprintf("width:%d%%;", pct), `aria-valuenow` = pct, `aria-valuemin` = 0, `aria-valuemax` = 100, paste0(pct, "%"))))
+                 style = sprintf("width:%d%%;", pct), `aria-valuenow` = pct, `aria-valuemin` = 0, `aria-valuemax` = 100, paste0(pct, "%"))),
+      tags$div(class = "small text-muted", style = "margin-top:4px;", "The bar moves each time a reply arrives; a single turn can take a minute or more. The debate on screen changes while a repeat runs and returns at the end."))
   })
   output$rep_view <- renderUI({
     if (is.null(rv$replicates)) return(p(class = "text-muted", style = "margin-top:10px;", "No replicates yet."))
@@ -6015,16 +6041,49 @@ server <- function(input, output, session) {
     if (length(rv$history) == 0) return(NULL)
     run_integrity(rv$history, rv$agents, cfg, rv$kg, rv$consensus, rv$usage_log, rv$plan,
                   settings = list(mode = input$mode, moderator = input$moderator,
-                                  temperature = input$temperature, max_tokens = input$max_tokens),
+                                  temperature = input$temperature, max_tokens = input$max_tokens, active_dimensions = dims_active(), dim_judge = rv$dim_judge),
                   cae = rv$cae)
   })
   output$run_integrity_card <- renderUI(integrity_html(ri()))
+  # How the debate's attention was shared between the dimensions, and by whom (R/dimension_coverage.R; a word count, no AI call).
+  dcov <- reactive(if (length(rv$history) == 0 || is.null(rv$plan)) NULL else
+    tryCatch(dc_attach_judge(dimension_coverage(rv$history, rv$plan$dimensions, rv$agents, cfg, dims_active()), rv$dim_judge, rv$debate_id), error = function(e) NULL))
+  output$dimension_coverage_card <- renderUI(coverage_html(dcov()))
+  # The AI judgement of the coverage (R/dimension_coverage.R: dimension_judge): one meta call, on request.
+  output$dim_judge_box <- renderUI({
+    cv <- dcov(); if (is.null(cv)) return(NULL)
+    est <- tryCatch(dj_estimate(cfg, input$meta_provider, meta_model(), input$topic, .dj_dims(rv$plan$dimensions, dims_active()), rv$agents, rv$history),
+                    error = function(e) NULL)
+    stale <- !is.null(rv$dim_judge) && is.null(cv$judge)
+    div(style = "margin:-6px 0 14px 0;",
+      actionButton("dim_judge_run", if (is.null(cv$judge)) "Judge coverage with AI" else "Judge again", class = "btn-sm btn-outline-primary", icon = icon("scale-balanced")),
+      span(class = "small text-muted", style = "margin-left:8px;",
+        sprintf("One call to %s reads the debate and says, for each dimension, whether it was argued, touched in passing or not addressed, and by whom%s.",
+                (provider_by_id(cfg, input$meta_provider %||% "")$name %||% input$meta_provider %||% "the meta provider"),
+                if (!is.null(est) && !is.na(est$usd)) sprintf(" (about %s tokens, about $%.3f)", format(round(est$tokens_in + est$tokens_out), big.mark = ","), est$usd) else ""),
+        if (stale) tags$b(style = "color:#B9770E;", " The last judgement was for an earlier state of this debate; judge again.") else NULL))
+  })
+  observeEvent(input$dim_judge_run, {
+    if (isTRUE(rv$running)) return(step_block("A deliberation is running. Judge its coverage when it has finished."))
+    if (is.null(rv$plan) || !length(rv$history)) return(step_block("There is no debate with dimensions to judge yet.", DELIB_STEPS))
+    res <- withProgress(message = "Judging the dimension coverage...", value = 0.5,
+      dimension_judge(cfg, input$topic %||% "", rv$plan$dimensions, rv$agents, rv$history, input$meta_provider, meta_key(),
+                      model = meta_model(), fallbacks = meta_fallbacks(input$meta_provider), active = dims_active(),
+                      debate_id = rv$debate_id, use_cache = isTRUE(input$use_cache)))
+    if (!is.null(res$usage)) log_usage("coverage judgement", res$provider %||% input$meta_provider, res$model, res$usage, FALSE)
+    if (!isTRUE(res$ok)) { log_event("WARN", paste("Coverage judgement failed:", res$error %||% "?"))
+      return(showNotification(paste("The coverage judgement failed:", res$error %||% "no reply"), type = "error", duration = 10)) }
+    rv$dim_judge <- res$judgement
+    n_bad <- length(dc_problems(dc_attach_judge(dcov(), res$judgement, rv$debate_id)))
+    log_event("INFO", sprintf("Coverage judged by %s: %d point(s) need attention.", res$judgement$by_model, n_bad))
+    showNotification(if (n_bad) sprintf("Coverage judged: %d point(s) need attention (see the table).", n_bad) else "Coverage judged: every dimension was argued.", type = "message")
+  })
 
   observeEvent(input$copy_consensus, {
     if (is.null(rv$consensus)) { return(step_block("There is no consensus to copy yet.", c(DELIB_STEPS, "Consensus tab: Generate Consensus."))) }
     session$sendCustomMessage("clipboard_copy",
                               consensus_to_text(rv$consensus, input$topic, plan = consensus_plan(),
-                                                quality = dq(), plan_inputs = plan_inputs(), cae = rv$cae, kg = rv$kg, replicates = rv$replicates))
+                                                quality = dq(), plan_inputs = plan_inputs(), cae = rv$cae, kg = rv$kg, replicates = rv$replicates, coverage = dcov()))
     showNotification("Consensus copied to clipboard.", type = "message")
   })
   output$dl_consensus_pdf <- downloadHandler(
@@ -6049,9 +6108,9 @@ server <- function(input, output, session) {
       pdf_or_text(file,
         function() billed_html(consensus_html(input$topic, rv$consensus, meta = meta, plan = plan, kg_png = kg_png, quality = quality,
                                   synthesiser = identical(rv$plan$panel %||% "", "five_role"),
-                                  plan_inputs = if (is.null(plan)) NULL else plan_inputs(), cae = rv$cae, kg = rv$kg, replicates = rv$replicates), "consensus"),
+                                  plan_inputs = if (is.null(plan)) NULL else plan_inputs(), cae = rv$cae, kg = rv$kg, replicates = rv$replicates, coverage = dcov()), "consensus"),
         function() billed_text(consensus_to_text(rv$consensus, input$topic, plan = plan, quality = quality,
-                                     plan_inputs = if (is.null(plan)) NULL else plan_inputs(), cae = rv$cae, kg = rv$kg, replicates = rv$replicates), "consensus"),
+                                     plan_inputs = if (is.null(plan)) NULL else plan_inputs(), cae = rv$cae, kg = rv$kg, replicates = rv$replicates, coverage = dcov()), "consensus"),
         title = paste("Consensus:", input$topic), subtitle = meta, plain = isTRUE(rv$running))
       if (!is.null(kg_png)) unlink(kg_png)
     })
@@ -7353,7 +7412,7 @@ server <- function(input, output, session) {
     if (job_running("prob")) { showNotification("Wait for the problem analysis to finish, or cancel it.", type = "warning"); return() }
     p <- tryCatch(prob_load(f), error = function(e) { showNotification(conditionMessage(e), type = "error"); NULL })
     if (is.null(p)) return()
-    rv$prob <- p; prob_bump()
+    rv$prob <- p; rv$prob_ai_filled <- prob_ai_filled_from(p); prob_bump()
     updateTextAreaInput(session, "prob_text", value = p$original %||% "")
     updateTextAreaInput(session, "prob_background", value = p$background %||% "")
     updateTextInput(session, "prob_save_name", value = p$name %||% "")
@@ -7400,6 +7459,7 @@ server <- function(input, output, session) {
     cost <- rca_cost(jrows, r$usage, cfg)
     r$cost <- if (identical(what, "refine")) rca_cost_add(isolate(rv$prob)$cost, cost) else cost
     r$pending <- NULL                                   # the answers typed in Clarify are now in r$answered
+    rv$prob_ai_filled <- list(); prob_chatbot_msg(NULL)   # the questions change with a new round
     r$usage <- list()
     saved <- if (nzchar(r$name %||% "")) tryCatch({ f <- prob_save(r, r$name, prob_dir(APP_DIR)); r$saved_at <- Sys.time(); TRUE },
                                                   error = function(e) { log_event("WARN", paste("Problem definition not saved:", conditionMessage(e))); FALSE }) else FALSE
@@ -7435,16 +7495,73 @@ server <- function(input, output, session) {
     am <- p$analysis$ambiguities; typed <- prob_pending_for(p)
     tagList(
       if (!length(am)) p(class = "small", "No ambiguous wording found.") else
-        tagList(p(class = "small", "Answer what you can; leave the rest blank. Your answers are treated as authoritative."),
+        tagList(p(class = "small", "Answer what you can; leave the rest blank. Your answers are treated as authoritative; answers filled in from a chatbot (below) are passed on as suggestions, not as yours."),
           lapply(seq_along(am), function(k) { x <- am[[k]]
             div(style = "margin-bottom:6px;",
                 textInput(paste0("prob_ans_", k), HTML(paste0("&ldquo;<b>", htmltools::htmlEscape(x$quote), "</b>&rdquo; -- ",
                                                              htmltools::htmlEscape(x$question))), value = typed[k], width = "100%",
                           placeholder = if (length(x$readings)) paste("e.g.", paste(x$readings, collapse = " / ")) else "")) })),
+      # No one to answer? Copy the questions, with the problem, as a prompt for any chatbot, and
+      # paste its reply back (the user's request, 1 Jan 2027). Nothing is sent by the app.
+      if (length(am)) tags$details(class = "small", style = "margin:4px 0 10px 0;",
+        tags$summary(tags$b("No one can answer? Ask a chatbot")),
+        p(style = "margin-top:6px;", "Copies the problem, its background and these questions as a prompt for any chatbot (ChatGPT, Claude, Gemini...). ",
+          "Paste its reply below and press Fill: the answers go into the boxes, marked as the chatbot's. The prompt contains your problem text."),
+        actionButton("prob_chatbot_copy", "Copy questions as a chatbot prompt", class = "btn-sm", icon = icon("clipboard")),
+        tags$details(style = "margin:6px 0;", tags$summary("Show the prompt"), verbatimTextOutput("prob_chatbot_prompt_txt")),
+        textAreaInput("prob_chatbot_reply", "Paste the chatbot's reply here", rows = 5, width = "100%",
+                      placeholder = "A1: ...\nA2: ..."),
+        checkboxInput("prob_chatbot_replace", "Also replace answers already typed", value = FALSE),
+        actionButton("prob_chatbot_fill", "Fill the answers", class = "btn-sm btn-primary", icon = icon("file-import")),
+        uiOutput("prob_chatbot_status")),
       textAreaInput("prob_corrections", "Anything else to correct? (for example: out of scope -- urban clinics)", rows = 2, width = "100%"),
       div(actionButton("prob_refine", "Refine with my answers", class = "btn-sm btn-primary"),
           span(class = "small text-muted", sprintf(" 1 AI call, roughly $%.3f. Your table edits are included.",
                prob_estimate(cfg, list(drafter = list(provider = input$prob_drafter %||% "")), refine = TRUE)$high))))
+  })
+  # ---- answers from an outside chatbot (R/problem_engine.R: prob_chatbot_prompt) ----
+  # rv$prob_ai_filled: question key -> the answer the chatbot gave. An answer still as filled is
+  # the chatbot's; one the user has changed is the user's.
+  prob_sources_now <- function(p, typed) {
+    am <- p$analysis$ambiguities %||% list(); filled <- isolate(rv$prob_ai_filled) %||% list()
+    vapply(seq_along(am), function(k) { f <- filled[[.prob_qkey(am[[k]])]]
+      if (!is.null(f) && nzchar(trimws(typed[k] %||% "")) && identical(trimws(typed[k]), trimws(f))) "chatbot" else "user" }, "")
+  }
+  prob_ai_filled_from <- function(p) {   # after a load: the pending answers marked as the chatbot's
+    out <- list(); for (x in p$pending %||% list()) if (identical(x$source, "chatbot")) out[[.prob_qkey(x)]] <- .cae_str(x$answer); out
+  }
+  prob_chatbot_text <- reactive({ rv$prob_rev; p <- rv$prob; if (!prob_analysed(p)) "" else prob_chatbot_prompt(p) })
+  output$prob_chatbot_prompt_txt <- renderText(prob_chatbot_text())
+  observeEvent(input$prob_chatbot_copy, {
+    txt <- prob_chatbot_text()
+    if (!nzchar(txt)) return(showNotification("There are no questions to copy.", type = "warning"))
+    session$sendCustomMessage("clipboard_copy", txt)
+    showNotification("Copied. Paste it into any chatbot, then paste its reply into the box below and press Fill.", type = "message", duration = 8)
+  })
+  prob_chatbot_msg <- reactiveVal(NULL)
+  output$prob_chatbot_status <- renderUI({ m <- prob_chatbot_msg(); if (is.null(m)) NULL else p(class = "small", style = "margin-top:6px;", m) })
+  observeEvent(input$prob_chatbot_fill, {
+    p <- rv$prob; am <- p$analysis$ambiguities %||% list(); if (!length(am)) return()
+    ans <- prob_parse_chatbot_answers(input$prob_chatbot_reply %||% "", length(am))
+    if (!any(nzchar(ans))) {
+      prob_chatbot_msg("No answers found. The reply should have lines starting A1:, A2: ... (or 1., 2. ...), as the prompt asks.")
+      return(showNotification("No answers found in the reply.", type = "warning"))
+    }
+    filled <- rv$prob_ai_filled %||% list(); n_fill <- 0L; n_kept <- 0L; replace <- isTRUE(input$prob_chatbot_replace)
+    for (k in seq_along(am)) {
+      if (!nzchar(ans[k])) next
+      cur <- trimws(input[[paste0("prob_ans_", k)]] %||% "")
+      if (nzchar(cur) && !replace && !identical(cur, trimws(filled[[.prob_qkey(am[[k]])]] %||% ""))) { n_kept <- n_kept + 1L; next }
+      updateTextInput(session, paste0("prob_ans_", k), value = ans[k])
+      filled[[.prob_qkey(am[[k]])]] <- ans[k]; n_fill <- n_fill + 1L
+    }
+    rv$prob_ai_filled <- filled
+    n_none <- sum(!nzchar(ans))
+    msg <- paste0("Filled ", n_fill, " of ", length(am), " answer", if (length(am) == 1) "" else "s", " from the chatbot",
+                  if (n_kept) paste0("; kept ", n_kept, " you had typed (tick the box to replace them)") else "",
+                  if (n_none) paste0("; ", n_none, " left blank (UNKNOWN or missing)") else "",
+                  ". Check them, change any you know better, then press Refine: answers still as filled go in as the chatbot's suggestions.")
+    prob_chatbot_msg(msg); log_event("INFO", paste("Problem:", msg))
   })
   # The record with the answers typed in Clarify but not yet refined: the report,
   # a saved definition and a session carry them.
@@ -7452,14 +7569,15 @@ server <- function(input, output, session) {
     if (!prob_analysed(p)) return(p)
     am <- p$analysis$ambiguities %||% list()
     if (length(am) && any(vapply(seq_along(am), function(k) !is.null(isolate(input[[paste0("prob_ans_", k)]])), TRUE)))
-      p <- prob_with_pending(p, vapply(seq_along(am), function(k) isolate(input[[paste0("prob_ans_", k)]]) %||% "", ""))
+      { typed <- vapply(seq_along(am), function(k) isolate(input[[paste0("prob_ans_", k)]]) %||% "", "")
+        p <- prob_with_pending(p, typed, prob_sources_now(p, typed)) }
     p
   }
   observeEvent(input$prob_refine, {
     p <- rv$prob; if (!prob_analysed(p)) return()
     am <- p$analysis$ambiguities
-    p$answers <- lapply(seq_along(am), function(k) list(quote = am[[k]]$quote, question = am[[k]]$question,
-                                                         answer = trimws(input[[paste0("prob_ans_", k)]] %||% "")))
+    typed <- vapply(seq_along(am), function(k) trimws(input[[paste0("prob_ans_", k)]] %||% ""), ""); src <- prob_sources_now(p, typed)
+    p$answers <- lapply(seq_along(am), function(k) list(quote = am[[k]]$quote, question = am[[k]]$question, answer = typed[k], source = src[k]))
     p$corrections <- trimws(input$prob_corrections %||% "")
     st <- trimws(input$prob_statement_edit %||% "")
     if (nzchar(st)) p$analysis$statement <- st                     # an edited statement is the starting point
@@ -8014,6 +8132,7 @@ server <- function(input, output, session) {
       hyp = rv$hyp, opt = rv$opt,     # the Hypotheses and Options tabs (plan steps 2-3; NULL if none)
       decisions = rv$decisions,       # the approval gates' decision log (R/decision_log.R)
       replicates = rv$replicates,     # repeat runs and what they agree on (R/replicates.R; NULL if none)
+      dim_judge = rv$dim_judge,       # the AI judgement of the dimension coverage (R/dimension_coverage.R; NULL if none)
       prob = prob_now(rv$prob), # the Problem tab: the problem definition (NULL if none), with answers typed in Clarify
       billing_requested_by = input$bill_requested_by %||% "",   # the client this debate's reports are for
       topic_source = rv$topic_source,   # where the topic came from (Home > Project status)
@@ -8081,10 +8200,10 @@ server <- function(input, output, session) {
     # -- consensus (if present) --
     if (!is.null(rv$consensus)) {
       cp <- tryCatch(consensus_plan(), error = function(e) NULL)
-      put("consensus.txt", writeLines(billed_text(consensus_to_text(rv$consensus, topic, plan = cp, cae = rv$cae, kg = rv$kg, replicates = rv$replicates), "consensus"), fp("consensus.txt"), useBytes = TRUE))
+      put("consensus.txt", writeLines(billed_text(consensus_to_text(rv$consensus, topic, plan = cp, cae = rv$cae, kg = rv$kg, replicates = rv$replicates, coverage = isolate(dcov())), "consensus"), fp("consensus.txt"), useBytes = TRUE))
       put("consensus.pdf", {
-        pdf_or_text(fp("consensus.pdf"), function() billed_html(consensus_html(topic, rv$consensus, meta = meta, plan = cp, cae = rv$cae, kg = rv$kg, replicates = rv$replicates), "consensus"),
-                    function() billed_text(consensus_to_text(rv$consensus, topic, plan = cp, cae = rv$cae, kg = rv$kg, replicates = rv$replicates), "consensus"),
+        pdf_or_text(fp("consensus.pdf"), function() billed_html(consensus_html(topic, rv$consensus, meta = meta, plan = cp, cae = rv$cae, kg = rv$kg, replicates = rv$replicates, coverage = isolate(dcov())), "consensus"),
+                    function() billed_text(consensus_to_text(rv$consensus, topic, plan = cp, cae = rv$cae, kg = rv$kg, replicates = rv$replicates, coverage = isolate(dcov())), "consensus"),
                     title = paste("Consensus:", topic), subtitle = meta, plain = isTRUE(rv$running))
       })
     }
@@ -8221,6 +8340,7 @@ server <- function(input, output, session) {
     rv$opt <- if (opt_present(state$opt)) state$opt else NULL
     rv$decisions <- if (is.list(state$decisions)) state$decisions else list()
     rv$replicates <- if (length(state$replicates$runs)) state$replicates else NULL   # none in debates saved before them
+    rv$dim_judge <- if (length(state$dim_judge$rows)) state$dim_judge else NULL
     if (exists("hyp_bump", mode = "function")) { hyp_bump(); opt_bump() }
     rt <- trimws(if (rca_present(state$rca)) .cae_str(state$rca$topic) else "")   # its own topic, else the debate's
     if (!nzchar(rt)) rt <- trimws(state$topic %||% "")
@@ -8229,6 +8349,7 @@ server <- function(input, output, session) {
     # The Problem tab's definition (none in sessions saved before it).
     if (job_running("prob")) job_cancel("prob")
     rv$prob <- if (prob_present(state$prob)) state$prob else NULL
+    rv$prob_ai_filled <- prob_ai_filled_from(rv$prob)   # which pending answers were the chatbot's
     updateTextAreaInput(session, "prob_text", value = rv$prob$original %||% "")
     updateTextAreaInput(session, "prob_background", value = rv$prob$background %||% "")
     updateTextInput(session, "prob_save_name", value = rv$prob$name %||% "")
@@ -8370,7 +8491,7 @@ server <- function(input, output, session) {
     rv$debate_token <- rv$debate_token + 1; rv$inv_token <- rv$inv_token + 1   # any late job result is discarded
     rv$plan <- NULL; rv$plan_msg <- NULL
     rv$agents <- default_agents(cfg, DEFAULT_ACTIVE); rv$roster_ready <- FALSE; rv$roster_stale <- FALSE
-    rv$history <- list(); rv$kg <- empty_kg(); rv$analytics <- NULL; rv$consensus <- NULL; rv$replicates <- NULL
+    rv$history <- list(); rv$kg <- empty_kg(); rv$analytics <- NULL; rv$consensus <- NULL; rv$replicates <- NULL; rv$dim_judge <- NULL
     rv$formatted_output <- ""; rv$current_speaker <- NULL; rv$gate_flash_until <- NULL; rv$loaded_providers <- NULL
     rv$usage_log <- list(); rv$tme_plan <- NULL; rv$tme_plan_args <- NULL; rv$tme_alerts <- list(); rv$tme_fired <- character(0)
     rv$debate_id <- NULL; rv$next_debate_id <- new_debate_id(); rv$work_topic <- NULL
@@ -8380,7 +8501,7 @@ server <- function(input, output, session) {
     rv$inv <- NULL; rv$inv_docs <- list(); rv$inv_custom <- NULL; rv$inv_brief_rev <- rv$inv_brief_rev + 1
     updateTextAreaInput(session, "inv_problem", value = "")
     if (!keep_prob) {
-      rv$prob <- NULL; rv$prob_origin <- NULL; rv$tf_define_pending <- NULL
+      rv$prob <- NULL; rv$prob_origin <- NULL; rv$tf_define_pending <- NULL; rv$prob_ai_filled <- list()
       for (id in c("prob_text", "prob_background")) updateTextAreaInput(session, id, value = "")
       updateTextInput(session, "prob_save_name", value = ""); prob_bump()
     }
