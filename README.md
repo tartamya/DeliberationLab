@@ -299,6 +299,32 @@ as it was: a later turn or other ticked dimensions mark it stale (*judge
 again*). It is saved with the session, cleared by a new run, and appears in the
 consensus report.
 
+### Unsourced claims (Run Integrity)
+
+The citation check only sees numbered markers ([1], [2]). A debate can still lean
+on prose such as "studies show", "research finds" or "found in legal databases"
+with no actual source -- one saved debate cited "access-to-justice studies" for a
+60% figure four times and was marked clean. Run Integrity now has an *Unsourced
+claims* check, and a list under it shows each such sentence with its round and
+speaker (the claim highlighted).
+
+- **Counted:** a sentence that claims a body of evidence (studies, research,
+  analyses, data, surveys, models... show / find / suggest...) or points to a
+  vague place ("found in legal databases", "well documented").
+- **Not counted:** a source named next to the claim (a year, a [n] marker, a link,
+  "et al.", an organisation, an acronym such as IMA or WHO, a journal in italics,
+  authors); negations ("the studies do not show", "no evidence suggests");
+  hypotheticals ("where the evidence shows"); back-references ("the cited
+  surveys"); and sentences that say their source is unverified (counted apart as
+  honest). A place or a law is not a source: "evidence from Maharashtra projects"
+  and "analyses under the IT Act show" are counted.
+- **Warning** when an unsourced claim carries a figure (a percentage), or there
+  are five or more; a few general claims are listed without a warning. The same
+  figure repeated by one participant is named.
+
+It is a word pattern, not a fact check: it shows where to look. On 71 saved
+debates it warned on 41, almost all run without a web-search seat.
+
 The five-role panel fixes the mode at *Adversarial Scrutiny* in the plan, and
 **Apply recommended mode/moderator** writes that into Debate Setup. To run the
 five-role panel under a different mode, change the mode *after* applying the

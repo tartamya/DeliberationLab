@@ -971,6 +971,7 @@ ui <- page_navbar(
         checkboxInput("include_kg_consensus",
                       "Append the knowledge graph as a landscape page (PDF only; adds a few seconds)", value = FALSE),
         uiOutput("run_integrity_card"),
+        uiOutput("unsourced_card"),
         uiOutput("dimension_coverage_card"),
         uiOutput("dim_judge_box"),
         uiOutput("debate_quality_card"),
@@ -6045,6 +6046,8 @@ server <- function(input, output, session) {
                   cae = rv$cae)
   })
   output$run_integrity_card <- renderUI(integrity_html(ri()))
+  # Evidence claims that name no source (R/integrity.R: unsourced_claims), listed under Run Integrity.
+  output$unsourced_card <- renderUI(if (length(rv$history)) unsourced_html(unsourced_claims(rv$history)) else NULL)
   # How the debate's attention was shared between the dimensions, and by whom (R/dimension_coverage.R; a word count, no AI call).
   dcov <- reactive(if (length(rv$history) == 0 || is.null(rv$plan)) NULL else
     tryCatch(dc_attach_judge(dimension_coverage(rv$history, rv$plan$dimensions, rv$agents, cfg, dims_active()), rv$dim_judge, rv$debate_id), error = function(e) NULL))

@@ -407,6 +407,101 @@
                                                 if (cv$owners) ", each taken up by its lead" else ""))
 }
 
+# ---- evidence claims that name no source (the user's request, 1 Jan 2027) ----------------
+# The citation check above only sees numbered markers. A debate on AI liability in India
+# (AI_Regulation_P3, 28 Dec 2026) had every turn marked "clean" while one participant cited
+# "access-to-justice studies ... (found in legal databases)" for a 60% figure four times and
+# another wrote "cost-benefit analyses ... show" five times, neither naming a source. This finds
+# such prose: a sentence that claims a body of evidence (studies / research / analyses / data ...
+# show / find / suggest ...) or points to a vague place ("found in legal databases"), with nothing
+# specific in it -- no year, no [n] marker, no link, no "et al.", no named report. A sentence
+# that says its source is unverified ("a found lead only", "I have not read") is honest, not
+# counted. A word pattern, not a fact check: it finds where to look.
+.UNS_SUBJ <- "(studies|study|research|evidence|data|analyses|analysis|literature|surveys?|reports|estimates|findings|scholarship|meta-analys[ie]s|models|experience|experts|economists|scholars|statistics)"
+.UNS_VERB <- "(show|shows|showed|shown|suggest|suggests|suggested|indicate|indicates|demonstrate|demonstrates|find|finds|found|confirm|confirms|reveal|reveals|prove|proves|establish|establishes|report|reports)"
+.UNS_CLAIM <- paste0("\\b", .UNS_SUBJ, "\\b(?!-)[^.;!?]{0,110}?\\b", .UNS_VERB, "\\b|",
+  "\\bfound in (the )?[a-z -]{0,40}(databases?|literature|commentary|research)\\b|",
+  "\\baccording to (the )?(studies|research|experts|reports|data|the literature|estimates)\\b|",
+  "\\bit is (well[- ])?(documented|established) that\\b|\\b(widely|well)[- ]documented\\b")
+.UNS_SOURCED <- paste0("\\b(19|20)[0-9]{2}\\b|\\[[0-9]+\\]|https?://|\\bdoi\\b|\\bet al\\b|",
+  "\\b[A-Z][A-Za-z&]+( [A-Z][A-Za-z&]+)* (Study|Report|Survey|Review|Index|Commission|Institute|Bank|Organisation|Organization)\\b")
+.UNS_HEDGE <- "unverified|not verified|lead only|found lead|\\*found\\*|have not read|not confirmed|cannot confirm|could not verify|do not present (it|them) as verified"
+# A source named NEXT TO the claim (within 60 characters either side of it):
+# an organisation or publication word, an acronym that is not a method, a field or a law
+# (IMA, WHO, CWC, NFHS -- not AI, RCT, or the IT Act), a title in *italics*, or authors
+# ("Shanafelt, West, Tawfik"). A place ("Western Maharashtra projects") is not a source.
+.UNS_ORG <- "\\b(Ministry|Commission|Institute|Council|Bank|Organi[sz]ation|Association|Journal|University|Authority|Board|Agency|Department|Court|Tribunal|Foundation|Centre|Center|Bureau|Office|Academy|Lancet|Cochrane|Nature|Science)\\b"
+.UNS_ACR_STOP <- c("AI", "IT", "EU", "US", "UK", "ML", "LLM", "LLMS", "API", "APIS", "SME", "SMES", "MSME", "MSMES", "OK", "RCT", "RCTS", "GDP", "CEO", "R&D", "IP", "CE", "NGO", "NGOS", "MCH", "MMR", "NRW", "TCO", "KPI", "KPIS", "USD", "INR", "II", "III", "IV")
+.uns_named <- function(win) {
+  if (grepl(.UNS_ORG, win, perl = TRUE) || grepl("\\*[A-Z][^*]{3,}\\*", win, perl = TRUE) ||
+      grepl("\\b[A-Z][a-z]+, [A-Z][a-z]+(,| and) [A-Z][a-z]+", win, perl = TRUE)) return(TRUE)
+  acr <- regmatches(win, gregexpr("\\b[A-Z][A-Z&]{1,}[A-Za-z]*\\b(?! (Act|Rules|Code|Bill)\\b)", win, perl = TRUE))[[1]]
+  any(!(toupper(acr) %in% .UNS_ACR_STOP))
+}
+# Saying what evidence does NOT show is the careful kind: not counted.
+.UNS_NEG <- paste0("\\b(not|never|no longer|cannot|can't|don't|doesn't|fail to|fails to|yet to)\\b[^.;!?]{0,25}\\b", .UNS_VERB, "\\b")
+# "No evidence suggests ..." (a negation), and evidence already named: "the cited surveys", "these studies",
+# "the Fact Checker's sourced reporting" point back to sources given earlier.
+.UNS_BACK <- paste0("\\b(no|cited|quoted|sourced|above|aforementioned|these|those|same|your|their)\\s+([A-Za-z'\u2019-]+\\s+){0,3}", .UNS_SUBJ, "\\b")
+# A condition or a hypothetical, not a claim: "where lineage evidence shows a defect", "if the data suggest".
+.UNS_COND <- paste0("\\b(where|if|when|whenever|unless|whether|until|once|should|would|could|might)\\s+([a-z-]+\\s+){0,3}", .UNS_SUBJ, "\\b")
+.uns_sentences <- function(text) {
+  t <- gsub("\\s+", " ", gsub("[*_]{2,}", "", as.character(text %||% "")[1]))
+  unlist(strsplit(t, "(?<=[.;!?])\\s+(?=[A-Z(\"\u201c-])", perl = TRUE))
+}
+#' Evidence claims with no source, per turn. list(items, n, hedged, by_agent, repeats).
+unsourced_claims <- function(history) {
+  items <- list(); hedged <- 0L
+  for (k in seq_along(history %||% list())) { h <- history[[k]]
+    if (isFALSE(h$ok) || grepl("^\\[ERROR", as.character(h$text %||% "")[1])) next
+    for (s in .uns_sentences(h$text)) {
+      m <- regmatches(s, regexpr(.UNS_CLAIM, s, ignore.case = TRUE, perl = TRUE))
+      if (!length(m) || grepl(.UNS_SOURCED, s, perl = TRUE)) next
+      if (length(strsplit(s, " ", fixed = TRUE)[[1]]) < 8 || grepl(.UNS_NEG, m, ignore.case = TRUE, perl = TRUE)) next
+      if (grepl(.UNS_BACK, substr(s, max(1, regexpr(m, s, fixed = TRUE) - 40), regexpr(m, s, fixed = TRUE) + 40), ignore.case = TRUE, perl = TRUE) ||
+          grepl("\\b(sourced|cited) (reporting|evidence|material|figures|data)\\b", s, ignore.case = TRUE, perl = TRUE)) next
+      at <- regexpr(m, s, fixed = TRUE); win <- substr(s, max(1, at - 60), at + nchar(m) + 60)   # either side: "well documented (NMC and WHO data show ...)"
+      if (.uns_named(win)) next
+      if (grepl(.UNS_COND, s, ignore.case = TRUE, perl = TRUE) && !grepl(paste0(.UNS_SUBJ, "[^.;!?]{0,40}\\(found in"), s, ignore.case = TRUE, perl = TRUE)) next
+      if (grepl(.UNS_HEDGE, s, ignore.case = TRUE, perl = TRUE)) { hedged <- hedged + 1L; next }
+      fig <- regmatches(s, gregexpr("[0-9]+(\\.[0-9]+)? ?(%|per ?cent|percent)", s, ignore.case = TRUE))[[1]]
+      items <- c(items, list(list(turn = k, round = h$round %||% NA, agent = as.character(h$agent %||% "?")[1],
+                                  phrase = m, figures = gsub(" ", "", tolower(fig)), sentence = s)))
+    }
+  }
+  ag <- vapply(items, `[[`, "", "agent")
+  by <- if (length(ag)) sort(table(ag), decreasing = TRUE) else integer(0)
+  # the same figure in several unsourced claims by one participant ("60%" four times)
+  reps <- list(); for (a in unique(ag)) { f <- unlist(lapply(items[ag == a], `[[`, "figures")); t <- table(f); t <- t[t >= 2]
+    for (v in names(t)) reps <- c(reps, list(list(agent = a, figure = v, times = as.integer(t[[v]])))) }
+  list(items = items, n = length(items), hedged = hedged, by_agent = stats::setNames(as.integer(by), names(by)), repeats = reps)
+}
+.uns_short <- function(a) sub(" \\(.*\\)$", "", a)
+.check_unsourced <- function(history) {
+  if (!length(history %||% list())) return(NULL)
+  u <- unsourced_claims(history)
+  hon <- if (u$hedged) sprintf("; %d more were honestly marked unverified", u$hedged) else ""
+  if (u$n == 0) return(.finding("Unsourced claims", "ok", paste0("no claim of \"studies show\" without a named source", hon)))
+  who <- paste(sprintf("%s %d", .uns_short(names(u$by_agent)), u$by_agent), collapse = ", ")
+  rep <- if (length(u$repeats)) paste0("; ", paste(vapply(u$repeats, function(r) sprintf("%s used %s in %d of them", .uns_short(r$agent), r$figure, r$times), ""), collapse = "; ")) else ""
+  figs <- any(vapply(u$items, function(i) length(i$figures) > 0, logical(1)))
+  .finding("Unsourced claims", if (u$n >= 5 || figs) "warn" else "ok",   # a figure with no source is the risky kind (the 60% of 28 Dec)
+           sprintf("%d evidence claim%s name no source (%s)%s%s -- see the list below Run Integrity", u$n, if (u$n == 1) "" else "s", who, rep, hon))
+}
+#' The list, for the Consensus page: each claim with its turn and speaker.
+unsourced_html <- function(u) {
+  if (is.null(u) || u$n == 0) return(NULL)
+  h <- htmltools::tags
+  hl <- function(s, m) { i <- regexpr(m, s, fixed = TRUE); if (i < 1) return(s)
+    htmltools::tagList(substr(s, 1, i - 1), h$mark(m), substr(s, i + nchar(m), nchar(s))) }
+  h$details(class = "small", style = "margin:-6px 0 14px 0;",
+    h$summary(h$b(sprintf("Evidence claims with no source (%d)", u$n)),
+              h$span(class = "text-muted", " -- claims of studies, research or analyses that name none; check them before relying on the consensus")),
+    h$ul(style = "margin-top:6px;", lapply(u$items, function(i) h$li(
+      h$span(class = "text-muted", sprintf("Round %s, %s: ", i$round, i$agent)), hl(i$sentence, i$phrase)))),
+    h$p(class = "text-muted", style = "margin:0;", "A word pattern, not a fact check: it shows where to look. A sentence that names a year, a [n] source, a link or a named report is not listed."))
+}
+
 run_integrity <- function(history, agents = list(), cfg = NULL, kg = NULL,
                           consensus = NULL, usage_log = NULL, plan = NULL,
                           settings = list(), cae = NULL) {
@@ -416,6 +511,7 @@ run_integrity <- function(history, agents = list(), cfg = NULL, kg = NULL,
     .check_diversity(history),
     .check_dropped(history),
     .check_citations(history),
+    .check_unsourced(history),
     .check_retrieval(history, cfg),
     .check_evidence_seats(agents, cfg),
     .check_protocol(settings, plan),
