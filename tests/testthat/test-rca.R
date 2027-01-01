@@ -851,7 +851,7 @@ test_that("a re-adjudication while the job runs: the job's effects are linked to
 
 test_that("ticks and the results focus are cleared with the debate they belong to", {
   src <- paste(readLines(file.path(APP, "app.R"), warn = FALSE), collapse = "\n")
-  expect_match(src, "rv$rca_sel_ids <- character(0); rv$rca_focus <- NULL  # (EFF-01 of the next debate is another effect)", fixed = TRUE)
+  expect_match(src, "rv$rca_sel_ids <- character(0); rv$rca_focus <- NULL }  # (EFF-01 of the next debate is another effect)", fixed = TRUE)   # a debate's analysis (a standalone one is kept: 1 Jan 2027)
   expect_match(src, "rv$rca_edit <- NULL; rv$rca_sel_ids <- character(0); rv$rca_focus <- NULL", fixed = TRUE)
 })
 

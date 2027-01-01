@@ -165,13 +165,13 @@ say("6/7 checking that no key or private file is included")
 # Folders the app or launcher make while running (a test run from the staging
 # folder makes them): never packaged -- the installer leaves them out (ISCC
 # Excludes below) and the check skips them. Anything private ELSEWHERE fails.
-RUNTIME <- c("app/.secrets", "app/sessions", "app/reports", "app/topics", "app/prefs", "app/usage", "app/cache", "run")
+RUNTIME <- c("app/.secrets", "app/sessions", "app/reports", "app/topics", "app/prefs", "app/usage", "app/cache", "app/problems", "app/rootcause", "app/diagnostics", "run")
 all_files <- list.files(stage, recursive = TRUE, all.files = TRUE, full.names = FALSE)
 runtime_hit <- Reduce(`|`, lapply(RUNTIME, function(d) startsWith(all_files, paste0(d, "/"))), FALSE)
 if (any(runtime_hit)) say("    left out (made by a test run): ", paste(unique(sub("^((app/)?[^/]+)/.*$", "\\1", all_files[runtime_hit])), collapse = ", "))
 all_files <- all_files[!runtime_hit]
 app_files <- all_files[startsWith(all_files, "app/")]
-bad_names <- app_files[grepl("(^|/)(\\.secrets|sessions|reports|topics|prefs|usage|cache|\\.git|\\.claude)(/|$)|keys\\.txt$|(^|/)secrets\\.R$|\\.rds$|\\.RData$|\\.Rhistory$|roles\\.backup-",
+bad_names <- app_files[grepl("(^|/)(\\.secrets|sessions|reports|topics|prefs|usage|cache|problems|rootcause|diagnostics|\\.git|\\.claude)(/|$)|keys\\.txt$|(^|/)secrets\\.R$|\\.rds$|\\.RData$|\\.Rhistory$|roles\\.backup-",
                              app_files)]
 if (length(bad_names)) fail("private files in the build:\n  ", paste(bad_names, collapse = "\n  "))
 # A key-shaped string in any of the app's text files (the real keys file is

@@ -52,7 +52,7 @@ REPORTS_DIR <- Sys.getenv("DELIB_REPORTS_DIR", unset = file.path(APP_DIR, "repor
 
 for (f in c("config_loader.R", "llm_api.R", "prompt_templates.R", "planner.R",
             "agent_factory.R", "moderator.R", "knowledge_graph.R", "debate_engine.R",
-            "synthesis_engine.R", "integrity.R", "dimension_coverage.R", "memory.R", "ui_helpers.R", "reports.R",
+            "synthesis_engine.R", "integrity.R", "dimension_coverage.R", "methods_record.R", "memory.R", "ui_helpers.R", "reports.R",
             "topic_finder.R", "issue_map.R", "workbench.R",
             "claim_registry.R", "evidence_grader.R", "claim_adjudicator.R", "methodology_auditor.R", "invention_engine.R", "bg_jobs.R",
             "speech.R", "ui_prefs.R", "usage_ledger.R", "timings.R", "desktop.R", "rca_engine.R", "hypothesis_engine.R", "decision_log.R", "solution_evaluator.R", "problem_engine.R", "problem_structure.R", "resolution_check.R", "replicates.R", "argument_check.R", "tme_registry.R", "tme_recovery.R", "tme_estimate.R", "tme_quality.R", "tme_budget.R", "tme_dashboard.R", "tme_compress.R", "argument_map.R", "amap_cards.R", "project_status.R", "settings_snapshot.R", "billing.R", "provider_credits.R")) {
@@ -993,6 +993,27 @@ ui <- page_navbar(
             actionButton("stop_replicates", "Stop", class = "btn-outline-danger", icon = icon("stop"))),
         uiOutput("rep_progress"),
         uiOutput("rep_view"))),
+      # Methods and reproducibility (R/methods_record.R; the user's request, 1 Jan 2027): the nine
+      # questions a reader asks of an experiment, answered from the protocol recorded at the run's
+      # start and what the run produced; the human review is recorded here.
+      nav_panel("Methods", div(class = "claims-page",
+        p(class = "text-muted small",
+          "What a reader needs to judge or repeat this debate: the models, the prompts, the material, web access, how references were checked, ",
+          "the round structure, how the consensus was reached, replicate runs and human review. Filled in from what actually ran; a gap is marked, never filled. ",
+          "It also goes into the Consensus PDF."),
+        div(downloadButton("dl_methods_pack", "Reproducibility pack (.txt)", class = "btn-sm btn-outline-secondary"),
+            span(class = "small text-muted", style = "margin-left:8px;", "The record, the settings, the shared material and every seat's system prompt in full.")),
+        uiOutput("methods_view"),
+        card(card_header(icon("user-check"), " Human review"), card_body(
+          p(class = "small text-muted", "Record who reviewed this debate. Nothing here is checked by the app: it is your statement, and the report quotes it."),
+          textAreaInput("hr_names", "Reviewers, one per line (name -- role)", rows = 2, width = "100%", placeholder = "Dr A. Rao -- health economist"),
+          radioButtons("hr_independent", NULL, inline = TRUE, choices = c("Independent: not involved in setting up or running this debate" = "yes",
+                                                                          "Involved in the debate" = "no"), selected = "yes"),
+          checkboxGroupInput("hr_reviewed", "What they reviewed", inline = TRUE,
+                             choices = c("the transcript" = "transcript", "the references" = "references", "the claim rulings" = "claims", "the consensus" = "consensus")),
+          layout_columns(col_widths = c(3, 9), dateInput("hr_date", "Date", value = Sys.Date()),
+                         textAreaInput("hr_findings", "Findings", rows = 2, width = "100%")),
+          div(actionButton("hr_save", "Save the review", class = "btn-sm btn-primary"), actionButton("hr_clear", "Clear it", class = "btn-sm btn-outline-secondary")))))),
       # The page sits in a fillable card (navset_card_underline). Left as fill
       # items, its parts -- the claims table above all -- were squeezed to the
       # height they had before adjudication, and once the claims arrived the table
@@ -1065,12 +1086,36 @@ ui <- page_navbar(
         "Finds the effects in the current debate -- problems, predicted risks, weaknesses of a proposal, unresolved ",
         "disagreements -- and analyses the ones you tick for their root causes: an analyst proposes causes under fixed ",
         "headings, a challenger attacks them, a judge weighs each against the evidence, and fixed rules set each cause's ",
-        "status. A cause resting only on the panel's opinion stays 'possible' at best. To use a saved debate, load it first (Sessions)."),
+        "status. A cause resting only on the panel's opinion stays 'possible' at best. To use a saved debate, load it first (Sessions). ",
+        "It also works on its own, without a debate: add documents, text or data under Material, the Problem tab's definition, or effects yourself."),
+      # Standalone work (R/rca_engine.R; the user's request, 1 Jan 2027): where this analysis comes from, and its own save / load.
+      uiOutput("rca_origin_note"),
+      layout_columns(col_widths = c(3, 2, 3, 4),
+        textInput("rca_save_name", "Save this analysis as", placeholder = "a name"),
+        div(style = "padding-top: 1.9rem;", actionButton("rca_save", "Save", icon = icon("floppy-disk"), class = "btn-sm")),
+        selectInput("rca_saved", "Saved analyses", choices = NULL),
+        div(style = "padding-top: 1.9rem;", actionButton("rca_load", "Open", class = "btn-sm"), actionButton("rca_delete", "Delete", class = "btn-sm btn-outline-danger"),
+            actionButton("rca_new_standalone", "New standalone analysis", icon = icon("file"), class = "btn-sm"))),
       # The analysis's own copy of the Topic / question (the user's request, 2026-12-27).
       div(class = "rca-topic",
           textAreaInput("rca_topic", "Topic / question for this analysis", rows = 2, width = "100%",
                         placeholder = "Copied from the Topic / question (Planner tab) when root cause work starts; you can also type it."),
           uiOutput("rca_topic_note")),
+      h5("Material (optional)"),
+      p(class = "text-muted small",
+        "Documents, text and data the analysis works from -- incident reports, complaint logs, audits, notes, a CSV of occurrences. ",
+        "For each effect, the passages most relevant to it go into its evidence. Data is summarised by the app (counts, ranges, months), never sent whole. ",
+        "Mark a document verified only if you vouch for it: its passages then count as reliable evidence; unverified ones are reports."),
+      layout_columns(col_widths = c(4, 8),
+        fileInput("rca_files", "Add files (PDF, Word, text, CSV)", multiple = TRUE, accept = c(".pdf", ".docx", ".txt", ".md", ".csv")),
+        div(textInput("rca_paste_title", "Or paste text -- its title", placeholder = "e.g. Site inspection notes, March"),
+            textAreaInput("rca_paste", NULL, rows = 3, width = "100%", placeholder = "Paste the text here"),
+            actionButton("rca_paste_add", "Add the text", icon = icon("plus"), class = "btn-sm"))),
+      DT::DTOutput("rca_docs_table"),
+      div(style = "margin:6px 0 14px 0;",
+          actionButton("rca_docs_verify", "Mark selected as verified", icon = icon("check"), class = "btn-sm"),
+          actionButton("rca_docs_unverify", "Mark as not verified", class = "btn-sm"),
+          actionButton("rca_docs_remove", "Remove selected", class = "btn-sm btn-outline-danger")),
       h5("1. Find effects"),
       layout_columns(col_widths = c(3, 3, 6),
         selectInput("rca_find_provider", "Reader", choices = NULL),
@@ -3829,15 +3874,16 @@ server <- function(input, output, session) {
     rv$history <- list(); rv$kg <- empty_kg(); rv$analytics <- NULL; rv$consensus <- NULL
     if (!isTRUE(repl$active)) rv$replicates <- NULL   # replicates belong to the previous debate (a replicate run keeps them)
     rv$dim_judge <- NULL   # the coverage judgement belongs to the previous debate (a replicate run puts it back with the original)
+    if (!isTRUE(repl$active)) rv$human_review <- NULL   # a review is of one debate (a replicate run keeps the original's)
     rv$cae <- NULL   # claim adjudication belongs to the previous debate
-    rv$rca <- NULL; rv$rca_edit <- NULL                   # ... and so do its effects and root causes
-    rv$rca_sel_ids <- character(0); rv$rca_focus <- NULL  # (EFF-01 of the next debate is another effect)
+    if (!rca_standalone(rv$rca)) { rv$rca <- NULL; rv$rca_edit <- NULL   # ... and so do its effects and root causes (a standalone analysis is not the debate's)
+    rv$rca_sel_ids <- character(0); rv$rca_focus <- NULL }  # (EFF-01 of the next debate is another effect)
     rv$hyp <- NULL; if (job_running("hyp")) job_cancel("hyp")   # the hypothesis register belongs to the previous debate too
     rv$opt <- NULL; rv$decisions <- list(); if (job_running("opt")) job_cancel("opt")   # ... and so do its options and decisions
     hyp_bump(); opt_bump()                                # their tabs redraw empty (the sliders and editors redraw only on a bump)
-    rca_topic_set(input$topic)                            # the Root Cause tab's topic: this debate's
+    if (!rca_standalone(rv$rca)) rca_topic_set(input$topic)   # the Root Cause tab's topic: this debate's (a standalone analysis keeps its own)
     rv$work_topic <- trimws(input$topic %||% "")          # the problem the tabs' work now belongs to
-    if (job_running("rca")) job_cancel("rca")
+    if (job_running("rca") && !rca_standalone(rv$rca)) job_cancel("rca")
     if (job_running("cae")) job_cancel("cae")             # ... and so does any judging still running
     rv$mth_attachments <- list()
     rv$debate_token <- rv$debate_token + 1
@@ -3931,6 +3977,20 @@ server <- function(input, output, session) {
     max_tokens <- input$max_tokens; temperature <- input$temperature
     reff <- reasoning_effort(); lang <- if (nzchar(input$language)) input$language else NULL
     use_cache <- input$use_cache
+    # The protocol of this run (R/methods_record.R): what a reader needs to repeat it. Each seat's
+    # system prompt is added as it is sent (run_turn's on_prompt, below).
+    rv$protocol <- tryCatch(protocol_new(
+      settings = list(mode = mode_name, moderator = moderator_name, objective = obj_name, n_rounds = n_rounds,
+                      auto_stop = isTRUE(input$auto_stop) && !staged_mode, temperature = temperature, max_tokens = max_tokens,
+                      reasoning_effort = paste(unlist(reff), collapse = " "), language = lang %||% "", use_cache = isTRUE(use_cache),
+                      meta_provider = meta_prov, meta_model = meta_mdl %||% "", cae_level = if (cae_on) cae_level else "off",
+                      cae_judge = if (cae_on) cae_prov else "", rules_debate = nzchar(crules %||% ""),
+                      rules_consensus = !identical(input$apply_rules_consensus, FALSE), panel_design = input$panel_design %||% "", dimensions = dims_txt),
+      shared = list(topic = topic, problem_details = pdetails %||% "", critical_rules = crules %||% "", objective_fragment = obj_fragment),
+      agents = active_agents, cfg = cfg,
+      app = list(version = snapshot_app_version(APP_DIR), r = R.version.string,
+                 config = .mr_md5(snapshot_config_files(file.path(APP_DIR, "config"))))),
+      error = function(e) { log_event("WARN", paste("Protocol not recorded:", conditionMessage(e))); NULL })
 
     # ---- Provider failover --------------------------------------------------
     # If an agent's (provider, model) errors mid-run, reassign it to a working
@@ -4103,7 +4163,7 @@ server <- function(input, output, session) {
               turn <- run_turn(cfg, a, phase, topic, hist_for_turn, rv$kg, mode_name, obj_fragment,
                                dims_txt, r, resolve_api_key(cfg, a$provider, rv$ui_keys),
                                max_tokens, temperature, reff,
-                               on_prompt = function(msgs) log_prompt_load(a, r, msgs),
+                               on_prompt = function(msgs) { log_prompt_load(a, r, msgs); rv$protocol <- protocol_note_prompt(isolate(rv$protocol), a$name, msgs) },
                                history_override_txt = if (audit_view) digest_txt else NULL,
                                current_confidence = if (!blind && !audit_view && !is.null(rv$analytics) && nrow(rv$analytics) > 0)
                                  paste0(round(mean(rv$analytics$confidence, na.rm = TRUE)), "%") else NULL,
@@ -6048,6 +6108,29 @@ server <- function(input, output, session) {
   output$run_integrity_card <- renderUI(integrity_html(ri()))
   # Evidence claims that name no source (R/integrity.R: unsourced_claims), listed under Run Integrity.
   output$unsourced_card <- renderUI(if (length(rv$history)) unsourced_html(unsourced_claims(rv$history)) else NULL)
+  # ---- Methods and reproducibility (R/methods_record.R) ----
+  mrec <- reactive(if (!length(rv$history)) NULL else tryCatch(
+    methods_record(rv$protocol, rv$history, rv$usage_log, rv$consensus, rv$cae, rv$replicates, rv$human_review, rv$decisions, cfg),
+    error = function(e) { log_event("WARN", paste("Methods record:", conditionMessage(e))); NULL }))
+  output$methods_view <- renderUI({ r <- mrec(); if (is.null(r)) p(class = "text-muted", style = "margin-top:10px;", "Run a deliberation first: the record is filled in from what runs.") else methods_html(r) })
+  observeEvent(input$hr_save, {
+    if (!nzchar(trimws(input$hr_names %||% ""))) return(showNotification("Name at least one reviewer.", type = "warning"))
+    rv$human_review <- human_review_new(input$hr_names, identical(input$hr_independent, "yes"), input$hr_reviewed, format(input$hr_date %||% Sys.Date()), input$hr_findings)
+    log_event("INFO", sprintf("Human review recorded: %d reviewer(s), %s.", length(rv$human_review$reviewers), if (identical(input$hr_independent, "yes")) "independent" else "involved"))
+    showNotification("Review saved with this debate.", type = "message")
+  })
+  observeEvent(input$hr_clear, { rv$human_review <- NULL; showNotification("Review cleared.", type = "message") })
+  observeEvent(rv$human_review, {   # the form shows the saved review (after a load, too)
+    h <- rv$human_review; if (is.null(h)) return()
+    updateTextAreaInput(session, "hr_names", value = paste(vapply(h$reviewers, function(r) paste0(r$name, if (nzchar(r$role %||% "")) paste0(" -- ", r$role) else ""), ""), collapse = "\n"))
+    updateRadioButtons(session, "hr_independent", selected = if (length(h$reviewers) && isTRUE(h$reviewers[[1]]$independent)) "yes" else "no")
+    updateCheckboxGroupInput(session, "hr_reviewed", selected = h$reviewed)
+    updateTextAreaInput(session, "hr_findings", value = h$findings %||% "")
+  }, ignoreNULL = TRUE)
+  output$dl_methods_pack <- downloadHandler(
+    filename = function() out_filename("Reproducibility", "txt"),
+    content = function(file) { ensure_writable(file)
+      writeLines(enc2utf8(methods_pack_text(mrec(), rv$protocol) %||% ""), file, useBytes = TRUE) })
   # How the debate's attention was shared between the dimensions, and by whom (R/dimension_coverage.R; a word count, no AI call).
   dcov <- reactive(if (length(rv$history) == 0 || is.null(rv$plan)) NULL else
     tryCatch(dc_attach_judge(dimension_coverage(rv$history, rv$plan$dimensions, rv$agents, cfg, dims_active()), rv$dim_judge, rv$debate_id), error = function(e) NULL))
@@ -6086,7 +6169,7 @@ server <- function(input, output, session) {
     if (is.null(rv$consensus)) { return(step_block("There is no consensus to copy yet.", c(DELIB_STEPS, "Consensus tab: Generate Consensus."))) }
     session$sendCustomMessage("clipboard_copy",
                               consensus_to_text(rv$consensus, input$topic, plan = consensus_plan(),
-                                                quality = dq(), plan_inputs = plan_inputs(), cae = rv$cae, kg = rv$kg, replicates = rv$replicates, coverage = dcov()))
+                                                quality = dq(), plan_inputs = plan_inputs(), cae = rv$cae, kg = rv$kg, replicates = rv$replicates, coverage = dcov(), methods = mrec()))
     showNotification("Consensus copied to clipboard.", type = "message")
   })
   output$dl_consensus_pdf <- downloadHandler(
@@ -6111,9 +6194,9 @@ server <- function(input, output, session) {
       pdf_or_text(file,
         function() billed_html(consensus_html(input$topic, rv$consensus, meta = meta, plan = plan, kg_png = kg_png, quality = quality,
                                   synthesiser = identical(rv$plan$panel %||% "", "five_role"),
-                                  plan_inputs = if (is.null(plan)) NULL else plan_inputs(), cae = rv$cae, kg = rv$kg, replicates = rv$replicates, coverage = dcov()), "consensus"),
+                                  plan_inputs = if (is.null(plan)) NULL else plan_inputs(), cae = rv$cae, kg = rv$kg, replicates = rv$replicates, coverage = dcov(), methods = mrec()), "consensus"),
         function() billed_text(consensus_to_text(rv$consensus, input$topic, plan = plan, quality = quality,
-                                     plan_inputs = if (is.null(plan)) NULL else plan_inputs(), cae = rv$cae, kg = rv$kg, replicates = rv$replicates, coverage = dcov()), "consensus"),
+                                     plan_inputs = if (is.null(plan)) NULL else plan_inputs(), cae = rv$cae, kg = rv$kg, replicates = rv$replicates, coverage = dcov(), methods = mrec()), "consensus"),
         title = paste("Consensus:", input$topic), subtitle = meta, plain = isTRUE(rv$running))
       if (!is.null(kg_png)) unlink(kg_png)
     })
@@ -6456,14 +6539,16 @@ server <- function(input, output, session) {
   # user has typed their own wording there, which is kept until they press
   # "Use it here". It frames the AI calls and heads the report; empty means the
   # Topic / question itself.
-  rca_topic_now <- function() { t <- trimws(rv$rca_topic %||% ""); if (nzchar(t)) t else trimws(input$topic %||% "") }
+  rca_topic_now <- function() { t <- trimws(rv$rca_topic %||% ""); if (nzchar(t)) return(t)
+    if (rca_standalone(rv$rca)) { p <- rv$prob; return(if (prob_analysed(p)) trimws(p$analysis$statement %||% p$original %||% "") else "") }   # never the Planner's
+    trimws(input$topic %||% "") }
   rca_topic_set <- function(t, manual = FALSE) {
     t <- trimws(t %||% ""); rv$rca_topic <- t; rv$rca_topic_manual <- isTRUE(manual)
     if (!identical(trimws(isolate(input$rca_topic) %||% ""), t)) updateTextAreaInput(session, "rca_topic", value = t)
     if (rca_present(isolate(rv$rca)) && !identical(isolate(rv$rca)$topic, rca_topic_now())) rv$rca$topic <- rca_topic_now()
   }
   rca_invoked <- function() {   # root cause work starting: copy the Topic / question in
-    if (!isTRUE(rv$rca_topic_manual) || !nzchar(trimws(rv$rca_topic %||% ""))) rca_topic_set(input$topic)
+    if (!rca_standalone(rv$rca) && (!isTRUE(rv$rca_topic_manual) || !nzchar(trimws(rv$rca_topic %||% "")))) rca_topic_set(input$topic)   # a standalone analysis keeps its own
     rca_topic_now()
   }
   rca_with_topic <- function(r) { if (rca_present(r)) r$topic <- rca_topic_now(); r }
@@ -6475,6 +6560,8 @@ server <- function(input, output, session) {
   }, ignoreInit = TRUE)
   observeEvent(input$rca_topic_copy, rca_topic_set(input$topic))
   output$rca_topic_note <- renderUI({
+    if (rca_standalone(rv$rca)) return(p(class = "small text-muted", style = "margin:-6px 0 10px 0;",
+      "Standalone analysis: its own topic (the Planner's Topic / question is not used)", if (!nzchar(trimws(rv$rca_topic %||% "")) && prob_analysed(rv$prob)) "; empty, so the Problem tab's statement is used." else "."))
     mine <- trimws(rv$rca_topic %||% ""); main <- trimws(input$topic %||% "")
     note <- function(cls, ...) p(class = paste("small", cls), style = "margin:-6px 0 10px 0;", ...)
     if (!nzchar(mine) && !nzchar(main)) return(note("text-muted", "No topic yet: type it here, or set the Topic / question on the Planner tab."))
@@ -6485,10 +6572,118 @@ server <- function(input, output, session) {
          if (nzchar(main)) tagList(paste0("The Planner's topic is \u201c", main, "\u201d. "), actionLink("rca_topic_copy", "Use it here"))
          else "The Topic / question on the Planner tab is empty.")
   })
-  rca_state_now <- function() list(topic = rca_topic_now(), problem_details = input$problem_details %||% "",
-                                   debate_id = rv$debate_id %||% "", history = rv$history, consensus = rv$consensus,
-                                   cae = if (cae_present(rv$cae)) rv$cae else NULL)
+  # What the analysis reads. A standalone analysis ignores the loaded debate: its own material and
+  # the Problem tab's definition only. A debate analysis reads the debate, and any material too.
+  rca_state_now <- function() { r <- rv$rca; alone <- rca_standalone(r) || (!rca_present(r) && !length(rv$history))
+    list(topic = rca_topic_now(), problem_details = if (alone) "" else input$problem_details %||% "",
+         debate_id = if (alone) "" else rv$debate_id %||% "", history = if (alone) list() else rv$history,
+         consensus = if (alone) NULL else rv$consensus, cae = if (!alone && cae_present(rv$cae)) rv$cae else NULL,
+         documents = if (rca_present(r)) r$documents %||% list() else list(), origin = if (alone) "standalone" else "debate",
+         problem_text = if (alone && prob_analysed(rv$prob)) prob_definition_text(rv$prob) else "") }
+  # A new store: from the debate when there is one, else standalone.
+  rca_fresh <- function(standalone = !length(rv$history)) rca_new("", if (standalone) "" else rv$debate_id %||% "", origin = if (standalone) "standalone" else "debate")
+  rca_store <- function() rca_with_topic(if (rca_present(rv$rca)) rv$rca else rca_fresh())
   rca_tb <- reactive(rca_effects_table(if (rca_present(rv$rca)) rv$rca else rca_new(), rv$cae))
+  output$rca_origin_note <- renderUI({
+    r <- rv$rca; nm <- if (rca_present(r) && nzchar(r$name %||% "")) paste0(" Saved as \u201c", r$name, "\u201d.") else ""
+    if (rca_standalone(r)) return(div(class = "gate-box", style = "margin:6px 0 10px 0;", tags$p(class = "small", style = "margin:0;", icon("circle-info"),
+      tags$b(" Standalone analysis."), " It works from its own material, your facts and the Problem tab's definition -- not from the loaded debate -- and running a debate leaves it as it is.", nm)))
+    if (rca_present(r)) return(p(class = "small text-muted", style = "margin:6px 0 10px 0;", icon("link"), " From the current debate",
+      if (nzchar(r$debate_id %||% "")) paste0(" (", r$debate_id, ")") else "", "; a new debate run replaces it unless it is saved.", nm))
+    p(class = "small text-muted", style = "margin:6px 0 10px 0;", if (length(rv$history)) "It will work from the current debate; press New standalone analysis to work without it."
+      else "No debate loaded: the analysis will be standalone.")
+  })
+  # ---- the analysis's material (documents, pasted text, data) ----
+  rca_docs_tb <- reactive({ r <- rv$rca; d <- if (rca_present(r)) r$documents %||% list() else list()
+    data.frame(ID = names(d) %||% character(0), Title = vapply(d, function(x) x$title, ""),
+               Kind = vapply(d, function(x) if (identical(x$kind, "data")) "data (summarised)" else "text", ""),
+               Size = vapply(d, function(x) if (identical(x$kind, "data")) "" else paste0(format(x$chars, big.mark = ","), " characters", if (isTRUE(x$cut)) " (cut)" else ""), ""),
+               Verified = vapply(d, function(x) if (isTRUE(x$verified)) "yes" else "no", ""), stringsAsFactors = FALSE, check.names = FALSE) })
+  output$rca_docs_table <- DT::renderDT({ tb <- rca_docs_tb()
+    if (!nrow(tb)) return(DT::datatable(data.frame(Material = "None yet."), rownames = FALSE, selection = "none", options = list(dom = "t")))
+    DT::datatable(tb, rownames = FALSE, selection = "multiple", options = list(dom = "tp", pageLength = 8)) })
+  rca_docs_selected <- function() { tb <- rca_docs_tb(); s <- input$rca_docs_table_rows_selected
+    s <- s[s >= 1 & s <= nrow(tb)]; if (length(s)) tb$ID[s] else character(0) }
+  rca_add_docs <- function(docs) { r <- rca_store(); for (d in docs) { r <- rca_add_doc(r, d); attr(r, "id") <- NULL }; rv$rca <- r }
+  observeEvent(input$rca_files, {
+    if (rca_busy()) return(showNotification("Wait for the root cause job to finish.", type = "warning"))
+    f <- input$rca_files; req(f); got <- list(); msgs <- character(0)
+    for (k in seq_len(nrow(f))) { nm <- f$name[k]; ext <- tolower(tools::file_ext(nm))
+      d <- tryCatch(if (ext == "csv") rca_read_csv(f$datapath[k], nm) else {
+          t <- read_document_text(f$datapath[k], nm); if (!isTRUE(t$ok)) stop(t$error %||% "unreadable"); rca_doc(nm, t$text, file = nm) },
+        error = function(e) { msgs <<- c(msgs, paste0(nm, ": ", conditionMessage(e))); NULL })
+      if (!is.null(d)) { got <- c(got, list(d))
+        if (isTRUE(d$cut)) msgs <- c(msgs, sprintf("%s is long: its first %s characters are used", nm, format(RCA_DOC_MAX_CHARS, big.mark = ","))) } }
+    if (length(got)) { rca_add_docs(got); log_event("INFO", sprintf("Root cause: %d file(s) added to the material.", length(got)))
+      showNotification(sprintf("%d file%s added to the material.", length(got), if (length(got) == 1) "" else "s"), type = "message") }
+    if (length(msgs)) showNotification(paste(msgs, collapse = " | "), type = "warning", duration = 12)
+  })
+  observeEvent(input$rca_paste_add, {
+    if (rca_busy()) return(showNotification("Wait for the root cause job to finish.", type = "warning"))
+    txt <- trimws(input$rca_paste %||% ""); if (!nzchar(txt)) return(showNotification("Paste some text first.", type = "warning"))
+    ttl <- trimws(input$rca_paste_title %||% ""); if (!nzchar(ttl)) ttl <- paste("Pasted text", length(rv$rca$documents %||% list()) + 1L)
+    rca_add_docs(list(rca_doc(ttl, txt)))
+    updateTextAreaInput(session, "rca_paste", value = ""); updateTextInput(session, "rca_paste_title", value = "")
+    showNotification("Text added to the material.", type = "message")
+  })
+  rca_docs_act <- function(fun, msg) { if (rca_busy() || !rca_present(rv$rca)) return(); ids <- rca_docs_selected()
+    if (!length(ids)) return(showNotification("Select documents in the Material table first.", type = "warning"))
+    rv$rca <- fun(rv$rca, ids); showNotification(sprintf(msg, length(ids)), type = "message") }
+  observeEvent(input$rca_docs_verify, rca_docs_act(function(r, ids) rca_set_verified(r, ids, TRUE), "%d marked as verified: their passages count as reliable evidence."))
+  observeEvent(input$rca_docs_unverify, rca_docs_act(function(r, ids) rca_set_verified(r, ids, FALSE), "%d marked as not verified."))
+  observeEvent(input$rca_docs_remove, rca_docs_act(rca_remove_doc, "%d removed from the material."))
+  # ---- save, open, delete, start anew ----
+  observeEvent(input$rca_save, {
+    if (rca_busy()) return(showNotification("Wait for the root cause job to finish.", type = "warning"))
+    r <- rv$rca
+    if (!rca_present(r) || (!length(r$effects) && !length(r$documents %||% list()))) return(showNotification("Nothing to save yet: add material or effects first.", type = "warning"))
+    nm <- trimws(input$rca_save_name %||% "")
+    fsv <- tryCatch(rca_save(rca_with_topic(r), if (nzchar(nm)) nm else NULL), error = function(e) { showNotification(conditionMessage(e), type = "error"); NULL })
+    if (is.null(fsv)) return()
+    r$name <- attr(fsv, "name"); r$saved_at <- Sys.time(); rv$rca <- r; rca_saved_rev(rca_saved_rev() + 1)
+    updateTextInput(session, "rca_save_name", value = attr(fsv, "name"))
+    showNotification(sprintf("%s \u201c%s\u201d.", if (isTRUE(attr(fsv, "replaced"))) "Saved over" else "Saved as", attr(fsv, "name")), type = "message")
+  })
+  observeEvent(input$rca_load, {
+    if (rca_busy()) return(showNotification("Wait for the root cause job to finish.", type = "warning"))
+    fl <- input$rca_saved %||% ""; if (!nzchar(fl)) return(showNotification("No saved analysis chosen.", type = "warning"))
+    r <- tryCatch(rca_load(fl), error = function(e) { showNotification(conditionMessage(e), type = "error"); NULL }); if (is.null(r)) return()
+    # one made from a debate that is not loaded now works on its own (its claim links point at that debate)
+    if (!rca_standalone(r) && !identical(r$debate_id %||% "", rv$debate_id %||% "")) {
+      r$origin <- "standalone"; r$notes <- c(r$notes, "Opened without the debate it came from: it works as a standalone analysis.") }
+    rv$rca <- r; rv$rca_edit <- NULL; rv$rca_sel_ids <- character(0); rv$rca_focus <- NULL
+    rca_topic_set(r$topic %||% "", manual = TRUE); updateTextInput(session, "rca_save_name", value = r$name %||% "")
+    log_event("INFO", sprintf("Root cause: opened the saved analysis \u201c%s\u201d.", r$name %||% "?"))
+    showNotification(sprintf("Opened \u201c%s\u201d: %d effect(s), %d analysed.", r$name %||% "?", length(r$effects), length(r$analyses)), type = "message")
+  })
+  observeEvent(input$rca_delete, {
+    d <- rca_saved_now(); fl <- input$rca_saved %||% ""
+    if (!nzchar(fl) || !fl %in% d$file) return(showNotification("No saved analysis chosen.", type = "warning"))
+    showModal(modalDialog(title = "Delete a saved root cause analysis",
+      sprintf("Delete \u201c%s\u201d, with its %d effect(s) and %d document(s)? This cannot be undone.", d$name[d$file == fl][1], d$effects[d$file == fl][1], d$documents[d$file == fl][1]),
+      footer = tagList(modalButton("Cancel"), actionButton("rca_delete_ok", "Delete", class = "btn-danger"))))
+  })
+  observeEvent(input$rca_delete_ok, { removeModal(); fl <- input$rca_saved %||% ""
+    if (isTRUE(rca_delete(fl))) { rca_saved_rev(rca_saved_rev() + 1); showNotification("Deleted.", type = "message") }
+    else showNotification("Could not delete it.", type = "error") })
+  rca_start_new <- function() {
+    rv$rca <- rca_fresh(standalone = TRUE); rv$rca_edit <- NULL; rv$rca_sel_ids <- character(0); rv$rca_focus <- NULL
+    rca_topic_set("", manual = TRUE); updateTextInput(session, "rca_save_name", value = "")
+    showNotification("A new standalone analysis: add material, the Problem tab's symptoms or effects of your own.", type = "message") }
+  observeEvent(input$rca_new_standalone, {
+    if (rca_busy()) return(showNotification("Wait for the root cause job to finish.", type = "warning"))
+    r <- rv$rca
+    if (rca_present(r) && (length(r$effects) || length(r$documents %||% list())) && !nzchar(r$name %||% ""))
+      return(showModal(modalDialog(title = "Start a new standalone analysis",
+        "The open analysis is not saved. Close it and start anew? (Save it first to keep it: Save this analysis as.)",
+        footer = tagList(modalButton("Cancel"), actionButton("rca_new_ok", "Start anew", class = "btn-primary")))))
+    rca_start_new()
+  })
+  observeEvent(input$rca_new_ok, { removeModal(); rca_start_new() })
+  rca_saved_rev <- reactiveVal(0)
+  rca_saved_now <- reactive({ rca_saved_rev(); rca_list() })
+  observe({ d <- rca_saved_now()
+    updateSelectInput(session, "rca_saved", choices = if (nrow(d)) stats::setNames(d$file, sprintf("%s (%d effects, %s)", d$name, d$effects, d$saved)) else c("(none saved)" = "")) })
   # The ticked effects, kept by ID: a row number would point at another effect
   # once one above it is removed.
   observeEvent(input$rca_table_rows_selected, {
@@ -6513,19 +6708,22 @@ server <- function(input, output, session) {
     job_cancel("rca"); showNotification(paste(lab, "stopped."), type = "message") })
 
   output$rca_find_estimate <- renderUI({
-    if (!length(rv$history)) return(span(class = "text-muted small", " No debate yet: run one, or load a saved debate."))
+    st <- rca_state_now(); alone <- identical(st$origin, "standalone")
+    if (!rca_has_material(st)) return(span(class = "text-muted small", " No debate yet, and no material or Problem tab definition: add documents or text above, define the problem, or run or load a debate."))
     prov <- input$rca_find_provider %||% ""
     if (!nzchar(prov)) return(span(class = "text-danger small", " No provider with a key (Settings)."))
-    e <- rca_estimate_find(rca_state_now(), cfg, prov, rca_find_model())
-    span(class = "small", sprintf(" One AI call on %s, about $%.3f.", e$model, e$high),
-         if (is.null(rv$consensus)) span(class = "text-muted", " No consensus yet: the transcript is read instead -- generate the consensus first for a better list."),
-         if (!cae_present(rv$cae)) span(class = "text-muted", " The debate is not adjudicated, so the Evidence column cannot say which effects are supported."),
+    e <- rca_estimate_find(st, cfg, prov, rca_find_model())
+    span(class = "small", sprintf(" One AI call on %s, about $%.3f.", e$model, e$high), if (alone) span(class = "text-muted", " It reads the material and the Problem tab's definition."),
+         if (!alone && is.null(rv$consensus)) span(class = "text-muted", " No consensus yet: the transcript is read instead -- generate the consensus first for a better list."),
+         if (!alone && !cae_present(rv$cae)) span(class = "text-muted", " The debate is not adjudicated, so the Evidence column cannot say which effects are supported."),
          if (rca_present(rv$rca) && length(rv$rca$effects)) span(class = "text-muted", " Running again replaces the effects found before, with their analyses; the ones you added or edited are kept."),
          if (rca_present(rv$rca) && !is.null(rv$rca$finder$cost)) span(class = "text-muted", paste0(" Last run: ", rca_cost_line(rv$rca$finder$cost), ".")))
   })
   observeEvent(input$rca_find, {
     if (isTRUE(rv$running)) { return(step_block("A deliberation is running. Wait for it to finish, or stop it, first.")) }
-    if (!length(rv$history)) { return(step_block("There is no debate yet: run one, or load a saved debate.", DELIB_STEPS)) }
+    if (!rca_has_material(rca_state_now())) { return(step_block("There is nothing to read yet.",
+      c("Material (above): add documents, pasted text or a CSV of occurrences", "or define the problem on the Problem tab",
+        "or run or load a debate", "or add effects yourself (Add an effect)"))) }
     prov <- input$rca_find_provider %||% ""
     if (!nzchar(prov)) { showNotification("Choose a provider that has a key.", type = "warning"); return() }
     sec <- bg_keys(resolve_api_key(cfg, prov, rv$ui_keys), meta_fallbacks(prov))
@@ -6541,7 +6739,7 @@ server <- function(input, output, session) {
   # Apply a finished job. A result for an older debate is discarded; a failed
   # job leaves the effects as they were.
   rca_apply <- function(js, token, what, ids = character(0), cae_then = NULL) {
-    if (!identical(token, rv$debate_token)) { log_event("INFO", "Root cause result discarded: the debate changed."); return(invisible()) }
+    if (!identical(token, rv$debate_token) && !rca_standalone(rv$rca)) { log_event("INFO", "Root cause result discarded: the debate changed."); return(invisible()) }
     if (identical(js$state, "cancelled")) return(invisible())
     r <- if (identical(js$state, "done")) js$result else
       list(ok = FALSE, error = paste("unexpected error --", js$error %||% "?"), usage = list(), notes = character(0))
@@ -6589,8 +6787,8 @@ server <- function(input, output, session) {
 
   output$rca_table <- DT::renderDT({
     tb <- rca_tb()
-    if (!nrow(tb)) return(DT::datatable(data.frame(Message = if (length(rv$history)) "No effects yet: press Find effects, or add one."
-                                                   else "No debate yet."), rownames = FALSE, selection = "none", options = list(dom = "t")))
+    if (!nrow(tb)) return(DT::datatable(data.frame(Message = if (length(rv$history) && !rca_standalone(rv$rca)) "No effects yet: press Find effects, or add one."
+                                                   else "No effects yet: add material and press Find effects, add the Problem tab's symptoms, or add an effect yourself."), rownames = FALSE, selection = "none", options = list(dom = "t")))
     DT::datatable(tb, rownames = FALSE, selection = list(mode = "multiple", selected = which(tb$ID %in% (isolate(rv$rca_sel_ids) %||% character(0)))),
                   options = list(dom = "tp", pageLength = 15))
   })
@@ -6602,7 +6800,7 @@ server <- function(input, output, session) {
   })
   observeEvent(input$rca_add, {
     if (rca_busy()) return()
-    if (!length(rv$history)) { return(step_block("There is no debate yet: run one, or load a saved debate.", DELIB_STEPS)) }
+    if (!rca_present(rv$rca)) rv$rca <- rca_fresh()   # no debate needed: a standalone analysis starts here
     rca_invoked()
     rv$rca_edit <- ".new"
   })
@@ -6618,7 +6816,7 @@ server <- function(input, output, session) {
       bits <- c(if (length(e$raised_by)) paste0("Raised by ", paste(e$raised_by, collapse = ", "),
                                                 if (length(e$rounds)) paste0(" (round ", paste(e$rounds, collapse = ", "), ")") else ""),
                 if (nzchar(e$quote)) paste0("\u201c", e$quote, "\u201d"),
-                if (length(e$suggested_causes)) paste0("Causes the speakers suggested: ", paste(e$suggested_causes, collapse = "; ")),
+                if (length(e$suggested_causes)) paste0("Causes suggested: ", paste(e$suggested_causes, collapse = "; ")),
                 if (length(e$claim_ids)) paste0("Claims: ", paste(e$claim_ids, collapse = ", "), " (", rca_evidence_status(e, cae0), ")"),
                 if (length(e$related_to)) paste0("Linked effects: ", paste(e$related_to, collapse = ", ")))
       if (length(bits)) p(class = "small text-muted", HTML(paste(htmltools::htmlEscape(bits), collapse = "<br>")))
@@ -6626,11 +6824,19 @@ server <- function(input, output, session) {
     card(card_header(if (new) "New effect" else paste("Edit", id)), card_body(
       textAreaInput("rca_ed_statement", "Effect -- what happens, not why", value = e$statement, rows = 2, width = "100%"),
       layout_columns(col_widths = c(4, 4, 4),
-        selectInput("rca_ed_kind", "Kind", choices = stats::setNames(names(RCA_KINDS), RCA_KINDS), selected = e$kind),
+        { ks <- rca_kinds_for(rca_standalone(r0)); selectInput("rca_ed_kind", "Kind", choices = stats::setNames(names(ks), ks), selected = if (e$kind %in% names(ks)) e$kind else "observed") },
         selectInput("rca_ed_severity", "Severity", choices = RCA_SEVERITIES, selected = e$severity),
         div()),
       textAreaInput("rca_ed_facts", "Facts you know about it, one per line: where, when and to whom it happens -- and where it does not",
                     value = paste(e$facts, collapse = "\n"), rows = 4, width = "100%"),
+      # IS / IS NOT (Kepner-Tregoe): a true cause explains why the effect is here and not there.
+      tags$details(open = if (length(e$isnot %||% list())) NA else NULL, style = "margin-bottom:8px;",
+        tags$summary(class = "small", tags$b("IS / IS NOT"), " -- where the effect happens and where it does not (a true cause must explain the difference)"),
+        if (length(r0$contrasts)) tags$p(class = "small text-muted", style = "margin:4px 0;", "Contrasts in the material (for IS NOT): ", paste(r0$contrasts, collapse = "; ")),
+        lapply(names(RCA_ISNOT_DIMS), function(d) layout_columns(col_widths = c(2, 5, 5),
+          tags$div(class = "small", style = "padding-top:0.5rem;", tags$b(RCA_ISNOT_DIMS[[d]])),
+          textInput(paste0("rca_isnot_", d, "_is"), NULL, value = e$isnot[[d]]$is %||% "", placeholder = "it IS ...", width = "100%"),
+          textInput(paste0("rca_isnot_", d, "_not"), NULL, value = e$isnot[[d]]$not %||% "", placeholder = "it is NOT ... (where it could be, but is not)", width = "100%")))),
       ctx,
       div(actionButton("rca_ed_save", "Save", class = "btn-sm btn-primary"),
           actionButton("rca_ed_close", "Close", class = "btn-sm"),
@@ -6641,7 +6847,7 @@ server <- function(input, output, session) {
     st <- trimws(input$rca_ed_statement %||% "")
     if (!nzchar(st)) { showNotification("Write the effect first.", type = "warning"); return() }
     facts <- strsplit(input$rca_ed_facts %||% "", "\n", fixed = TRUE)[[1]]
-    r <- rca_with_topic(if (rca_present(rv$rca)) rv$rca else rca_new("", rv$debate_id %||% ""))
+    r <- rca_with_topic(if (rca_present(rv$rca)) rv$rca else rca_fresh())
     if (identical(id, ".new")) {
       r <- rca_add_effect(r, rca_effect(st, input$rca_ed_kind, input$rca_ed_severity, facts = facts, origin = "added"))
       rv$rca_edit <- attr(r, "id"); attr(r, "id") <- NULL
@@ -6650,6 +6856,10 @@ server <- function(input, output, session) {
         showNotification(conditionMessage(e), type = "warning"); NULL })
       if (is.null(r)) return()
     }
+    isn <- lapply(stats::setNames(names(RCA_ISNOT_DIMS), names(RCA_ISNOT_DIMS)), function(d)
+      list(is = input[[paste0("rca_isnot_", d, "_is")]] %||% "", not = input[[paste0("rca_isnot_", d, "_not")]] %||% ""))
+    eid <- if (identical(id, ".new")) rv$rca_edit else id
+    if (!is.null(r$effects[[eid]])) r <- rca_set_isnot(r, eid, isn)
     rv$rca <- r
     showNotification("Effect saved.", type = "message")
   })
@@ -6739,7 +6949,7 @@ server <- function(input, output, session) {
     labs <- vapply(ids, function(i) { a <- r$analyses[[i]]
       verdict <- if (!isTRUE(a$ok)) "failed" else if (isTRUE(a$established)) paste("root cause", a$root_cause_id %||% "found")
                  else "no root cause established yet"
-      if (isTRUE(a$stale)) verdict <- paste0(verdict, " (effect edited since: analyse again)")
+      if (isTRUE(a$stale)) verdict <- paste0(verdict, if (identical(a$stale_why, "material")) " (material changed since: analyse again)" else " (effect edited since: analyse again)")
       paste0(i, ": ", substr(r$effects[[i]]$statement %||% a$statement %||% "", 1, 70), " \u2014 ", verdict) }, "")
     focus <- isolate(rv$rca_focus); cur <- isolate(input$rca_view_id)
     sel <- if (!is.null(focus) && focus %in% ids) focus else if (!is.null(cur) && cur %in% ids) cur else if (length(ids)) ids[1] else NULL
@@ -7910,7 +8120,7 @@ server <- function(input, output, session) {
     if (rca_busy()) return()
     p <- rv$prob; if (!prob_analysed(p)) return()
     rca_invoked()
-    r <- rca_with_topic(if (rca_present(rv$rca)) rv$rca else rca_new("", rv$debate_id %||% ""))
+    r <- rca_with_topic(if (rca_present(rv$rca)) rv$rca else rca_fresh())
     add <- prob_symptom_effects(p, r$effects)
     for (e in add) { r <- rca_add_effect(r, e); attr(r, "id") <- NULL }
     rv$rca <- r; rv$prob <- prob_mark_used(p, "rootcause")
@@ -8136,6 +8346,8 @@ server <- function(input, output, session) {
       decisions = rv$decisions,       # the approval gates' decision log (R/decision_log.R)
       replicates = rv$replicates,     # repeat runs and what they agree on (R/replicates.R; NULL if none)
       dim_judge = rv$dim_judge,       # the AI judgement of the dimension coverage (R/dimension_coverage.R; NULL if none)
+      protocol = rv$protocol,         # the run's protocol: settings, shared material, system prompts (R/methods_record.R)
+      human_review = rv$human_review, # who reviewed the debate (Consensus > Methods; NULL if none)
       prob = prob_now(rv$prob), # the Problem tab: the problem definition (NULL if none), with answers typed in Clarify
       billing_requested_by = input$bill_requested_by %||% "",   # the client this debate's reports are for
       topic_source = rv$topic_source,   # where the topic came from (Home > Project status)
@@ -8203,10 +8415,10 @@ server <- function(input, output, session) {
     # -- consensus (if present) --
     if (!is.null(rv$consensus)) {
       cp <- tryCatch(consensus_plan(), error = function(e) NULL)
-      put("consensus.txt", writeLines(billed_text(consensus_to_text(rv$consensus, topic, plan = cp, cae = rv$cae, kg = rv$kg, replicates = rv$replicates, coverage = isolate(dcov())), "consensus"), fp("consensus.txt"), useBytes = TRUE))
+      put("consensus.txt", writeLines(billed_text(consensus_to_text(rv$consensus, topic, plan = cp, cae = rv$cae, kg = rv$kg, replicates = rv$replicates, coverage = isolate(dcov()), methods = isolate(mrec())), "consensus"), fp("consensus.txt"), useBytes = TRUE))
       put("consensus.pdf", {
-        pdf_or_text(fp("consensus.pdf"), function() billed_html(consensus_html(topic, rv$consensus, meta = meta, plan = cp, cae = rv$cae, kg = rv$kg, replicates = rv$replicates, coverage = isolate(dcov())), "consensus"),
-                    function() billed_text(consensus_to_text(rv$consensus, topic, plan = cp, cae = rv$cae, kg = rv$kg, replicates = rv$replicates, coverage = isolate(dcov())), "consensus"),
+        pdf_or_text(fp("consensus.pdf"), function() billed_html(consensus_html(topic, rv$consensus, meta = meta, plan = cp, cae = rv$cae, kg = rv$kg, replicates = rv$replicates, coverage = isolate(dcov()), methods = isolate(mrec())), "consensus"),
+                    function() billed_text(consensus_to_text(rv$consensus, topic, plan = cp, cae = rv$cae, kg = rv$kg, replicates = rv$replicates, coverage = isolate(dcov()), methods = isolate(mrec())), "consensus"),
                     title = paste("Consensus:", topic), subtitle = meta, plain = isTRUE(rv$running))
       })
     }
@@ -8335,19 +8547,25 @@ server <- function(input, output, session) {
     rv$mth_attachments <- list()
     rv$cae <- if (cae_present(state$cae)) state$cae else NULL
     # The Root Cause tab's effects and analyses (none in sessions saved before it).
-    if (job_running("rca")) job_cancel("rca")
-    rv$rca <- if (rca_present(state$rca)) state$rca else NULL
-    rv$rca_edit <- NULL; rv$rca_sel_ids <- character(0); rv$rca_focus <- NULL
+    if (job_running("rca") && (rca_present(state$rca) || !rca_standalone(rv$rca))) job_cancel("rca")
+    keep_alone <- !rca_present(state$rca) && rca_standalone(rv$rca)   # an open standalone analysis survives a load without one
+    if (rca_present(state$rca) && rca_standalone(rv$rca) && length(rv$rca$effects)) showNotification(paste0("The open standalone analysis was replaced by the debate's",
+      if (nzchar(rv$rca$name %||% "")) paste0("; it is saved as \u201c", rv$rca$name, "\u201d.") else " (it was not saved)."), type = "warning", duration = 10)
+    if (!keep_alone) rv$rca <- if (rca_present(state$rca)) state$rca else NULL
+    if (!keep_alone) { rv$rca_edit <- NULL; rv$rca_sel_ids <- character(0); rv$rca_focus <- NULL }
     for (k in c("hyp", "opt")) if (job_running(k)) job_cancel(k)
     rv$hyp <- if (hyp_present(state$hyp)) state$hyp else NULL      # none in debates saved before them
     rv$opt <- if (opt_present(state$opt)) state$opt else NULL
     rv$decisions <- if (is.list(state$decisions)) state$decisions else list()
     rv$replicates <- if (length(state$replicates$runs)) state$replicates else NULL   # none in debates saved before them
     rv$dim_judge <- if (length(state$dim_judge$rows)) state$dim_judge else NULL
+    rv$protocol <- state$protocol %||% (if (length(state$history)) tryCatch(protocol_from_saved(state, cfg), error = function(e) NULL))   # older debates: from their saved settings
+    rv$human_review <- state$human_review
     if (exists("hyp_bump", mode = "function")) { hyp_bump(); opt_bump() }
+    if (!keep_alone) {   # a kept standalone analysis keeps its own topic
     rt <- trimws(if (rca_present(state$rca)) .cae_str(state$rca$topic) else "")   # its own topic, else the debate's
     if (!nzchar(rt)) rt <- trimws(state$topic %||% "")
-    rca_topic_set(rt, manual = !identical(rt, trimws(state$topic %||% "")))
+    rca_topic_set(rt, manual = !identical(rt, trimws(state$topic %||% ""))) }
     if (nzchar(state$billing_requested_by %||% "")) updateTextAreaInput(session, "bill_requested_by", value = state$billing_requested_by)
     # The Problem tab's definition (none in sessions saved before it).
     if (job_running("prob")) job_cancel("prob")
@@ -8494,12 +8712,12 @@ server <- function(input, output, session) {
     rv$debate_token <- rv$debate_token + 1; rv$inv_token <- rv$inv_token + 1   # any late job result is discarded
     rv$plan <- NULL; rv$plan_msg <- NULL
     rv$agents <- default_agents(cfg, DEFAULT_ACTIVE); rv$roster_ready <- FALSE; rv$roster_stale <- FALSE
-    rv$history <- list(); rv$kg <- empty_kg(); rv$analytics <- NULL; rv$consensus <- NULL; rv$replicates <- NULL; rv$dim_judge <- NULL
+    rv$history <- list(); rv$kg <- empty_kg(); rv$analytics <- NULL; rv$consensus <- NULL; rv$replicates <- NULL; rv$dim_judge <- NULL; rv$protocol <- NULL; rv$human_review <- NULL
     rv$formatted_output <- ""; rv$current_speaker <- NULL; rv$gate_flash_until <- NULL; rv$loaded_providers <- NULL
     rv$usage_log <- list(); rv$tme_plan <- NULL; rv$tme_plan_args <- NULL; rv$tme_alerts <- list(); rv$tme_fired <- character(0)
     rv$debate_id <- NULL; rv$next_debate_id <- new_debate_id(); rv$work_topic <- NULL
     rv$cae <- NULL; rv$mth_attachments <- list()
-    rv$rca <- NULL; rv$rca_edit <- NULL; rv$rca_sel_ids <- character(0); rv$rca_focus <- NULL; rv$rca_job_where <- NULL
+    if (!rca_standalone(rv$rca)) { rv$rca <- NULL; rv$rca_edit <- NULL; rv$rca_sel_ids <- character(0); rv$rca_focus <- NULL; rv$rca_job_where <- NULL }   # a standalone analysis is not the debate's
     rv$hyp <- NULL; rv$hyp_job_where <- NULL; rv$opt <- NULL; rv$opt_job_where <- NULL; rv$decisions <- list(); hyp_bump(); opt_bump()
     rv$inv <- NULL; rv$inv_docs <- list(); rv$inv_custom <- NULL; rv$inv_brief_rev <- rv$inv_brief_rev + 1
     updateTextAreaInput(session, "inv_problem", value = "")
@@ -8513,7 +8731,7 @@ server <- function(input, output, session) {
     for (id in c("topic", "problem_details")) updateTextAreaInput(session, id, value = "")
     for (id in c("debate_title", "session_name", "session_name2")) updateTextInput(session, id, value = "")
     session_name_auto("")                                  # a save now cannot overwrite the old debate's file
-    rca_topic_set("")
+    if (!rca_standalone(rv$rca)) rca_topic_set("")   # a standalone analysis keeps its own topic
     log_event("INFO", paste0("Started a new problem: the work on \u201c", if (nzchar(old)) substr(old, 1, 80) else "the previous problem",
                              "\u201d was cleared", if (keep_prob) " (the Problem tab's new definition kept)" else "", "."))
     TRUE

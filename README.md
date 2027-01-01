@@ -325,6 +325,48 @@ speaker (the claim highlighted).
 It is a word pattern, not a fact check: it shows where to look. On 71 saved
 debates it warned on 41, almost all run without a web-search seat.
 
+### Methods and reproducibility (Consensus tab, Methods page, and the report)
+
+A debate is recorded as an experiment. When a run starts, the app records its
+**protocol** -- the settings (mode, moderator, objective, rounds, temperature,
+output limit, reasoning effort, meta model, adjudication, rules), the shared
+material (topic, problem details, critical rules, fingerprinted) and each seat
+(role, lens, reasoning style, provider and model, web access, rules, view of the
+transcript) -- and each seat's **system prompt is captured as it is sent**, with a
+fingerprint per turn, so the record is what ran, not a reconstruction. The app
+version (commit), R version and a fingerprint of the configuration files go in too.
+
+The Methods page answers nine questions from the protocol and what the run
+produced, each marked *recorded*, *partly* or *not done* -- a gap is stated, never
+filled in:
+
+1. the exact models, as each provider reported them, per seat and per call type
+   (planner, moderator, synthesis, checks), with failovers and sampling settings;
+2. the system prompts and role instructions (fingerprints; the full texts in the
+   reproducibility pack);
+3. whether the material was identical, with every difference between seats
+   (a claims-digest window, own or no rules, extra instructions, web access);
+4. web research: which seats could search, and how many of their turns returned
+   sources;
+5. how references were verified: the automatic checks, claim adjudication, the
+   methodology audit, and whether a person checked them;
+6. the round structure: mode, rounds run of planned, stages, a blind first round,
+   speaking order, moderator summaries;
+7. how the consensus and minority position were reached (one synthesis call, no
+   vote; the verdict check; the minority report);
+8. the replicate runs: what was held the same, and whether the verdict held;
+9. human review: recorded on the page (reviewers, independent or involved, what
+   they reviewed, date, findings); otherwise every evaluation is said to be by
+   AI or a fixed rule.
+
+*Reproducibility pack (.txt)* downloads the record, the settings, the shared
+material and every seat's system prompt in full. The record is appended to the
+consensus report (PDF, text, clipboard, session folder) and saved with the
+session. Debates saved before 1 Jan 2027 have no protocol: their answers come
+from the turns and the saved settings, and say so. LLM outputs vary between runs;
+the record makes the protocol repeatable, and Replicates measure the variation.
+`R/methods_record.R`.
+
 The five-role panel fixes the mode at *Adversarial Scrutiny* in the plan, and
 **Apply recommended mode/moderator** writes that into Debate Setup. To run the
 five-role panel under a different mode, change the mode *after* applying the
@@ -1164,6 +1206,43 @@ afterwards, the Problem tab, the Planner and the Invention tab say so.
 After a deliberation, the Root Cause tab lists the debate's **effects** and
 analyses the ones you tick for their causes. Load a saved debate first
 (Sessions) to use one from before.
+
+**Standalone analysis (no debate needed).** The tab also works on its own. With
+no debate loaded -- or after *New standalone analysis* -- the analysis is
+**standalone**: it reads its own material, your facts and the Problem tab's
+definition, never the loaded debate; the Planner's topic is not used (its topic
+box is its own, else the Problem tab's statement); and running a debate, a fresh
+slate or loading a debate without an analysis leaves it as it is. A note at the
+top says which kind is open.
+
+- **Material (optional):** files (PDF, Word, text) and pasted text, and CSV
+  data, which the app summarises itself (rows; per column its range, values or
+  months) -- the data is never sent whole. For each effect, the passages sharing
+  most words with it (up to 10, cited as D1.3 etc.) and every data summary go
+  into its evidence pack. Mark a document **verified** only if you vouch for it:
+  its passages then count as reliable evidence; unverified ones are reports, and
+  a cause resting only on them stays *possible* (its basis reads *unverified
+  documents*). Adding, removing or verifying material marks earlier analyses
+  *done (material changed since)*. Material also works in a debate analysis.
+- **Find effects** without a debate reads the material and the Problem tab's
+  definition (one call). It lists problems, risks and proposal weaknesses (no
+  panel, so no disagreements); a normal outcome elsewhere ("the boxes at Shirpur
+  arrive cold") is kept as a **contrast**, not an effect, and contrasts are shown
+  in the editor for IS / IS NOT. Fixed rules drop an effect that repeats a
+  contrast. *Add an effect* and *Add the Problem tab's symptoms* need no debate.
+- **IS / IS NOT** (in the effect editor): what, where, when and how much the
+  effect IS -- and where it could be but is NOT. Each row becomes a reliable
+  fact (K1, K2...) that a true cause must explain; the roles are told that a
+  cause acting equally on both sides does not explain it. In a live check the
+  judge ruled out "ice packs not cold enough" because boxes stayed cold on other
+  days with the same ice packs.
+- **Saved by name** in `rootcause/` (git-ignored; never packaged): *Save this
+  analysis as*, *Saved analyses* / *Open* / *Delete* (with confirmation), and
+  *New standalone analysis* (it asks first if the open one is unsaved). A debate
+  analysis opened without its debate works as a standalone one.
+- The Evidence column of a standalone analysis shows your facts, IS / IS NOT
+  rows and verified material; an observed problem with none of these is flagged
+  *confirm first*. The report lists the material and whether it was verified.
 
 **Topic / question for this analysis.** The tab keeps its own copy of the
 Topic / question. The copy is filled in whenever root cause work starts:

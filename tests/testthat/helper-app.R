@@ -29,6 +29,7 @@ Sys.setenv(DELIB_SPEAK = "0")
 # Interface preferences (R/ui_prefs.R) go to a temp folder, never the project's prefs/.
 Sys.setenv(DELIB_PREFS_DIR = file.path(tempdir(), "delib_prefs"))
 Sys.setenv(DELIB_PROBLEMS_DIR = file.path(tempdir(), "delib_problems"))
+Sys.setenv(DELIB_ROOTCAUSE_DIR = file.path(tempdir(), "delib_rootcause"))   # saved root cause analyses: never the project folder
 Sys.setenv(DELIB_DIAG_DIR = file.path(tempdir(), "delib_diagnostics"))      # settings snapshots: never the project's diagnostics/   # saved problem definitions: never the project's problems/
 # The token/cost ledger (R/usage_ledger.R) likewise: a temp folder, never usage/.
 Sys.setenv(DELIB_USAGE_DIR = file.path(tempdir(), "delib_usage"))
@@ -57,7 +58,7 @@ APP <- app_dir()
 # server use load_app_env() below.
 .MODULES <- c("config_loader.R", "llm_api.R", "prompt_templates.R", "planner.R",
               "agent_factory.R", "moderator.R", "knowledge_graph.R",
-              "debate_engine.R", "synthesis_engine.R", "integrity.R", "dimension_coverage.R",
+              "debate_engine.R", "synthesis_engine.R", "integrity.R", "dimension_coverage.R", "methods_record.R",
               "memory.R", "ui_helpers.R", "reports.R", "topic_finder.R", "issue_map.R", "workbench.R",
               "claim_registry.R", "evidence_grader.R", "claim_adjudicator.R", "methodology_auditor.R", "invention_engine.R", "bg_jobs.R",
               "speech.R", "ui_prefs.R", "usage_ledger.R", "timings.R", "desktop.R", "rca_engine.R", "hypothesis_engine.R", "decision_log.R", "solution_evaluator.R", "problem_engine.R", "problem_structure.R", "resolution_check.R", "replicates.R", "argument_check.R", "tme_registry.R", "tme_recovery.R", "tme_estimate.R", "tme_quality.R", "tme_budget.R", "tme_dashboard.R", "tme_compress.R", "argument_map.R", "amap_cards.R", "project_status.R", "settings_snapshot.R", "billing.R", "provider_credits.R")

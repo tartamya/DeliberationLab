@@ -7,6 +7,9 @@ sessions/
 # Saved problem definitions (the Problem tab) -- the user's own
 problems/
 
+# Saved root cause analyses (the Root Cause tab) -- the user's own, with their documents
+rootcause/
+
 # Settings snapshots written when a deliberation starts -- the user's own
 diagnostics/
 

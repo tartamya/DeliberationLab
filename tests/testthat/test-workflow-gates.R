@@ -148,7 +148,7 @@ test_that("every step clicked before its prerequisite says so, large and aloud, 
     expect_null(rv$plan)
     blocked(list(apply_plan_agents = 1), "Run the Planner first")
     blocked(list(cae_run = 1), "There is no debate to adjudicate yet")
-    blocked(list(rca_find = 1), "There is no debate yet")
+    blocked(list(rca_find = 1), "There is nothing to read yet")   # no debate, material or Problem definition (standalone Root Cause, 1 Jan 2027)
     blocked(list(gen_export = 1), "There is no debate to format yet")
     blocked(list(copy_debate = 1), "There is no debate to copy yet")
     blocked(list(copy_consensus = 1), "There is no consensus to copy yet")
