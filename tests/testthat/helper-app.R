@@ -56,12 +56,9 @@ APP <- app_dir()
 # Loaded once into the global env. app.R itself is NOT sourced here: it starts
 # a Shiny app object and pulls in API keys. Tests that genuinely need the
 # server use load_app_env() below.
-.MODULES <- c("config_loader.R", "llm_api.R", "prompt_templates.R", "planner.R",
-              "agent_factory.R", "moderator.R", "knowledge_graph.R",
-              "debate_engine.R", "synthesis_engine.R", "integrity.R", "dimension_coverage.R", "methods_record.R",
-              "memory.R", "ui_helpers.R", "reports.R", "topic_finder.R", "issue_map.R", "workbench.R",
-              "claim_registry.R", "evidence_grader.R", "claim_adjudicator.R", "methodology_auditor.R", "invention_engine.R", "bg_jobs.R",
-              "speech.R", "ui_prefs.R", "usage_ledger.R", "timings.R", "desktop.R", "rca_engine.R", "hypothesis_engine.R", "decision_log.R", "solution_evaluator.R", "problem_engine.R", "problem_structure.R", "resolution_check.R", "replicates.R", "argument_check.R", "tme_registry.R", "tme_recovery.R", "tme_estimate.R", "tme_quality.R", "tme_budget.R", "tme_dashboard.R", "tme_compress.R", "argument_map.R", "amap_cards.R", "project_status.R", "settings_snapshot.R", "billing.R", "provider_credits.R")
+# The same modules as the app, from the one list (R/app_files.R).
+sys.source(file.path(APP, "R", "app_files.R"), envir = globalenv())
+.MODULES <- APP_MODULES
 for (f in .MODULES) {
   p <- file.path(APP, "R", f)
   if (file.exists(p)) sys.source(p, envir = globalenv(), chdir = TRUE)

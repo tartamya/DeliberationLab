@@ -3,7 +3,7 @@
 # docs/TME_Phase2_Specification.md section 15)
 # -----------------------------------------------------------------------------
 # Plain functions from a debate's plan and status (R/tme_budget.R) and ledger
-# rows to the tables and lines the tab shows; app.R only renders them. A count
+# rows to the tables and lines the tab shows; the server only renders them. A count
 # a provider did not report is shown as "not reported", never as zero. The tab
 # is a screen for the user: none of this goes into a report.
 # =============================================================================

@@ -251,7 +251,7 @@ test_that("the Tokens tab: the mode is applied and remembered; the budget warns 
     expect_match(output$tme_models, "mistral-small-latest", fixed = TRUE)
   })
   write_ui <- tme_prefs_write("standard")                                   # leave the suite's prefs as found
-  src <- paste(readLines(file.path(APP, "app.R"), warn = FALSE), collapse = "\n")
+  src <- paste(app_source_lines(APP), collapse = "\n")
   expect_match(src, "rv$tme_plan <- tme_plan_now(rv$tme_plan_args)", fixed = TRUE)           # set when a debate starts
   expect_match(src, "tme_plan = rv$tme_plan, tme_alerts = rv$tme_alerts", fixed = TRUE)    # saved with the session
   expect_true("Tokens" %in% APP_TABS); expect_true("Tokens" %in% TABS_ADDED_LATER)

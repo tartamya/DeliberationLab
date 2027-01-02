@@ -84,7 +84,7 @@ run_turn <- function(cfg, agent, phase_instruction, topic, history, kg,
        agent_id = agent$id, text = text, ok = isTRUE(res$ok),
        error = if (isTRUE(res$ok)) NULL else res$error,
        confidence = extract_confidence(text),
-       # token usage carried through for cost accounting (see app.R usage log).
+       # token usage carried through for cost accounting (see log_usage, server/03_providers_ledger_log.R).
        usage = res$usage, model = res$model %||% agent$model,
        # Parameters the provider refused and llm_chat had to drop. Carried so
        # the run log can say so: a silently ignored temperature makes a run

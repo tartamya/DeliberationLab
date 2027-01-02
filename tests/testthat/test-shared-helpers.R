@@ -48,7 +48,7 @@ test_that("one price lookup for every estimate", {
   expect_equal(price_usd(list(input = 2, output = 10, fee = 0.005), 1e6, 1e5), 2 + 1 + 0.005)
   expect_equal(model_price(CFG, "", "no-such-model")[c("input", "output")],
                list(input = as.numeric(CFG$pricing[["_default"]]$input), output = as.numeric(CFG$pricing[["_default"]]$output)))
-  files <- c(file.path(APP, "app.R"), list.files(file.path(APP, "R"), full.names = TRUE))
+  files <- c(app_code_files(APP), list.files(file.path(APP, "R"), full.names = TRUE))
   hits <- sum(vapply(files, function(f) sum(grepl("cfg$pricing$models[[", readLines(f, warn = FALSE), fixed = TRUE)), 0))
   expect_equal(hits, 0)                                     # nothing looks prices up by hand: usage_rates() does (2026-12-27)
   src <- paste(readLines(file.path(APP, "R", "llm_api.R"), warn = FALSE), collapse = "\n")
@@ -92,6 +92,6 @@ test_that("one model picker: models follow the provider, and a model of another 
     session$setInputs(mth_provider = "mistral", mth_model = m); expect_equal(mth_model(), m)
     session$setInputs(rca_find_provider = "mistral", rca_find_model = m); expect_equal(rca_find_model(), m)
   })
-  src <- paste(readLines(file.path(APP, "app.R"), warn = FALSE), collapse = "\n")
+  src <- paste(app_source_lines(APP), collapse = "\n")
   expect_equal(lengths(regmatches(src, gregexpr("mc <- meta_model_choices(cfg", src, fixed = TRUE))), 2L)   # the helper, and the live judge (restores a loaded model)
 })

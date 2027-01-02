@@ -129,7 +129,7 @@ test_that("the Consensus tab has the page; it says what to do without a register
     expect_match(paste(as.character(output$amap_summary$html)), "2 positions, 2 arguments", fixed = TRUE)
     expect_match(paste(as.character(output$amap_matrix_view$html)), "conceded", fixed = TRUE)
   })
-  src <- paste(readLines(file.path(APP, "app.R"), warn = FALSE), collapse = "\n")
+  src <- paste(app_source_lines(APP), collapse = "\n")
   expect_match(src, 'nav_panel("Argument map"', fixed = TRUE); expect_match(src, 'uiOutput("amap_cards"', fixed = TRUE)
 })
 
@@ -192,8 +192,8 @@ test_that("the Knowledge Graph tab shows the map; Consensus > Argument map falls
     expect_match(paste(as.character(output$amap_summary$html)), "drawn from the knowledge graph because the debate has not been adjudicated", fixed = TRUE)
     expect_match(paste(as.character(output$amap_matrix_view$html)), "needs the claim register", fixed = TRUE)
   })
-  src <- paste(readLines(file.path(APP, "app.R"), warn = FALSE), collapse = "\n")
-  expect_match(src, 'nav_panel("Argument map",\n          p(class = "text-muted small", "The same graph as a tree', fixed = TRUE)
+  src <- paste(app_source_lines(APP), collapse = "\n")
+  expect_match(src, 'nav_panel("Argument map",\n        p(class = "text-muted small", "The same graph as a tree', fixed = TRUE)   # ui/10_knowledge_graph.R
 })
 
 # ---- the design note's look: cards (R/amap_cards.R) --------------------------------------

@@ -21,7 +21,7 @@
 # log and the usage log. This module only COLLECTS it into one place the reader
 # cannot miss. It computes nothing new and calls no API.
 #
-# Pure functions: no reactivity, no file I/O. app.R renders the result.
+# Pure functions: no reactivity, no file I/O. The server (server/) renders the result.
 # =============================================================================
 
 # A finding is one row of the report.

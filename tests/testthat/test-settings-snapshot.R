@@ -3,7 +3,7 @@
 # key or an email address.
 
 test_that("each input is placed on its tab, read from the interface", {
-  m <- snapshot_tab_map(readLines(file.path(APP, "app.R"), warn = FALSE), APP_TABS)
+  m <- snapshot_tab_map(app_ui_lines(APP), APP_TABS)
   expect_true(any(startsWith(unname(m), "Consensus > ")))                                  # sub-tabs under their tab
   expect_equal(m[["n_rounds"]], "Sidebar"); expect_equal(m[["objective"]], "Sidebar")
   expect_equal(m[["topic"]], "Planner"); expect_equal(m[["prob_text"]], "Problem")
@@ -57,7 +57,7 @@ test_that("the app's snapshot covers every tab and what they do not show -- neve
     expect_true(file.exists(f)); expect_true(startsWith(normalizePath(f, "/"), normalizePath(Sys.getenv("DELIB_DIAG_DIR"), "/")))
     expect_match(paste(readLines(f), collapse = "\n"), "deliberation started, debate-test", fixed = TRUE)
   })
-  src <- paste(readLines(file.path(APP, "app.R"), warn = FALSE), collapse = "\n")
+  src <- paste(app_source_lines(APP), collapse = "\n")
   expect_match(src, 'snapshot_save(paste0("deliberation started, ", rv$debate_id), rv$debate_id)', fixed = TRUE)   # at every run's start
   expect_match(src, 'put("settings.txt", writeLines(snapshot_now("report bundle")', fixed = TRUE)                   # in the report bundle
   expect_match(paste(readLines(file.path(APP, ".gitignore")), collapse = "\n"), "diagnostics/", fixed = TRUE)

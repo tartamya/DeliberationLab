@@ -964,7 +964,7 @@ cae_live_new <- function(topic, level, judge_provider, judge_model, panel,
   cae
 }
 
-#' The hook the debate loop calls after each round (app.R run_round; the
+#' The hook the debate loop calls after each round (server/13_debate_engine.R run_round; the
 #' Workbench will call the same function): read the round, settle its
 #' assignments, require challenges for new in-scope claims, plan the next
 #' round's assignments. Never stops the debate: errors become notes.

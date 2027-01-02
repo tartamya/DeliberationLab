@@ -93,7 +93,7 @@ test_that("the tab: edits are saved automatically, and reports carry them", {
 })
 
 test_that("every stage's report carries the block (downloads and the report bundle)", {
-  src <- paste(readLines(file.path(APP, "app.R"), warn = FALSE), collapse = "\n")
+  src <- paste(app_source_lines(APP), collapse = "\n")
   n <- function(stage) lengths(regmatches(src, gregexpr(paste0('"', stage, '")'), src, fixed = TRUE)))
   expect_gte(n("problem"), 4); expect_gte(n("topic"), 2); expect_gte(n("planner"), 2); expect_gte(n("deliberation"), 4)
   expect_gte(n("consensus"), 4); expect_gte(n("rootcause"), 4); expect_gte(n("invention"), 3)
@@ -108,7 +108,7 @@ test_that("no report carries the AI calls' usage or dollar cost; the Root Cause 
   expect_match(rca_analysis_html(eff, a), "$0.123", fixed = TRUE)                       # the Root Cause tab
   rca <- list(schema_version = 1L, topic = "T", effects = list(E1 = eff), analyses = list(E1 = a))
   expect_false(grepl("$0.123", rca_report_html(rca), fixed = TRUE)); expect_false(grepl("$0.123", rca_report_text(rca), fixed = TRUE))
-  src <- paste(readLines(file.path(APP, "app.R"), warn = FALSE), collapse = "\n")
+  src <- paste(app_source_lines(APP), collapse = "\n")
   expect_false(grepl('put("usage.csv"', src, fixed = TRUE)); expect_false(grepl("estimated_cost_usd", src, fixed = TRUE))
   expect_false(grepl("inv_report_md(inv, ", src, fixed = TRUE))
   wb <- paste(readLines(file.path(APP, "R", "workbench.R"), warn = FALSE), collapse = "\n")
@@ -156,7 +156,7 @@ test_that("the server: placeholders get no block; text and Markdown transcripts 
     expect_equal(md[1], "# Deliberation: X"); expect_match(md[3], "Cost of this report: \u20b91,000", fixed = TRUE)
     expect_match(billed_html(.html_doc("Plan", "<p>p</p>"), "planner"), "\u20b9500", fixed = TRUE)
   })
-  src <- paste(readLines(file.path(APP, "app.R"), warn = FALSE), collapse = "\n")
+  src <- paste(app_source_lines(APP), collapse = "\n")
   for (s in c('billed_text(paste0(export_txt(rv$history), mod_comments()), "deliberation")',
               'billed_md(paste0(export_markdown(input$topic, rv$history), mod_comments()), "deliberation")',
               'md = billed_md(out, "deliberation"), txt = billed_text(out, "deliberation")',

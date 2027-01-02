@@ -61,7 +61,7 @@ test_that("the button fills the Problem tab and opens it; another problem there 
     rv$prob <- p; session$setInputs(prob_text = "Loaded problem"); session$flushReact()
     expect_match(paste(as.character(output$prob_origin_note$html)), "Loaded issue", fixed = TRUE)
   })
-  src <- paste(readLines(file.path(APP, "app.R"), warn = FALSE), collapse = "\n")
+  src <- paste(app_source_lines(APP), collapse = "\n")
   expect_match(src, 'actionButton("tf_define", "Define this problem"', fixed = TRUE)
   expect_match(src, 'actionButton("tf_define_bank", "Define this problem"', fixed = TRUE)
   expect_match(src, 'p[["origin"]] <- rv$prob_origin[setdiff(names(rv$prob_origin), "text")]', fixed = TRUE)   # the analysis keeps it

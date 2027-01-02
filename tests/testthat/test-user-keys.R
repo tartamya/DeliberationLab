@@ -73,7 +73,7 @@ test_that("remembered keys: loaded when the page connects, stored when ticked, r
 })
 
 test_that("the page stores keys only in the browser, and the key boxes show what the session has", {
-  src <- paste(readLines(file.path(APP, "app.R"), warn = FALSE), collapse = "\n")
+  src <- paste(app_source_lines(APP), collapse = "\n")
   for (s in c("localStorage.setItem(K, JSON.stringify(m))", "localStorage.removeItem(K)", "Shiny.setInputValue('keys_remembered', v",
               "var K='deliblab_keys'", 'fileInput("keys_file"', 'checkboxInput("keys_remember"', "unlink(path)"))
     expect_match(src, s, fixed = TRUE)

@@ -2,8 +2,8 @@
 # suite (DELIB_PREFS_DIR, set in helper-app.R) -- never the project's prefs/.
 
 test_that("the tab list matches the app's tabs exactly, and Home and Settings can never be hidden", {
-  src <- paste(readLines(file.path(APP, "app.R"), warn = FALSE), collapse = "\n")
-  titles <- regmatches(src, gregexpr('(?m)^  nav_panel\\(\\s*\\n\\s*"([^"]+)"', src, perl = TRUE))[[1]]
+  src <- paste(app_source_lines(APP), collapse = "\n")
+  titles <- regmatches(src, gregexpr('(?m)^UI_PARTS\\$[a-z_]+ <- nav_panel\\(\\s*\\n\\s*"([^"]+)"', src, perl = TRUE))[[1]]   # ui/, one file per tab
   titles <- sub('^.*"([^"]+)"$', "\\1", titles)
   expect_equal(titles, APP_TABS)
   expect_true(all(ALWAYS_TABS %in% APP_TABS)); expect_false(any(ALWAYS_TABS %in% OPTIONAL_TABS))

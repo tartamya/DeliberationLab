@@ -314,7 +314,7 @@ test_that("the Run log says in plain words what was done", {
   expect_match(n2, "still incomplete"); expect_equal(attr(n2, "level"), "WARN")
   expect_match(tme_recovery_note(list(kind = "decomposed", parts = 2L, missing = "final_output", complete = FALSE)), "missing: final_output")
   expect_equal(as.character(tme_recovery_note(NULL)), "")
-  src <- paste(readLines(file.path(APP, "app.R"), warn = FALSE), collapse = "\n")
+  src <- paste(app_source_lines(APP), collapse = "\n")
   expect_match(src, "tme_recovery_note(turn$recovery)", fixed = TRUE)
   expect_match(src, "tme_recovery_note(res$recovery)", fixed = TRUE)
   dsrc <- paste(readLines(file.path(APP, "R", "debate_engine.R"), warn = FALSE), collapse = "\n")

@@ -266,7 +266,7 @@ test_that("a standalone analysis survives a new debate run, a fresh slate and a 
     pick$state <- within(S2, rca <- deb); do_load_session()
     expect_false(rca_standalone(rv$rca)); expect_equal(rv$rca$topic, "Debate")          # the loaded debate's own replaces it (with a warning)
     fresh_slate(); expect_null(rv$rca)                                                  # a debate's analysis goes with its debate
-    src <- paste(readLines(file.path(APP, "app.R"), warn = FALSE), collapse = "\n")
+    src <- paste(app_source_lines(APP), collapse = "\n")
     expect_match(src, "if (!rca_standalone(rv$rca)) { rv$rca <- NULL; rv$rca_edit <- NULL   # ... and so do its effects", fixed = TRUE)   # a run keeps a standalone one
     expect_match(src, "if (job_running(\"rca\") && !rca_standalone(rv$rca)) job_cancel(\"rca\")", fixed = TRUE)
   })

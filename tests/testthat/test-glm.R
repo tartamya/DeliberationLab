@@ -52,7 +52,7 @@ test_that("providers without a map are unchanged: legal levels pass, others are 
 })
 
 test_that("GLM joins the failover order at the end, after the user's own order", {
-  src <- readLines(file.path(APP, "app.R"), warn = FALSE)
+  src <- app_source_lines(APP)
   line <- grep("^PROVIDER_PRIORITY <- ", src, value = TRUE)
   expect_length(line, 1)
   pri <- eval(parse(text = sub("^PROVIDER_PRIORITY <- ", "", line)))

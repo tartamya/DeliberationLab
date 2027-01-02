@@ -56,7 +56,7 @@ test_that("root cause work copies the topic in; a typed wording is kept; 'Use it
     session$setInputs(rca_topic = "Why do meters fail early?", topic = "")
     expect_match(paste(as.character(output$rca_topic_note), collapse = ""), "on the Planner tab is empty", fixed = TRUE)
   })
-  src <- paste(readLines(file.path(APP, "app.R"), warn = FALSE), collapse = "\n")
+  src <- paste(app_source_lines(APP), collapse = "\n")
   expect_false(grepl("rca_report_html(rv$rca)", src, fixed = TRUE))   # every report is headed by the tab's own topic
 })
 

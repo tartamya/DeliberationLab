@@ -26,7 +26,7 @@
 # matrix as a table).
 # =============================================================================
 
-# Colours of a claim's status (also the Claims page's badges, app.R).
+# Colours of a claim's status (also the Claims page's badges, server/21_claims.R).
 CAE_STATUS_COLOURS <- c(SUPPORTED = "#2E7D32", CONTRADICTED = "#C62828", CONTESTED = "#B26A00",
                         UNRESOLVED = "#5F6B76", MODIFIED = "#1565C0", WITHDRAWN = "#5F6B76",
                         SUPERSEDED = "#5F6B76", PROPOSED = "#5F6B76", CHALLENGE_REQUIRED = "#5F6B76",

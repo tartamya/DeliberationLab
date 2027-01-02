@@ -1624,8 +1624,11 @@ restored when it is loaded. **Import from a text file** reads lines such as
 ## Layout
 
 ```
-app.R                   Integration layer: UI (bslib navbar, 20 tabs; Consensus has Synthesis, Argument map and Claims pages) + server wiring + round loop
+app.R                   Integration layer: packages, keys, the page put together from ui/, and server() running server/
+ui/                     The interface: 00_header, 01_sidebar, then one file per tab (02_home ... 21_settings), each adding its part to UI_PARTS
+server/                 The server, one file per tab or task (01_session_state ... 35_new_problem), run in file order inside server()
 R/
+  app_files.R           The module list (APP_MODULES, shared with the tests) and the ui/ and server/ file lists
   config_loader.R       Loads config/ into CONFIG; keys.txt reader; accessors
   llm_api.R             Provider abstraction (openai_chat / anthropic / gemini), token clamp, cache
   prompt_templates.R    Persona, turn, planner prompts; robust JSON extraction
@@ -1677,6 +1680,16 @@ packaging/              portable Windows build (BUILD.md)
 sessions/  reports/     saved debates and exported bundles (git-ignored)
 topics/                 saved debate topics, maps (maps/) and workbench runs (workbench/) -- git-ignored
 ```
+
+**Where new code goes.** A new module goes in `R/` and into `APP_MODULES`
+(`R/app_files.R`); if a background job needs it, into `BG_MODULES`
+(`R/bg_jobs.R`) or `WB_MODULES` (`R/workbench.R`) as well. A new tab is a new
+`ui/` file that sets `UI_PARTS$<name>`, with `<name>` added to `UI_TAB_PARTS`
+in `app.R` at the place the tab should appear; the app refuses to start if a
+part is missing or not placed. Its server code goes in a new `server/` file
+numbered for its place. The server parts share one environment and run in
+order, so a part can use what an earlier part defined as soon as it runs, and
+anything at all from inside an observer or a reactive.
 
 ## Extending — config only, no R changes
 

@@ -17,7 +17,6 @@ DL_QUESTIONS <- c(diagnosis = "Are the proposed causes sufficiently supported?",
 DL_ACTIONS <- c(accept = "Accepted", reject = "Rejected", modify = "Accepted with changes", defer = "Deferred")
 
 dl_new <- function() list()
-dl_present <- function(log) is.list(log) && length(log) > 0
 #' A digest of whatever a decision rested on (the caller says what that is).
 dl_fingerprint <- function(x) digest::digest(x, algo = "xxhash64")
 #' Record a decision. `items`: the ids decided (hypotheses, options);

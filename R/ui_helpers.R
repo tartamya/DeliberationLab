@@ -1,7 +1,7 @@
 # =============================================================================
 # ui_helpers.R -- theme + small UI building blocks
 # -----------------------------------------------------------------------------
-# Keeps presentational helpers out of app.R. The app uses bslib for a modern
+# Keeps presentational helpers out of ui/. The app uses bslib for a modern
 # dashboard look; these helpers wrap repeated patterns (info cards, labelled
 # lists, provider/vocab choice builders).
 # =============================================================================

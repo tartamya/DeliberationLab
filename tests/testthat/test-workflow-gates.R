@@ -60,7 +60,7 @@ test_that("a new plan needs its participants built again; composing them by hand
   shiny::testServer(e$server, {
     setup_inputs(session)
     rv$plan <- list(dimensions = list()); rv$agents <- three(); rv$roster_ready <- TRUE
-    src <- paste(readLines(file.path(APP, "app.R"), warn = FALSE), collapse = "\n")
+    src <- paste(app_source_lines(APP), collapse = "\n")
     expect_match(src, "rv$roster_stale <- isTRUE(rv$roster_ready) && length(rv$agents) > 0", fixed = TRUE)   # after Run Planner: remembered ...
     expect_match(src, "      rv$roster_ready <- FALSE\n    }", fixed = TRUE)                                         # ... then un-readied
     expect_gte(lengths(regmatches(src, gregexpr("rv$roster_ready <- TRUE", src, fixed = TRUE))), 3)  # shuffle, seat from library, add agent
@@ -121,7 +121,7 @@ test_that("the consensus is available only after a deliberation, and not while o
 })
 
 test_that("the interface: banners above both Run buttons, a Stop under each, button states sent from the server", {
-  src <- paste(readLines(file.path(APP, "app.R"), warn = FALSE), collapse = "\n")
+  src <- paste(app_source_lines(APP), collapse = "\n")
   for (s in c('uiOutput("run_gate")', 'uiOutput("run_gate2")', 'actionButton("stop_discussion2", "Stop deliberation"',
               'uiOutput("consensus_gate_box")', "Shiny.addCustomMessageHandler('set_disabled'",
               'ids = list("run_consensus"), disabled = !isTRUE(consensus_gate()$ok)'))
@@ -177,7 +177,7 @@ test_that("the Export tab says there is nothing to export; downloads stay off un
     rv$history <- list(list(round = 1, agent = "A", text = "x")); session$flushReact()
     expect_false(any(grepl("Nothing to export", as.character(output$export_gate_box$html), fixed = TRUE)))
   })
-  src <- paste(readLines(file.path(APP, "app.R"), warn = FALSE), collapse = "\n")
+  src <- paste(app_source_lines(APP), collapse = "\n")
   for (s in c('off(c("dl_debate_pdf", "dl_txt", "dl_md", "dl_json", "dl_csv"), debate_ok)', 'off("dl_consensus_pdf", !is.null(rv$consensus))',
               'off("dl_plan_pdf", !is.null(rv$plan))', 'off(c("dl_graphml", "dl_kg_csv"), NROW(rv$kg$nodes) > 0)',
               'off(c("inv_pdf", "inv_md", "inv_csv")', 'off("tf_report_dl"', 'off("wb_report_dl"', 'uiOutput("export_gate_box")'))

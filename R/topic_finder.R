@@ -11,7 +11,7 @@
 #                              the document
 #   topic bank                 load / add / remove / save, as JSON on disk
 #
-# Pure functions: no reactivity. app.R wires them into the Topic Finder tab.
+# Pure functions: no reactivity. server/06_topic_finder.R wires them into the tab.
 # The document is UNTRUSTED material: it is delimited in the prompt and the
 # model is told to analyse it, never to follow instructions inside it.
 # =============================================================================
@@ -744,7 +744,6 @@ structure_label <- function(row) {
 topic_report_html <- function(doc, info, issues, cfg, map = NULL, map_png = NULL) {
   h <- htmltools::tags
   card <- function(title, ...) h$div(class = "info-card", h$h5(title), ...)
-  kv <- function(k, v) if (nzchar(v %||% "")) h$p(h$b(paste0(k, ": ")), v)
   ex <- info$excerpt %||% list(truncated = FALSE)
   coverage <- if (isTRUE(ex$deep))
     sprintf("Deep Read: the document (%s characters) was read in %d sections, %d successfully (%d%% of the text); issues were found in each section, then merged and ranked across the whole document.%s",

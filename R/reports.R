@@ -2,12 +2,12 @@
 # reports.R -- output report file management
 # -----------------------------------------------------------------------------
 # Strategy:
-#   #1 Descriptive download filenames  -> handled by out_filename() in app.R.
+#   #1 Descriptive download filenames  -> handled by out_filename() in server/20_file_names.R.
 #   #2 Per-debate BUNDLE               -> one folder per debate under reports/,
 #      holding every artifact (transcript, consensus, plan, data, session .rds)
 #      plus a manifest.json.
 #   #3 A searchable INDEX              -> reports/index.csv, one row per bundle.
-# Pure helpers only (no reactivity); the server (app.R) orchestrates content.
+# Pure helpers only (no reactivity); the server (server/) orchestrates content.
 # =============================================================================
 
 # Filesystem-safe, lowercase, truncated slug from arbitrary text.

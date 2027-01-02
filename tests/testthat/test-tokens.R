@@ -30,7 +30,7 @@ test_that("provider_max_tokens ignores the context window", {
 })
 
 test_that("the token slider's range is coherent and covers the measured need", {
-  ln <- grep('sliderInput\\("max_tokens"', readLines(file.path(APP, "app.R"), warn = FALSE),
+  ln <- grep('sliderInput\\("max_tokens"', app_source_lines(APP),
              value = TRUE)
   expect_length(ln, 1)
   num <- function(field) as.numeric(sub(paste0(".*", field, " = ([0-9]+).*"), "\\1", ln))
@@ -44,7 +44,7 @@ test_that("the token slider's range is coherent and covers the measured need", {
 })
 
 test_that("the thinking-token guard fires at the budget that failed, and not at the slider default", {
-  src <- readLines(file.path(APP, "app.R"), warn = FALSE)
+  src <- app_source_lines(APP)
   th <- as.numeric(sub(".*<-\\s*", "", grep("^THINKING_MIN_TOKENS <-", src, value = TRUE)))
   val <- as.numeric(sub('.*value = ([0-9]+).*', '\\1',
                         grep('sliderInput\\("max_tokens"', src, value = TRUE)))

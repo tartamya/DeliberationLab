@@ -24,7 +24,7 @@ test_that("Perplexity is preselected as the judge when it is offered; otherwise 
 })
 
 test_that("both judge pickers offer Perplexity; the methodology auditor and fallbacks are unchanged", {
-  src <- readLines(file.path(APP, "app.R"), warn = FALSE)
+  src <- app_source_lines(APP)
   expect_equal(sum(grepl("cae_default_judge(use)", src, fixed = TRUE)), 2)
   for (k in grep("cae_default_judge(use)", src, fixed = TRUE))           # each judge picker lets Perplexity in
     expect_match(paste(src[(k - 6):k], collapse = "\n"), '!(ch %in% c("local", "gpt4all"))', fixed = TRUE)

@@ -93,6 +93,6 @@ test_that("a debate turn carries the raised budget to the Run log", {
   agent <- list(name = "Challenger", provider = "deepseek", model = "deepseek-reasoner", id = "a1", role = "Skeptic / Falsifier")
   t <- run_turn(CFG, agent, "Respond.", "Topic", list(), NULL, "debate", "", "", 2, "k", 1200, 0.7, NULL)
   expect_true(t$ok); expect_equal(unname(t$budget_raised), c(1200, 3248))
-  src <- paste(readLines(file.path(APP, "app.R"), warn = FALSE), collapse = "\n")
+  src <- paste(app_source_lines(APP), collapse = "\n")
   expect_match(src, "turn$budget_raised", fixed = TRUE)
 })

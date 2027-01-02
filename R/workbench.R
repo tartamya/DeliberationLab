@@ -10,13 +10,13 @@
 #   contested -> stated as open: dependants must argue conditionally
 #   unknown   -> stated as open, evidence insufficient
 #
-# The per-node debate mirrors app.R's run loop exactly (blind first round,
+# The per-node debate mirrors the app's run loop (server/13_debate_engine.R) exactly (blind first round,
 # the Source Auditor's claims-digest window, one moderator record per round,
 # then synthesis). A harness that drifts from the run loop measures a
 # different system -- see Debate_Mode_Comparison.docx, Part IV.
 #
 # State lives on disk (topics/workbench/<run>/state.json) and is saved after
-# every node, so a run can be stopped and resumed. app.R launches the runner
+# every node, so a run can be stopped and resumed. The Workbench tab (server/07_workbench.R) launches the runner
 # in a background R process (wb_launch) so a long run never blocks the UI.
 # =============================================================================
 
@@ -147,7 +147,7 @@ wb_build_panel <- function(cfg, node, providers, models = list()) {
 
 # ---- one node's debate ------------------------------------------------------------
 
-#' Run one node's debate, mirroring app.R's run loop.
+#' Run one node's debate, mirroring the app's run loop (server/13_debate_engine.R).
 #' @param keys  named list provider_id -> API key
 #' @param meta  list(provider, key, model, fallbacks) for moderator + synthesis
 #' @param opts  list(max_tokens, temperature, reasoning_effort, language, critical_rules)
@@ -170,9 +170,9 @@ run_node_debate <- function(cfg, node, agents, problem_details, keys, meta, opts
       if (stopped()) return(list(ok = FALSE, aborted = TRUE, history = hist, kg = kg, usage = usage,
                                  errors = errors, turns = length(hist), consensus = NULL, consensus_ok = FALSE))
       a <- agents[[i]]
-      blind <- r == 1 && isTRUE(mode_cfg$independent_first_round)                      # app.R: blind round 1
+      blind <- r == 1 && isTRUE(mode_cfg$independent_first_round)                      # as the app: blind round 1
       hfor <- if (blind) Filter(function(h) (h$round %||% 0) < r, hist) else hist
-      digest_txt <- if (!blind && identical(a$history_view %||% "", "claims_digest") &&    # app.R: audit window
+      digest_txt <- if (!blind && identical(a$history_view %||% "", "claims_digest") &&    # as the app: audit window
                         r <= (a$digest_rounds %||% 0)) claims_digest(hfor) else ""
       audit_view <- nzchar(digest_txt)
       confs <- suppressWarnings(as.numeric(vapply(hist, function(h) as.character(h$confidence %||% NA), "")))
@@ -195,7 +195,7 @@ run_node_debate <- function(cfg, node, agents, problem_details, keys, meta, opts
     mod <- moderator_call(cfg, topic, round_texts, r, meta$provider, meta$key, node$mode, node$moderator,
                           fallbacks = meta$fallbacks %||% list(), model = meta$model, objective = node$objective)
     kg <- kg_add_round(kg, mod$data$nodes %||% list(), mod$data$edges %||% list(), r)
-    hist[[length(hist)]]$moderator <- mod$data                                               # app.R: last turn only
+    hist[[length(hist)]]$moderator <- mod$data                                               # as the app: last turn only
     use("moderator", mod)
   }
   transcript <- paste(vapply(hist, function(h) paste0("[Round ", h$round, "] ", h$agent, ": ", h$text), ""),

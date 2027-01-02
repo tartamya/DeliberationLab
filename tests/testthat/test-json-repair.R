@@ -67,7 +67,7 @@ test_that("the planner / moderator / synthesis provider starts on Mistral (the u
   da <- e$DEFAULT_ACTIVE
   expected <- if ("mistral" %in% da) "mistral" else if ("sarvam" %in% da) "sarvam" else da[1]
   expect_equal(e$META_DEFAULT_PROVIDER, expected)
-  src <- paste(readLines(file.path(app_dir(), "app.R"), warn = FALSE), collapse = "\n")
+  src <- paste(app_source_lines(app_dir()), collapse = "\n")
   expect_match(src, 'selected = META_DEFAULT_PROVIDER', fixed = TRUE)
   pick <- function(active) { x <- intersect(c("mistral", "sarvam"), active); if (length(x)) x[1] else active[1] }
   expect_equal(pick(c("grok", "sarvam", "mistral")), "mistral"); expect_equal(pick(c("grok", "sarvam")), "sarvam")

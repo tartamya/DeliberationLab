@@ -210,7 +210,7 @@ test_that("the latest activity is this run of the app's: older calls stay in the
   expect_equal(f$provider, c("glm", "grok"))                                               # this run's calls of the debate
   expect_equal(timing_frame(d, list(type = "latest"))$provider, c("glm", "grok"))          # no `since`: as before
   expect_true("maintenance|maintenance" %in% timing_contexts(d))                           # still choosable
-  src <- paste(readLines(file.path(APP, "app.R"), warn = FALSE), collapse = "\n")
+  src <- paste(app_source_lines(APP), collapse = "\n")
   expect_match(src, 'list(type = "latest", since = APP_STARTED)', fixed = TRUE)
   expect_match(src, "No AI requests since the app started", fixed = TRUE)
 })

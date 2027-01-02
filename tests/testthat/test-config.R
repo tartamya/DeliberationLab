@@ -117,8 +117,8 @@ test_that("the structured meta calls get a budget a reasoning model can finish o
   # back to the heuristic. It completed at 6000. One constant now drives all
   # four call sites so they cannot drift apart again.
   expect_gte(META_MAX_TOKENS, 6000)
-  for (f in c("R/moderator.R", "R/synthesis_engine.R", "R/planner.R", "app.R")) {
-    src <- readLines(file.path(APP, f), warn = FALSE)
+  for (f in c(file.path(APP, c("R/moderator.R", "R/synthesis_engine.R", "R/planner.R")), app_code_files(APP))) {
+    src <- readLines(f, warn = FALSE)
     lit <- grep("max_tokens = [0-9]{4}", src, value = TRUE)
     lit <- lit[!grepl("^[[:space:]]*#", lit)]
     expect_equal(lit, character(0),

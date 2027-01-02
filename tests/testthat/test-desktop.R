@@ -48,9 +48,9 @@ test_that("with no tab and no job the app stops; a running job postpones it", {
 })
 
 test_that("the app server calls desktop_watch and the launcher enables it", {
-  src <- paste(readLines(file.path(APP, "app.R"), warn = FALSE), collapse = "\n")
+  src <- paste(app_source_lines(APP), collapse = "\n")
   expect_match(src, "desktop_watch(session)", fixed = TRUE)
-  expect_match(src, '"desktop.R"', fixed = TRUE)
+  expect_true("desktop.R" %in% APP_MODULES)                  # the module list, R/app_files.R
   lr <- paste(readLines(file.path(APP, "packaging", "launch.R"), warn = FALSE), collapse = "\n")
   expect_match(lr, "delib.exit_when_idle", fixed = TRUE)
   expect_match(lr, ".libPaths(c(lib_dir, .Library))", fixed = TRUE)   # bundled packages only

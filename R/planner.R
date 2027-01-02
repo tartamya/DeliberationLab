@@ -44,6 +44,8 @@
 .plan_text <- function(x, default = "") { v <- .cae_chr(x); if (length(v)) paste(v, collapse = "; ") else default }
 .plan_one <- function(x, default = "") { v <- .cae_str(x); if (nzchar(v)) v else default }
 .plan_num <- function(x, default) { v <- suppressWarnings(as.numeric(.cae_str(x))); if (length(v) == 1 && !is.na(v)) v else default }
+#' A reply's list of strings as a plain list (empty when missing).
+.plan_list <- function(x) if (is.null(x)) list() else as.list(unlist(x, use.names = FALSE))
 plan_tidy <- function(plan) {
   if (!is.list(plan)) return(plan)
   plan$dimensions <- lapply(plan$dimensions %||% list(), function(d)
@@ -79,7 +81,6 @@ plan_tidy <- function(plan) {
 }
 
 .normalize_plan_five_role <- function(parsed, cfg, settings = list()) {
-  as_chr_list <- function(x) if (is.null(x)) list() else as.list(unlist(x, use.names = FALSE))
   got <- parsed$experts %||% list()
   find_entry <- function(panel_name) {
     for (e in got) if (grepl(panel_name, as.character(e$role %||% ""), ignore.case = TRUE)) return(e)
@@ -104,14 +105,14 @@ plan_tidy <- function(plan) {
   .apply_chosen(list(
     dimensions = dims,
     experts = experts,
-    debate_questions = as_chr_list(parsed$debate_questions),
+    debate_questions = .plan_list(parsed$debate_questions),
     recommended_mode = "Adversarial Scrutiny",
     recommended_moderator = "Neutral",
     mode_rationale = paste("Fixed by the five-role panel: the four seated roles are the",
                            "Adversarial Scrutiny protocol, so the mode is not a free choice here."),
-    expected_agreements = as_chr_list(parsed$expected_agreements),
-    expected_controversies = as_chr_list(parsed$expected_controversies),
-    required_evidence = as_chr_list(parsed$required_evidence),
+    expected_agreements = .plan_list(parsed$expected_agreements),
+    expected_controversies = .plan_list(parsed$expected_controversies),
+    required_evidence = .plan_list(parsed$required_evidence),
     recommended_num_agents = length(experts),
     rationale = as.character(parsed$rationale %||% ""),
     panel = "five_role",
@@ -139,7 +140,6 @@ planner_heuristic_five_role <- function(topic, cfg) {
 # Normalize a planner LLM result into the canonical plan shape, coercing types
 # and clamping the agent count to a sane range.
 .normalize_plan <- function(parsed, cfg, settings = list()) {
-  as_chr_list <- function(x) if (is.null(x)) list() else as.list(unlist(x, use.names = FALSE))
   dims <- lapply(parsed$dimensions %||% list(), function(d) {
     list(name = as.character(d$name %||% "Uncategorized"),
          importance = suppressWarnings(as.numeric(d$importance %||% 0.6)),
@@ -158,15 +158,15 @@ planner_heuristic_five_role <- function(topic, cfg) {
   .apply_chosen(list(
     dimensions = dims,
     experts = experts,
-    debate_questions = as_chr_list(parsed$debate_questions),
+    debate_questions = .plan_list(parsed$debate_questions),
     recommended_mode = as.character(parsed$recommended_mode %||% "Round Table"),
     recommended_moderator = as.character(parsed$recommended_moderator %||% "Neutral"),
     # Why that mode, in the planner's own words. Empty when the model omitted it
     # (or when the mode came from a default rather than a choice).
     mode_rationale = as.character(parsed$mode_rationale %||% ""),
-    expected_agreements = as_chr_list(parsed$expected_agreements),
-    expected_controversies = as_chr_list(parsed$expected_controversies),
-    required_evidence = as_chr_list(parsed$required_evidence),
+    expected_agreements = .plan_list(parsed$expected_agreements),
+    expected_controversies = .plan_list(parsed$expected_controversies),
+    required_evidence = .plan_list(parsed$required_evidence),
     recommended_num_agents = n,
     rationale = as.character(parsed$rationale %||% ""),
     panel = "free",
@@ -259,7 +259,6 @@ plan_fill_dimension_owners <- function(plan, cfg) {
   plan
 }
 .normalize_plan_dimensions <- function(parsed, cfg, settings = list()) {
-  as_chr_list <- function(x) if (is.null(x)) list() else as.list(unlist(x, use.names = FALSE))
   dims <- lapply(parsed$dimensions %||% list(), function(d)
     list(name = .plan_one(d$name, "Uncategorized"), importance = .plan_num(d$importance, 0.6), why = .plan_text(d$why)))
   dims <- dims[!duplicated(vapply(dims, function(d) .dim_key(d$name), ""))]
@@ -285,13 +284,13 @@ plan_fill_dimension_owners <- function(plan, cfg) {
   if (any(!taken & length(got))) notes <- c(notes, sprintf("%d expert(s) named a dimension not in the plan and were left out.", sum(!taken)))
   plan <- list(
     dimensions = dims, experts = experts,
-    debate_questions = as_chr_list(parsed$debate_questions),
+    debate_questions = .plan_list(parsed$debate_questions),
     recommended_mode = .plan_one(parsed$recommended_mode, "Round Table"),
     recommended_moderator = .plan_one(parsed$recommended_moderator, "Neutral"),
     mode_rationale = .plan_text(parsed$mode_rationale),
-    expected_agreements = as_chr_list(parsed$expected_agreements),
-    expected_controversies = as_chr_list(parsed$expected_controversies),
-    required_evidence = as_chr_list(parsed$required_evidence),
+    expected_agreements = .plan_list(parsed$expected_agreements),
+    expected_controversies = .plan_list(parsed$expected_controversies),
+    required_evidence = .plan_list(parsed$required_evidence),
     rationale = .plan_text(parsed$rationale), panel = "dimensions", source = "llm")
   n_before <- length(plan$experts); plan <- plan_fill_dimension_owners(plan, cfg)
   if (length(plan$experts) > n_before) notes <- c(notes, sprintf("%d dimension(s) had no expert in the reply and were given one from the role library.", length(plan$experts) - n_before))

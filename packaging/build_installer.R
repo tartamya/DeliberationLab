@@ -12,7 +12,7 @@
 #   R\        a copy of the R that runs this script (minus manuals and tests)
 #   library\  the app's packages and their dependencies, from the project's
 #             renv library (resolved here, never a hand-kept list)
-#   app\      app.R, R\, config\ and www\ only -- a whitelist, so keys, saved
+#   app\      app.R, R\, ui\, server\, config\ and www\ only -- a whitelist, so keys, saved
 #             debates, reports, the ledger and drafts cannot come along
 #   launch.R, README.txt, Deliberation Lab.exe (compiled here) and its icon
 # then checks that no key or private file slipped in, and compiles the
@@ -79,7 +79,7 @@ robocopy(R.home(), file.path(stage, "R"), c("/XD", file.path(R.home(), "doc", "m
 # forgotten), plus their dependencies; R's own base/recommended packages come
 # with step 1.
 say("2/7 resolving packages")
-code <- unlist(lapply(c(file.path(proj, "app.R"), list.files(file.path(proj, "R"), "[.]R$", full.names = TRUE)),
+code <- unlist(lapply(c(file.path(proj, "app.R"), unlist(lapply(c("R", "ui", "server"), function(d) list.files(file.path(proj, d), "[.]R$", full.names = TRUE)))),
                       readLines, warn = FALSE))
 used <- unique(c(sub("::$", "", unlist(regmatches(code, gregexpr("\\b[A-Za-z][A-Za-z0-9.]+(?=::)", code, perl = TRUE)))),
                  sub("^.*\\(\"?", "", unlist(regmatches(code, gregexpr("(library|require|requireNamespace)\\(\"?[A-Za-z][A-Za-z0-9.]+", code))))))
@@ -102,6 +102,8 @@ if (!file.copy(file.path(proj, "app.R"), file.path(app_to, "app.R"))) fail("coul
 # /MIR: a file removed from the project is removed from the staging copy too,
 # even when the old staging folder could not be fully cleared (a locked file).
 robocopy(file.path(proj, "R"), file.path(app_to, "R"), c("/MIR", "/XF", "*.rds", "*.RData"))
+# The interface (one file per tab) and the server parts (app.R puts them together).
+for (d in c("ui", "server")) robocopy(file.path(proj, d), file.path(app_to, d), c("/MIR", "/XF", "*.rds", "*.RData"))
 robocopy(file.path(proj, "www"), file.path(app_to, "www"), "/MIR")
 robocopy(file.path(proj, "config"), file.path(app_to, "config"), c("/XF", "secrets.R", "keys.txt", "roles.backup-*.json", "*.rds"))
 file.copy(file.path(proj, "README.md"), file.path(app_to, "README.md"))

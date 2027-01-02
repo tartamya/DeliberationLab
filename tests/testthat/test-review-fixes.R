@@ -23,7 +23,7 @@ test_that("A1/A2: both ways to apply the problem's method set the panel too; a n
     expect_match(msg, "your narrative target needs Narrative Forge, so the mode was kept", fixed = TRUE)
     expect_null(rec$sel$mode); expect_null(rec$radio$panel_design)
   })
-  src <- paste(readLines(file.path(APP, "app.R"), warn = FALSE), collapse = "\n")
+  src <- paste(app_source_lines(APP), collapse = "\n")
   expect_match(src, "set_msg <- if (!is.null(pa)) apply_method_settings(pa$settings, pa$method) else \"\"", fixed = TRUE)
 })
 

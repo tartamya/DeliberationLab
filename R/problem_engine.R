@@ -16,7 +16,7 @@
 # numeric target, and a solution in the statement is flagged. The user answers
 # the clarifying questions and can edit every table; "Refine" revises the
 # analysis with those answers. Nothing reaches the debate until the user
-# presses "Use for the debate" (app.R), which writes the statement into the
+# presses "Use for the debate" (server/31_problem_structure.R), which writes the statement into the
 # Planner's topic and the definition into its problem details.
 # =============================================================================
 

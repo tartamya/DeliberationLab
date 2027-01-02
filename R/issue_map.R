@@ -16,7 +16,7 @@
 # adversarial panel. The resolution order (topological, leaves first) is what
 # the workbench (R/workbench.R) runs bottom-up.
 #
-# Pure functions: no reactivity. app.R wires them into the Topic Finder tab.
+# Pure functions: no reactivity. server/06_topic_finder.R wires them into the tab.
 # =============================================================================
 
 MAP_KINDS <- c("factual", "causal", "value", "forecast", "design")

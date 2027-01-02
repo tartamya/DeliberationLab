@@ -327,9 +327,9 @@ test_that("the Root Cause tab finds effects, analyses the ticked ones, and edits
 })
 
 test_that("the Root Cause tab is wired in: modules, jobs, tab list, reset on a new run and on loading", {
-  src <- paste(readLines(file.path(APP, "app.R"), warn = FALSE), collapse = "\n")
+  src <- paste(app_source_lines(APP), collapse = "\n")
   expect_match(src, '"Root Cause", icon = icon("magnifying-glass")', fixed = TRUE)
-  expect_match(src, '"desktop.R", "rca_engine.R"', fixed = TRUE)
+  expect_true("rca_engine.R" %in% APP_MODULES)               # the module list, R/app_files.R
   expect_match(src, "rv$rca <- NULL; rv$rca_edit <- NULL", fixed = TRUE)
   expect_match(src, "rv$rca <- if (rca_present(state$rca)) state$rca else NULL", fixed = TRUE)
   expect_match(src, 'rca = "root cause analysis"', fixed = TRUE)
@@ -475,7 +475,7 @@ test_that("the search prompt asks for both sides and checkable quotes; the tab o
   expect_match(m[[1]]$content, "FOR it and AGAINST it with equal effort")
   expect_match(m[[1]]$content, "WORD FOR WORD"); expect_match(m[[1]]$content, "never stretch a source")
   expect_match(m[[2]]$content, "PROPOSED CAUSE: No dose titration")
-  src <- paste(readLines(file.path(APP, "app.R"), warn = FALSE), collapse = "\n")
+  src <- paste(app_source_lines(APP), collapse = "\n")
   expect_match(src, 'checkboxInput("rca_search"', fixed = TRUE)
   expect_match(src, '"rca_job_search"', fixed = TRUE)
   expect_match(src, "fallbacks = list()) }", fixed = TRUE)                # the searcher never falls back
@@ -517,7 +517,7 @@ test_that("a judge with a small context window is chosen only when nothing else 
   expect_equal(d$judge, "glm")
   d <- rca_default_roles(c("deepseek", "mistral", "celeris"), priority = PROVIDER_PRIORITY_TEST, small = "celeris")
   expect_equal(d$judge, "celeris")                                                   # the only one left
-  src <- paste(readLines(file.path(APP, "app.R"), warn = FALSE), collapse = "\n")
+  src <- paste(app_source_lines(APP), collapse = "\n")
   expect_match(src, "small = rca_small_context(cfg, unname(ch))", fixed = TRUE)
   expect_match(src, "has a small context window", fixed = TRUE)
   expect_gte(RCA_LOOKUP_SECS, 240)
@@ -555,7 +555,7 @@ test_that("a re-adjudication renumbers claims: effects are linked again by text"
   r3 <- rca_relink_claims(r, cae3)
   expect_equal(r3$effects[["EFF-01"]]$claim_ids, character(0))             # lost, never linked to another claim
   expect_equal(attr(r3, "relinked")[["lost"]], 2L)
-  src <- paste(readLines(file.path(APP, "app.R"), warn = FALSE), collapse = "\n")
+  src <- paste(app_source_lines(APP), collapse = "\n")
   expect_match(src, "r <- rca_relink_claims(rv$rca, cae)", fixed = TRUE)
 })
 
@@ -597,7 +597,7 @@ test_that("ticks follow the effect, not the row, when an effect above is removed
 })
 
 test_that("the job's progress shows under the step that started it, not at the top of the tab", {
-  src <- paste(readLines(file.path(APP, "app.R"), warn = FALSE), collapse = "\n")
+  src <- paste(app_source_lines(APP), collapse = "\n")
   ui <- regmatches(src, regexpr('"Root Cause", icon = icon\\("magnifying-glass"\\)[\\s\\S]*?uiOutput\\("rca_view"\\)', src, perl = TRUE))
   expect_false(grepl('uiOutput("rca_job_status")', ui, fixed = TRUE))
   expect_lt(regexpr('actionButton("rca_find"', ui, fixed = TRUE), regexpr('uiOutput("rca_job_status_find")', ui, fixed = TRUE))
@@ -609,7 +609,7 @@ test_that("the job's progress shows under the step that started it, not at the t
 })
 
 test_that("the evidence search runs only when the user asks: the checkbox starts unticked", {
-  src <- paste(readLines(file.path(APP, "app.R"), warn = FALSE), collapse = "\n")
+  src <- paste(app_source_lines(APP), collapse = "\n")
   cb <- regmatches(src, regexpr('checkboxInput\\("rca_search"[\\s\\S]*?width = "100%"\\)', src, perl = TRUE))
   expect_match(cb, "value = FALSE", fixed = TRUE)
   expect_match(src, 'search <- isTRUE(input$rca_search) && rca_searcher_ok()', fixed = TRUE)   # unticked or unset: no search
@@ -715,7 +715,7 @@ test_that("a thinking judge gets room to think; the estimate and the warnings al
 })
 
 test_that("the tab has a judge model picker that defaults to the fast model and reaches the job", {
-  src <- paste(readLines(file.path(APP, "app.R"), warn = FALSE), collapse = "\n")
+  src <- paste(app_source_lines(APP), collapse = "\n")
   expect_match(src, 'selectInput("rca_judge_model", "Judge model"', fixed = TRUE)
   expect_match(src, "roles$judge$model <- rca_judge_model()", fixed = TRUE)
   expect_match(src, "caps replies at %s tokens", fixed = TRUE)
@@ -759,7 +759,7 @@ test_that("every analysed effect can be chosen in the results picker, which says
       expect_match(paste(as.character(output$rca_view$html)), x[2])
     }
   })
-  src <- paste(readLines(file.path(APP, "app.R"), warn = FALSE), collapse = "\n")
+  src <- paste(app_source_lines(APP), collapse = "\n")
   expect_match(src, 'sprintf("Effect (%d analysed \\u2014 choose one)", length(ids))', fixed = TRUE)
   expect_match(src, 'paste0(i, ": ", substr(r$effects[[i]]$statement', fixed = TRUE)
 })
@@ -823,7 +823,7 @@ test_that("an analysis of an edited effect says what it analysed, cannot be sear
     session$setInputs(rca_search_one = 1)
     expect_equal(length(rv$rca$analyses[["EFF-01"]]$usage), n)              # no search on the old causes
   })
-  src <- paste(readLines(file.path(APP, "app.R"), warn = FALSE), collapse = "\n")
+  src <- paste(app_source_lines(APP), collapse = "\n")
   expect_match(src, "(effect edited since: analyse again)", fixed = TRUE)
 })
 
@@ -850,7 +850,7 @@ test_that("a re-adjudication while the job runs: the job's effects are linked to
 })
 
 test_that("ticks and the results focus are cleared with the debate they belong to", {
-  src <- paste(readLines(file.path(APP, "app.R"), warn = FALSE), collapse = "\n")
+  src <- paste(app_source_lines(APP), collapse = "\n")
   expect_match(src, "rv$rca_sel_ids <- character(0); rv$rca_focus <- NULL }  # (EFF-01 of the next debate is another effect)", fixed = TRUE)   # a debate's analysis (a standalone one is kept: 1 Jan 2027)
   expect_match(src, "rv$rca_edit <- NULL; rv$rca_sel_ids <- character(0); rv$rca_focus <- NULL", fixed = TRUE)
 })

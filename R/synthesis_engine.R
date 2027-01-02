@@ -769,7 +769,7 @@ synthesize_format <- function(cfg, format_name, topic, history, kg = NULL, analy
 # data.frame and a cost breakdown by call type. Cached calls are billed at 0.
 # =============================================================================
 
-# Flatten the usage log (list of records from app.R::log_usage) to a data.frame.
+# Flatten the usage log (list of records from log_usage, server/03_providers_ledger_log.R) to a data.frame.
 usage_to_df <- function(usage_log, pricing = NULL) {
   if (length(usage_log) == 0) {
     return(data.frame(call_type = character(), provider = character(), model = character(),

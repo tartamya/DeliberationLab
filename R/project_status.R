@@ -101,7 +101,7 @@ project_status <- function(s) {
 
   # 7 -- Dimensions and debate setup (settings: always have values)
   # NULL = the dimension tick-boxes never drawn: the debate uses all the plan's
-  # dimensions (as dimensions_txt() in app.R); character(0) = all unticked.
+  # dimensions (as dimensions_txt() in server/10_dimensions.R); character(0) = all unticked.
   dims <- s$active_dimensions
   all_plan <- is.null(dims)
   if (all_plan) dims <- vapply(pl$dimensions %||% list(), function(d) as.character(d$name %||% ""), "")

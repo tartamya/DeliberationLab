@@ -23,7 +23,7 @@
 # stated, never filled in. Debates saved before 1 Jan 2027 have no protocol:
 # their answers come from the turns alone and say so.
 #
-# Pure functions: no reactivity, no file I/O. app.R records and renders.
+# Pure functions: no reactivity, no file I/O. The server (server/) records and renders.
 # =============================================================================
 
 .mr_md5 <- function(x) substr(digest::digest(paste(as.character(unlist(x)), collapse = "\n"), algo = "md5", serialize = FALSE), 1, 12)

@@ -121,7 +121,7 @@ test_that("the planner prompt carries the chosen settings", {
 })
 
 test_that("app.R actually passes the dropdowns", {
-  src <- paste(readLines(file.path(APP, "app.R"), warn = FALSE), collapse = "\n")
+  src <- paste(app_source_lines(APP), collapse = "\n")
   expect_match(src, "settings = list(mode = input$mode,", fixed = TRUE)
   expect_match(src, "objective = input$objective)", fixed = TRUE)
 })

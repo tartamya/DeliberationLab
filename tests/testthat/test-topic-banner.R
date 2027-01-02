@@ -11,9 +11,10 @@ test_that("the topic banner shows the current topic, and says where to set one w
     expect_match(h, "class=\"topic-banner\"", fixed = TRUE); expect_match(h, "Debate topic", fixed = TRUE)
     expect_match(h, "Should the city meter household water?", fixed = TRUE)
   })
-  src <- paste(readLines(file.path(APP, "app.R"), warn = FALSE), collapse = "\n")
-  expect_match(src, "header = tagList(tags$head(", fixed = TRUE)                     # in the navbar's header: every tab
-  expect_match(src, "    uiOutput(\"topic_banner\")),", fixed = TRUE)
+  src <- paste(app_source_lines(APP), collapse = "\n")
+  expect_match(src, "UI_PARTS$header <- tagList(tags$head(", fixed = TRUE)                     # in the navbar's header: every tab
+  expect_match(src, "  uiOutput(\"topic_banner\"))", fixed = TRUE)   # ui/00_header.R
+  expect_match(src, "header = UI_PARTS$header,", fixed = TRUE)
   css <- paste(readLines(file.path(APP, "www", "custom.css"), warn = FALSE), collapse = "\n")
   expect_match(css, ".topic-banner {", fixed = TRUE)
 })
@@ -43,12 +44,12 @@ test_that("the Knowledge Graph tab offers the map as HTML (testServer)", {
     txt <- paste(readLines(f, warn = FALSE, encoding = "UTF-8"), collapse = "\n")
     expect_match(txt, "Metering cuts demand", fixed = TRUE); expect_match(txt, "amapFilter|amapSelect")
   })
-  src <- paste(readLines(file.path(APP, "app.R"), warn = FALSE), collapse = "\n")
+  src <- paste(app_source_lines(APP), collapse = "\n")
   expect_match(src, 'downloadButton("dl_kg_amap_pdf", "Argument map (PDF)")', fixed = TRUE)
 })
 
 test_that("no default topic, and no dimensions before the Planner runs (the user's request, 2026-12-27)", {
-  src <- paste(readLines(file.path(APP, "app.R"), warn = FALSE), collapse = "\n")
+  src <- paste(app_source_lines(APP), collapse = "\n")
   expect_false(grepl("Are statins overprescribed", src, fixed = TRUE))
   expect_match(src, 'textAreaInput("topic", "Topic / question", rows = 2, width = "100%", value = "",', fixed = TRUE)
   e <- load_app_env()
@@ -89,6 +90,6 @@ test_that("the debate uses the CURRENT plan's dimensions; untick all means none;
     expect_equal(lengths(regmatches(h, gregexpr("checked=\"checked\"", h, fixed = TRUE))), 1)
     expect_null(dims_state$restore)
   })
-  src <- paste(readLines(file.path(APP, "app.R"), warn = FALSE), collapse = "\n")
+  src <- paste(app_source_lines(APP), collapse = "\n")
   expect_match(src, "active_dimensions = dims_active(), models = models", fixed = TRUE)   # saved as used
 })

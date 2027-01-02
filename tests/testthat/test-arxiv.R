@@ -145,7 +145,7 @@ test_that("the Settings switch reaches the lookups and the background jobs", {
   expect_true(source_arxiv_on())
   withr::local_envvar(DELIB_ARXIV = NA)
   expect_true(source_arxiv_on())                                                      # on unless switched off
-  src <- paste(readLines(file.path(APP, "app.R"), warn = FALSE), collapse = "\n")
+  src <- paste(app_source_lines(APP), collapse = "\n")
   expect_match(src, 'checkboxInput("src_arxiv"', fixed = TRUE)
   expect_match(src, 'Sys.setenv(DELIB_ARXIV = if (isTRUE(input$src_arxiv)) "1" else "0")', fixed = TRUE)
   bg <- paste(readLines(file.path(APP, "R", "bg_jobs.R"), warn = FALSE), collapse = "\n")

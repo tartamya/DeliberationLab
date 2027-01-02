@@ -52,7 +52,7 @@ test_that("the consensus is shaped by the objective, keeps its fields, and the r
 })
 
 test_that("the debate, the Consensus button and the Workbench pass the objective on", {
-  src <- paste(readLines(file.path(APP, "app.R"), warn = FALSE), collapse = "\n")
+  src <- paste(app_source_lines(APP), collapse = "\n")
   expect_match(src, "fallbacks = meta_fb, model = meta_mdl, objective = obj_name)", fixed = TRUE)
   expect_match(src, 'meta_key(),\n                              objective = input$objective %||% ""', fixed = TRUE)
   wb <- paste(readLines(file.path(APP, "R", "workbench.R"), warn = FALSE), collapse = "\n")

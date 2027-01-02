@@ -2,7 +2,7 @@
 # settings_snapshot.R -- every setting of the app in one text file, for finding
 # out why a particular debate project went wrong (the user's request, 2026-12-25)
 # -----------------------------------------------------------------------------
-# The app (app.R) gathers the inputs of every tab and a few things the inputs do
+# The app (server/33_settings_snapshot.R) gathers the inputs of every tab and a few things the inputs do
 # not show (participants, plan, the state of the work, keys, config files,
 # versions); this file turns them into readable text, grouped by tab. Written
 # when a deliberation starts (diagnostics/), on demand (Settings), and into the
@@ -22,13 +22,15 @@ SNAP_SKIP_RX <- paste0("(_rows_(selected|current|all)|_cell_(clicked|edit|info)|
 SNAP_SECRET_RX <- "(^key_|_key$|api.?key|token|secret|password|keys_remembered|email|mailto|phone)"   # phone: the Billing tab's author
 SNAP_MAX_TEXT <- 4000L          # longer text is cut (with a note) -- a pasted document is not a setting
 
-#' The tab each input sits on, read from app.R's interface: inputs before the
-#' first nav_panel are the sidebar's; a panel that is not one of `top_tabs` is a
-#' sub-tab ("Consensus > Claims"). @return named character (input id -> tab)
+#' The tab each input sits on, read from the interface's source (app_ui_lines():
+#' the ui/ files in order; source with a `ui <-` line is read from there to the
+#' server): inputs before the first nav_panel are the sidebar's; a panel that is
+#' not one of `top_tabs` is a sub-tab ("Consensus > Claims").
+#' @return named character (input id -> tab)
 snapshot_tab_map <- function(src, top_tabs = character(0)) {
   tab <- "Sidebar"; top <- "Sidebar"; out <- character(0); n <- length(src)
   set_tab <- function(title) if (!length(top_tabs) || title %in% top_tabs) { top <<- title; tab <<- title } else tab <<- paste(top, ">", title)
-  in_ui <- FALSE
+  in_ui <- !any(grepl("^ui\\s*<-", src))   # the ui/ files alone: all of it is the interface
   for (i in seq_len(n)) {
     ln <- src[i]
     if (!in_ui && grepl("^ui\\s*<-", ln)) in_ui <- TRUE

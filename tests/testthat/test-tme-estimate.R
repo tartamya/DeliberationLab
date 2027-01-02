@@ -150,7 +150,7 @@ test_that("the debate budget uses the ledger's reply sizes and the task's comple
   expect_gt(ph$agents$turn_output, p$agents$turn_output); expect_identical(ph$complexity, cx)
   st <- tme_budget_status(ph, list())
   expect_match(tme_dash_summary(ph, st)[["Complexity"]], "^high \\(score 0.60\\)")
-  src <- paste(readLines(file.path(APP, "app.R"), warn = FALSE), collapse = "\n")
+  src <- paste(app_source_lines(APP), collapse = "\n")
   expect_match(src, "stats = tme_stats_cached(cfg), complexity = cx", fixed = TRUE)
   expect_match(src, 'tableOutput("tme_accuracy")', fixed = TRUE)
 })
